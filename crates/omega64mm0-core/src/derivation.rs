@@ -401,11 +401,15 @@ proof fn board_step(p: Seq<Node>, d: Seq<Goal>, i: int, w: u64)
     let g = d[i];
     let n = p[i];
     assert(inputs(d,i,n) && meaning(g));
+    let refs=n.refs;
+    assert((refs == 0 ==> refs & 1 == 0 && refs & 2 == 0) &&
+        (refs == 3 ==> refs & 1 != 0 && refs & 2 != 0)) by(bit_vector);
     if n.op == 15 {
         assert(at(g,w));
     } else if (n.op == 21 || n.op == 26) && n.refs == 3 {
         let x=g.x;
         let y=g.y;
+        assert(n.x < i && n.y < i);
         assert(x == d[n.x as int].out && y == d[n.y as int].out);
         assert((((x & y) >> w) & 1 == 1) == (((x >> w) & 1 == 1) && ((y >> w) & 1 == 1)))
             by(bit_vector);
