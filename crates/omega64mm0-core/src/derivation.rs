@@ -478,14 +478,17 @@ fn step(g: &Goal, check_output: bool) -> bool {
         }
         lane += 1;
     }
+    if !miss && !bounded {
+        return false;
+    }
     if !check_output {
-        return miss || bounded;
+        return true;
     }
     if g.op == 8 {
         if miss {
             g.out == 0
         } else {
-            bounded && g.out == 1
+            g.out == 1
         }
     } else if miss {
         g.out == g.x
