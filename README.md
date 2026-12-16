@@ -1,5 +1,9 @@
 # Omega64mm0
 
+[K0 candidate judgments](spec/judgments.md) define the successor's acceptance
+contract. Check its pinned inputs with `sha256sum -c spec/K0.sha256` from the
+selected repository revision. The following commands run the prototype.
+
 [中文](README.zh-CN.md) · [Wire numbers](spec/catalog.json) · [MM0 vocabulary](spec/genesis.mm0)
 
 Read the [kernel freeze policy](FREEZE.md) before changing the checker.

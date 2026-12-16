@@ -1,5 +1,7 @@
 # Omega64mm0 原生证明内核
 
+[K0 候选规格](spec/judgments.md)规定后继内核的判断规则、33 条操作和 §38.25 的两路证明。选定可信提交后，在仓库根目录用 `sha256sum -c spec/K0.sha256` 核对输入。下文的运行命令对应现有原型。
+
 修改内核前请先读[冻结与授权规则](FREEZE.md)。原型尚未冻结。冻结后的旧版永久只读，未经明确授权不得改动内核。获授权的变更须另发新版，重新完成 [K5 验收](https://github.com/the-omega-institute/omega64mm0/issues/10)。
 
 [English](README.md) · [操作码表](spec/catalog.json) · [MM0 定义](spec/genesis.mm0)
