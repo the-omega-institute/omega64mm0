@@ -319,6 +319,42 @@ pub proof fn exact_square()
     assert(partial(Goal { op:9, x:0x8000800080008000, y:0x8000800080008000,
         z:0, out:4294967296 },4) == 4294967296) by(compute);
 }
+
+// Consequences of K0, with no new opcode or trusted witness.
+pub proof fn radix_four(a: Goal, b: Goal, both: Goal, w: u64)
+    requires
+        w < 64,
+        meaning(a), a.op == 15, a.x == 21, a.y == 0,
+        meaning(b), b.op == 15, b.x == 42, b.y == 42,
+        meaning(both), both.op == 21, both.x == a.out, both.y == b.out,
+    ensures
+        (((both.out >> w) & 1) == 1) == (w % 4 == 2 && (w/4) % 4 == 2 && w/16 == 2),
+        (((both.out >> w) & 1) == 1) == (w == 42),
+{
+    reveal(meaning);
+    assert(at(a,w) && at(b,w));
+    let left = a.out;
+    let right = b.out;
+    assert(((((left & right) >> w) & 1) == 1) ==
+        (((left >> w) & 1) == 1 && ((right >> w) & 1) == 1)) by(bit_vector);
+    assert(((w & 21) == 0 && (w & 42) == 42) == (w == 42)) by(bit_vector) requires w < 64;
+    assert((w % 4 == 2 && (w/4) % 4 == 2 && w/16 == 2) == (w == 42)) by(bit_vector);
+}
+
+pub proof fn binary_blocks(language: Goal, w: u64)
+    requires w < 64, meaning(language), language.op == 19,
+    ensures
+        (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1) == (w == 21 || w == 42),
+        (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1 && w/8 > w%8) == (w == 42),
+        (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1 && w/8 < w%8) == (w == 21),
+{
+    reveal(meaning);
+    assert(at(language,w));
+    assert((w/8 + w%8 == 7 &&
+        w%4 != 3 && (w/2)%4 != 3 && (w/4)%4 != 3 &&
+        (w/8)%4 != 3 && w/16 != 3) == (w == 21 || w == 42))
+        by(bit_vector) requires w < 64;
+}
 }
 
 // A reference is always looked up in the checked prefix of the caller's goals.
