@@ -1,5 +1,6 @@
 //! Reconstruct a selector specification from caller-owned nodes and goals.
 //! Only the orientation of the final comparison reads the proposed output.
+use omega64mm0_core::conversion::{first_live, increment};
 use omega64mm0_core::{Goal, Node};
 use std::fmt::Write;
 
@@ -54,23 +55,72 @@ impl Target {
         name
     }
 
-    // verus-boundary df4b2236b140bc21fa8b454f126968657e21bd483f77d247123bedec8afc19a3 Translates one instruction into selector wiring. Domain restrictions and the translation are outside the core proof.
-    fn lower(&mut self, i: usize, node: Node) -> Result<(), String> {
+    // Adding 2^w toggles result bit w. Share the two cases by swapping f and t.
+    // verus-boundary 673648931edfea5ac022efa64579aed9ac080082da5e1cffc8ecc8d0fc59b4d9 Reconstructs the symbolic counter from input wires. Verus covers residue bounds and the crossing decision only.
+    fn tally(&mut self, i: usize, bits: Vec<String>) -> Vec<String> {
+        let mut sums = vec![];
+        let mut serial = 0;
+        while 1usize << sums.len() <= bits.len() {
+            let w = sums.len();
+            let span = 1usize << w;
+            let mut next = vec![String::from("low"); span];
+            for j in (0..bits.len()).rev() {
+                let mut row = vec![String::from("low"); span];
+                let first = first_live(span, bits.len() - j);
+                for n in first..span.min(j + 1) {
+                    let zero = choose(&next[n], "f", "t");
+                    let (idx, flip) = increment(n, span);
+                    let one = if flip {
+                        choose(&next[idx], "t", "f")
+                    } else {
+                        choose(&next[idx], "f", "t")
+                    };
+                    row[n] = self.gate(format!("ct{i}n{serial}"), choose(&bits[j], &zero, &one));
+                    serial += 1;
+                }
+                next = row;
+            }
+            sums.push(next.swap_remove(0));
+        }
+        sums
+    }
+
+    // verus-boundary 093a6a1d18e4021d19f7f6e6058d153225c55b5c1b6181f3bf0985e7642a8727 Reconstructs wiring per instruction and checks operand domains after reference binding. MM0 translation is outside the Verus core.
+    fn lower(&mut self, i: usize, node: Node, g: &Goal) -> Result<(), String> {
         let Node { op, refs, x, y, z } = node;
         let invalid = || format!("invalid selector operands at row {i}");
         if z != 0
             || refs >= 4
             || (refs & 1 != 0 && x >= i as u64)
             || (refs & 2 != 0 && y >= i as u64)
-            || (matches!(op, 1..=3) && (y != 0 || refs >= 2))
+            || (matches!(op, 1..=4 | 6 | 17 | 18 | 20 | 32) && (y != 0 || refs >= 2))
+            || (op == 5 && g.y >= 64)
+            || (op == 16 && (g.x >= 8 || g.y >= 8))
+            || (matches!(op, 17 | 18) && g.x >= 64)
             || (op == 15 && (refs != 0 || x >= 64 || y & !x != 0))
             || (op == 19 && (refs != 0 || x != 0 || y != 0))
             || (matches!(op, 28 | 29) && (refs >= 2 || y >= 64))
         {
             return Err(invalid());
         }
-        let mut carry = if op == 24 { "high" } else { "low" }.to_owned();
+        let mut carry = if matches!(op, 24 | 32) { "high" } else { "low" }.to_owned();
         let input = |w| wire(x, refs & 1 != 0, w);
+        let sums = match op {
+            4 => self.tally(i, (0..64).map(input).collect()),
+            6 => {
+                let mut zeros = vec![];
+                for j in 0..30 {
+                    let nz = self.gate(
+                        format!("nz{i}d{j}"),
+                        table("union", &input(j * 2), &input(j * 2 + 1)),
+                    );
+                    zeros.push(self.gate(format!("zero{i}d{j}"), choose(&nz, "t", "f")));
+                }
+                self.tally(i, zeros)
+            }
+            17 => self.tally(i, (3..6).map(input).collect()),
+            _ => vec![],
+        };
         for w in 0..64 {
             let a = input(w);
             let b = wire(y, refs & 2 != 0, w);
@@ -80,6 +130,21 @@ impl Target {
                     choose(if keep { &a } else { "low" }, "f", "t")
                 }
                 3 => choose(&input(8 * (w % 8) + w / 8), "f", "t"),
+                4 | 6 | 17 => choose(sums.get(w).map_or("low", String::as_str), "f", "t"),
+                5 => match w {
+                    0..=5 => choose(&b, "f", "t"),
+                    6..=59 => choose(&input(w - 6), "f", "t"),
+                    63 => choose(&a, "t", "f"),
+                    _ => choose(&a, "f", "t"),
+                },
+                16 => match w {
+                    0..=2 => choose(&a, "f", "t"),
+                    3..=5 => table("xor", &input(w - 3), &wire(y, refs & 2 != 0, w - 3)),
+                    _ => choose("low", "f", "t"),
+                },
+                18 if w < 3 => table("xor", &a, &input(w + 3)),
+                18 => choose(if w < 6 { &a } else { "low" }, "f", "t"),
+                20 => choose(if w < 60 && w % 6 >= 3 { &a } else { "low" }, "f", "t"),
                 15 | 19 => {
                     let mut p = "high".to_owned();
                     for j in 0..6 {
@@ -99,8 +164,13 @@ impl Target {
                 21 | 25 => table("meet", &a, &b),
                 26 => table("union", &a, &b),
                 27 => table("xor", &a, &b),
-                22 | 24 => {
-                    let y = if op == 24 {
+                22 | 24 | 32 => {
+                    let (a, b) = if op == 32 {
+                        ("low".to_owned(), a)
+                    } else {
+                        (a, b)
+                    };
+                    let y = if op != 22 {
                         self.gate(format!("inv{i}w{w}"), choose(&b, "t", "f"))
                     } else {
                         b
@@ -137,7 +207,7 @@ impl Target {
         Ok(())
     }
 
-    // verus-boundary 4889596a273dfa9249c9f42f8cab23e0e0f17abcc92a8dd26e1bf742148660e7 Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
+    // verus-boundary bf2a657637744544a241e2f9bcf193567cf8c175a9726fe9c7442e7c9fb07ecd Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
     pub fn new(graph: &[Node], goals: &[Goal]) -> Result<Self, String> {
         if graph.is_empty() || graph.len() != goals.len() || graph.len() > 4096 {
             return Err("invalid selector row count".into());
@@ -164,7 +234,7 @@ impl Target {
             if !omega64mm0_core::binds(goals, i, &node) {
                 return Err(format!("selector graph mismatch at row {i}"));
             }
-            target.lower(i, node)?;
+            target.lower(i, node, &goals[i])?;
         }
         for (i, (node, g)) in graph.iter().zip(goals).enumerate() {
             let Node { op, refs, x, y, z } = node;
@@ -210,6 +280,34 @@ mod tests {
         assert!(a.rows[0].contains("( r0w0 ok bad )"));
         assert!(b.rows[0].contains("( r0w0 bad ok )"));
         assert!(a.bodies.iter().any(|e| e.contains("xor11")));
+    }
+
+    #[test]
+    fn coordinate_and_count_domains() {
+        for (p, g) in [
+            ("zoom 0 64 0", "zoom 0 64 0 0"),
+            ("eyes 0 1 0", "eyes 0 1 0 30"),
+            ("cell 8 0 0", "cell 8 0 0 0"),
+            ("cell 1 8 0", "cell 1 8 0 0"),
+            ("conj 64 0 0", "conj 64 0 0 0"),
+            ("shell 64 0 0", "shell 64 0 0 0"),
+            ("count 0 1 0", "count 0 1 0 0"),
+            ("neg 0 0 1", "neg 0 0 1 0"),
+            ("shadow 0 0 1", "shadow 0 0 1 0"),
+            ("plus 63 1 0\nconj $0 0 0", "plus 63 1 0 64\nconj 64 0 0 72"),
+        ] {
+            assert!(
+                Target::new(&program(p).unwrap(), &goals(g).unwrap()).is_err(),
+                "{p}"
+            );
+        }
+        let p = program("cell 2 7 0\nconj $0 0 0\nshell $0 0 0\ncount $1 0 0").unwrap();
+        let mut g = goals("cell 2 7 0 42\nconj 42 0 0 47\nshell 42 0 0 2\ncount 47 0 0 5").unwrap();
+        let target = Target::new(&p, &g).unwrap();
+        g[3].out = 6;
+        let other = Target::new(&p, &g).unwrap();
+        assert_eq!(target.bodies, other.bodies);
+        assert_ne!(target.rows, other.rows);
     }
 
     #[test]

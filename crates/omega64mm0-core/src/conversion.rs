@@ -11,6 +11,34 @@ pub enum Entry {
 }
 use Entry::*;
 
+// The first live counter residue. Smaller residues cannot reach the next
+// multiple of span even when every remaining bit is one.
+#[cfg_attr(verus_keep_ghost, verus_spec(first =>
+    ensures first <= span,
+        forall |r: int| 0 <= r < span ==> (r < first <==> r + remaining < span),
+))]
+pub fn first_live(span: usize, remaining: usize) -> usize {
+    if remaining < span {
+        span - remaining
+    } else {
+        0
+    }
+}
+
+// A one crosses the boundary exactly when the next residue is zero.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires n < span,
+    ensures r.0 < span, r.1 == (n + 1 == span),
+        n + 1 == r.0 + (if r.1 { span as int } else { 0int }),
+))]
+pub fn increment(n: usize, span: usize) -> (usize, bool) {
+    if n + 1 == span {
+        (0, true)
+    } else {
+        (n + 1, false)
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_some() == (term<prior),
         r.is_some() ==> r.unwrap()==if term<2{0int}else if term==2{64int}else{2int},

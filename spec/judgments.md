@@ -83,13 +83,31 @@ its selector to (ok,bad) for an expected zero or (bad,ok) for an expected one.
 A wrong bit fails the conversion. No axiom or closed board theorem is provided.
 The native closed judgment above remains separately required.
 
-This reader supports 1-3, 15 with literal slots, 19, 21, 22, 24-27 and 28-29
-with literal shift distances. All other cases fail explicitly. Addresses are
+This reader supports 1-6, 15 with literal slots, 16-22, 24-27, 28-29
+with literal shift distances and 32. All other cases fail explicitly. Addresses are
 least significant bit first. For addition with propagate p = x XOR y, the
 result bit is p XOR carry. The next carry selects x when p is zero and the
 incoming carry otherwise. Subtraction complements y and starts with carry one.
 The bit 63 carry out is discarded. Pinch, coherence, transpose and shifts use
 fixed wiring, with out of range source positions wired to low.
+
+Negation subtracts the input from zero. Zoom inserts six bits, shifts the
+retained slots and reverses the top selector. Shadow keeps the high three
+bits per slot. Cell copies the low coordinate and computes the upper three
+bits by XOR. Conj XORs the upper coordinate into the low one. Domain checks
+apply to the caller's bound inputs, including references, before translation.
+
+Count reads all 64 selectors. Eyes counts the 30 negated pairwise ORs below
+the head. Shell counts positions 3 through 5. For result bit w let s = 2^w.
+State (j,n) processes input j after n ones modulo s. A zero keeps n, a one
+increments it. Reaching s resets n and exchanges f and t because adding s
+toggles bit w. When n plus the remaining length is below s, the selector is
+low. Start at (0,0) with no exchange. Emit reachable states in ascending w,
+descending j and ascending n, omitting the constant low cases. The names
+ct<i>n<serial> use the row and the zero-based declaration order in that row.
+Verus checks the first nonconstant residue and the increment with its
+crossing flag. The state encoding, name traversal and whole translation
+remain outside those contracts.
 
 Use stripped MM0B v1 from mm0-rs compile -W -s. Only public definitions and
 single-hypothesis conversions are allowed. The CLI binds both streams to the
