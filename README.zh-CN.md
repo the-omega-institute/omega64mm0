@@ -18,7 +18,60 @@
 
 按 K0 逐项核对 33 条规则，未知操作拒绝。1 ≤ n ≤ 4096，位板检查至多 64 个点，通道检查六次，欧氏时钟每步严格减小除数，连续两步至少减半。核心不分配堆内存。超过上限返回 Limit。空证明、错误头、截断或尾随字返回 Shape。其余错误给出首个失败行号与 Graph、Premise、Rule 或 Conclusion。参见[接线反例和两路推导](crates/omega64mm0-core/tests/cases.rs)。
 
-Verus 当前核对访问界限、接线与输出掩码的逐行绑定、引用解析、乘积范围和部分规则的后置条件。全规则语义与前缀归纳的完整保真性仍待证明。文本、外部解码及标准 MMB 复核在此证明之外。下方原型命令使用旧格式，不能签发 K1 结论。
+## K2 生产证明
+
+[生产根](crates/omega64mm0-core/src/lib.rs)通过 [derivation](crates/omega64mm0-core/src/derivation.rs) 暴露 check_closed。用仓库登记的 `mise exec -- chrono-harness check` 检查候选。核对报告中实际验证根、源提交、Verus 版本、--no-cheating 与 --no-external-by-default。规则来源为 [K0](spec/judgments.md)。[闭合路径测试](crates/omega64mm0-core/tests/cases.rs) 中 literal 构造独立目标，每条规则至少核对一次正确值及 64 次同步翻错答案和变化掩码。
+
+```text
+program + goals + proof -> check_closed (长度、头和界限)
+  前缀 i -> resolves -> inputs (三个槽均来自字面量或 j<i)
+         -> rule -> arity + meaning (下表)
+         -> x XOR mask 等于目标 -> 归纳到 i+1
+  恰好走完全部行 -> 对每个位置同时成立
+  任一步失败 -> Err，调用仅借用不可变切片，没有可写的跨调用前提
+```
+
+表中每行的调用者均为 check_closed → rule，最终关系为 meaning。直接运算在 rule 内完成。对每个接受结果证明必要条件，拒绝路径核对容量、错误位置和相应测试。这里未主张所有数学真命题都有可接受的证书。
+
+| 编号与操作 | 生产函数 | 验证关系和边界 |
+|---|---|---|
+| 1 pinch | points | board 在每格保留原有对角 |
+| 2 coherence | points | board 在每格保留原有非对角 |
+| 3 transpose | points | at 和 transpose_cell 对任意位板交换行列 |
+| 4 count | occurrences | digits 统计 64 位的一 |
+| 5 zoom | rule | zoom_view 翻头，低六位插入，九槽上移 |
+| 6 eyes | occurrences | digits 在低 30 个四进制位计零 |
+| 7 step | step | lanes 对六个输入逐个验域，任一缺项保持原字，命中逐槽重建 |
+| 8 hit | step | 全局命中才检查六个和的上界，溢出不能作为失配 |
+| 9 dot | component | hamilton 共轭积的标量，arity 固定 k=0 |
+| 10 spin | component | 左共轭改变向量的符号，检查四个分量索引 |
+| 11 quot | divide | quotient_pair 给出正余商 |
+| 12 rem | divide | 同一重建关系，1 ≤ r ≤ y |
+| 13 crt | rule | 输出小于 60，分别满足模 3、4、5 的三个余数 |
+| 14 tick | ticks | divisions 按除数递降，计入余数首次为零的步 |
+| 15 plane | points | board 对全部六位地址判断掩码相等，拒绝域外目标 |
+| 16 cell | rule | field_views 给出 B(r,c)=8(r XOR c)+r |
+| 17 shell | occurrences | field_views 统计商块三位的重量 |
+| 18 conj | rule | inverse_cell 和 field_views 对应 B(c,r) |
+| 19 no11 | points | at 逐一排除五个相邻双一窗口 |
+| 20 shadow | shadow | projected 对十槽清低三位，字头为零 |
+| 21 meet | rule | 两活集逐位取交 |
+| 22 plus | rule | 精确和模 2^64 |
+| 23 times | wide | 128 位无溢出乘积模 2^64 |
+| 24 minus | rule | 逆加法还原模差 |
+| 25 and | rule | 逐位与 |
+| 26 or | rule | 逐位或 |
+| 27 xor | rule | 由异或逆律得逐位异或 |
+| 28 shl | rule | 移位量小于 64，结果限于一个字 |
+| 29 shr | rule | 移位量小于 64，无符号右移 |
+| 30 div | divide | quotient_pair 重建普通商 |
+| 31 mod | divide | 普通余数 0 ≤ r < y |
+| 32 neg | rule | 模加法逆元 |
+| 33 mulq | component | Hamilton 基元表的四项和，保留乘法顺序 |
+
+coordinates 和 inverse_cell 给出双向置换。8r+c 的主对角换址后恰为 0xff。转置证明无需 π³=1。radix_four 证明两张交织平面的交等价于三位均为 2。binary_blocks 对 no11 的输出证明互补约束先留 21 和 42，方向分别选出一个。两者只在证明期使用。collision 核对输入 0 和 2^54 追加 21 后相同，原眼数为 30 和 29。sign_extend 对照低 16 位和有符号解释，exact_square 区分自点积 2^32、精确平方 2^64 和模字零。
+
+可信边界含外部版本选择、K0 文字到数学关系的人工对应、Verus 和 SMT 的语义与实现、Rust 工具链和硬件。运行时规则无递归，循环有下降量，栈只保存定长局部值。实际栈容量、操作系统、内存分配、文件读取、文本解析、字节解码、MM0 规范化和标准 MMB 复核均在上述切片级证明之外。命令行的旧原型分支、生成 Rust 和实际机器码分别验收。
 
 ## 原型重放
 
