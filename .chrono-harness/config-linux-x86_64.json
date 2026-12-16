@@ -531,6 +531,12 @@
       "owner": "host",
       "kind": "pr-reminder-state",
       "tracked": false
+    },
+    {
+      "path": "target/",
+      "owner": "omega-core",
+      "kind": "proof-compiler-output",
+      "tracked": false
     }
   ],
   "execution_units": {
