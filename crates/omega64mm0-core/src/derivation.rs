@@ -143,7 +143,7 @@ fn rule(g: &Goal, refs: u64) -> bool {
         goals.len()==program.len() && p.len()==2+6*program.len() &&
         p@[0]==CLOSED && p@[1]==program.len(),
         result.is_ok() ==> forall |j:int| 0<=j<program.len() ==>
-            #[trigger] p@[2+6*j] == program@[j].op &&
+            p@[2+6*j] == (#[trigger] program@[j]).op &&
             p@[3+6*j] == program@[j].refs && p@[4+6*j] == program@[j].x &&
             p@[5+6*j] == program@[j].y && p@[6+6*j] == program@[j].z &&
             goals@[j].op == program@[j].op &&
@@ -166,7 +166,7 @@ pub fn check_closed(program: &[Node], goals: &[Goal], p: &[u64]) -> Result<(), F
         invariant i<=program.len()<=4096, goals.len()==program.len(),
             p.len()==2+6*program.len(),
             forall |j:int| 0<=j<i ==>
-            #[trigger] p@[2+6*j] == program@[j].op &&
+            p@[2+6*j] == (#[trigger] program@[j]).op &&
             p@[3+6*j] == program@[j].refs && p@[4+6*j] == program@[j].x &&
             p@[5+6*j] == program@[j].y && p@[6+6*j] == program@[j].z &&
             goals@[j].op == program@[j].op &&
