@@ -44,6 +44,48 @@ pub open spec fn arity(g: Goal, refs: u64) -> bool {
     && (op <= 4 || op == 6 || 17 <= op <= 20 || op == 32 ==> refs < 2 && g.y == 0)
     && (op != 7 && op != 8 && op != 10 && op != 13 && op != 33 ==> refs < 4 && g.z == 0)
 }
+
+// A board is a predicate on all 64 positions, including every zero.
+pub open spec fn at(g: Goal, i: u64) -> bool {
+    let member = (g.out >> i) & 1 == 1;
+    let input = (g.x >> i) & 1 != 0;
+    let transposed = (8 * (i % 8) + i / 8) as u64;
+    if g.op == 1 { member == (input && i / 8 == i % 8) }
+    else if g.op == 2 { member == (input && i / 8 != i % 8) }
+    else if g.op == 3 { member == ((g.x >> transposed) & 1 != 0) }
+    else if g.op == 15 { member == ((i & g.x) == g.y) }
+    else { member == (i % 4 != 3 && (i/2) % 4 != 3 && (i/4) % 4 != 3
+                      && (i/8) % 4 != 3 && i/16 != 3) }
+}
+
+pub open spec fn board(g: Goal) -> bool {
+    (g.op == 15 ==> g.x < 64 && g.y & !g.x == 0)
+    && forall |i:u64| i < 64 ==> #[trigger] at(g,i)
+}
+
+pub open spec fn kept(g: Goal, i: u32) -> bool {
+    let shift = (6*i) as u32;
+    (g.out >> shift) % 64 == ((g.x >> shift) % 64) / 8 * 8
+}
+
+pub open spec fn projected(g: Goal) -> bool {
+    g.out >> 60 == 0 && forall |i:u32| i < 10 ==> #[trigger] kept(g,i)
+}
+
+pub open spec fn digits(w: u64, base: u64, n: int, target: u64) -> int
+    decreases n,
+{
+    if n <= 0 || base < 2 { 0 } else {
+        (if w % base == target { 1int } else { 0int })
+        + digits((w / base) as u64, base, n-1, target)
+    }
+}
+
+pub open spec fn divisions(a: u64, b: u64) -> int
+    decreases b,
+{
+    if b == 0 { 0 } else { 1 + divisions(b, (a % b) as u64) }
+}
 }
 
 // A reference is always looked up in the checked prefix of the caller's goals.
@@ -62,7 +104,8 @@ fn resolves(goals: &[Goal], i: usize, edge: bool, raw: u64, value: u64) -> bool 
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.z == 0 && (1<=g.op<=3 || g.op == 15 || g.op == 19),
+    ensures ok ==> board(*g),
+        ok ==> g.z == 0 && (1<=g.op<=3 || g.op == 15 || g.op == 19),
 ))]
 fn points(g: &Goal) -> bool {
     if g.z != 0 || !matches!(g.op, 1 | 2 | 3 | 15 | 19) {
@@ -77,6 +120,7 @@ fn points(g: &Goal) -> bool {
     let mut i = 0u64;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant i<=64,
+            forall |j:u64| j<i ==> #[trigger] at(*g,j),
         decreases 64-i,
     ))]
     while i < 64 {
@@ -144,13 +188,14 @@ fn step(g: &Goal) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires n<=64, base>=2, target<base,
-    ensures r<=n,
+    ensures r<=n, r==digits(old(w), base, n as int, target),
 ))]
 fn occurrences(mut w: u64, base: u64, n: u64, target: u64) -> u64 {
     let mut count = 0;
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant count<=i<=n, base>=2,
+            count + digits(w, base, n-i, target) == digits(old(w), base, n as int, target),
         decreases n-i,
     ))]
     while i < n {
@@ -164,12 +209,13 @@ fn occurrences(mut w: u64, base: u64, n: u64, target: u64) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.out >> 60 == 0,
+    ensures ok ==> projected(*g),
 ))]
 fn shadow(g: &Goal) -> bool {
     let mut k = 0u32;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant k<=10,
+            forall |j:u32| j<k ==> #[trigger] kept(*g,j),
         decreases 10-k,
     ))]
     while k < 10 {
@@ -182,7 +228,7 @@ fn shadow(g: &Goal) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.y>0 && g.out>0,
+    ensures ok ==> g.y>0 && g.out>0 && divisions(g.x,g.y)==g.out,
 ))]
 fn ticks(g: &Goal) -> bool {
     if g.y == 0 || g.out == 0 {
@@ -193,6 +239,7 @@ fn ticks(g: &Goal) -> bool {
     let mut left = g.out;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant left<=g.out,
+            g.out-left+divisions(a,b)==divisions(g.x,g.y),
         decreases b,
     ))]
     while b != 0 {
