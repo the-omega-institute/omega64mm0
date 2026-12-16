@@ -130,6 +130,114 @@ fn signed_components_and_euclidean_endpoints() {
     assert_eq!(literal(14, a, b, 0, 92), Err(Failure::Rule(0)));
 }
 
+#[test]
+fn closed_geometry() {
+    let mut diagonal = 0u64;
+    let mut mapped = 0u64;
+    let mut shells = [0; 4];
+    for r in 0..8u64 {
+        for c in 0..8u64 {
+            let q = r ^ c;
+            let addr = 8 * q + r;
+            let single = 1 << (8 * r + c);
+            let keep = if r == c { single } else { 0 };
+            let count = format!("{q:b}").matches('1').count();
+            shells[count] += 1;
+            assert_eq!(literal(1, single, 0, 0, keep), Ok(()));
+            assert_eq!(literal(2, single, 0, 0, single - keep), Ok(()));
+            assert_eq!(literal(16, r, c, 0, addr), Ok(()));
+            assert_eq!(literal(18, addr, 0, 0, 8 * q + c), Ok(()));
+            assert_eq!(literal(17, addr, 0, 0, count as u64), Ok(()));
+            if keep != 0 {
+                diagonal |= single;
+                mapped |= 1 << addr;
+            }
+        }
+    }
+    assert_eq!((diagonal, mapped), (0x8040201008040201, 0xff));
+    assert_eq!(shells, [8, 24, 24, 8]);
+    for mask in 0..64u64 {
+        for target in 0..64u64 {
+            let mut board = 0;
+            for i in 0..64u64 {
+                if i & mask == target {
+                    board |= 1 << i;
+                }
+            }
+            // Inconsistent assignments are outside the domain, not empty answers.
+            let valid = board != 0;
+            assert_eq!(literal(15, mask, target, 0, board).is_ok(), valid);
+        }
+    }
+}
+
+#[test]
+fn closed_lanes_clock_and_residues() {
+    for shift in (0..60).step_by(10) {
+        let u = 1u64 << shift;
+        for e in 0..512 {
+            for d in [0, 1, 255, 511] {
+                let next = if e < d { e } else { e - d };
+                assert_eq!(literal(7, e * u, 0, d * u, next * u), Ok(()));
+                assert_eq!(literal(8, e * u, 0, d * u, (e >= d) as u64), Ok(()));
+            }
+        }
+        assert_eq!(literal(7, 511 * u, u, 0, 0), Err(Failure::Rule(0)));
+        assert_eq!(literal(8, 511 * u, u, 0, 1), Err(Failure::Rule(0)));
+        assert_eq!(literal(7, 512 * u, 0, 0, 512 * u), Err(Failure::Rule(0)));
+    }
+    for n in 0..60 {
+        assert_eq!(literal(13, n % 3, n % 4, n % 5, n), Ok(()));
+        assert_eq!(
+            literal(13, n % 3, n % 4, n % 5, n + 60),
+            Err(Failure::Rule(0))
+        );
+    }
+    for x in 1..=64 {
+        for y in 1..=64 {
+            for (op, v) in [
+                (11, (x - 1) / y),
+                (12, (x - 1) % y + 1),
+                (30, x / y),
+                (31, x % y),
+            ] {
+                assert_eq!(literal(op, x, y, 0, v), Ok(()));
+            }
+            let (mut a, mut b, mut n) = (x, y, 0);
+            while b > 0 {
+                (a, b) = (b, a - (a / b) * b);
+                n += 1;
+            }
+            assert_eq!(literal(14, x, y, 0, n), Ok(()));
+            assert_eq!(literal(14, x, y, 0, n - 1), Err(Failure::Rule(0)));
+        }
+    }
+}
+
+#[test]
+fn closed_history_and_word_limits() {
+    let m = 0x8000800080008000;
+    let dot = 4u128 * 32768 * 32768;
+    assert_eq!(literal(9, m, m, 0, dot as u64), Ok(()));
+    assert_eq!(dot * dot, 1u128 << 64);
+    assert_eq!(literal(23, dot as u64, dot as u64, 0, 0), Ok(()));
+    for (x, count) in [(0, 30), (1 << 54, 29)] {
+        assert_eq!(literal(5, x, 21, 0, (1 << 63) + 21), Ok(()));
+        assert_eq!(literal(6, x, 0, 0, count), Ok(()));
+    }
+    for bit in 0..64 {
+        let x = 1 << bit;
+        let v = match bit {
+            0..=53 => (1 << 63) | (x << 6),
+            54..=59 => 1 << 63,
+            _ => x ^ (1 << 63),
+        };
+        assert_eq!(literal(5, x, 0, 0, v), Ok(()));
+        let keep = bit < 60 && bit % 6 >= 3;
+        assert_eq!(literal(20, x, 0, 0, if keep { x } else { 0 }), Ok(()));
+    }
+}
+
 fn closed_fixture(nodes: &[Node], goals: &[Goal]) -> Vec<u64> {
     let mut p = vec![CLOSED, nodes.len() as u64];
     for (n, g) in nodes.iter().zip(goals) {

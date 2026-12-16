@@ -666,7 +666,18 @@ fn rule(g: &Goal, refs: u64) -> bool {
 /// Check an ordered ground derivation against a caller-selected graph and observations.
 /// Unknown rules and the conditional projection cannot close a derivation.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-    ensures result.is_ok() ==> 0<program.len()<=4096 &&
+    ensures
+        (result == Err(Failure::Limit)) ==
+            (program.len()>4096 || goals.len()>4096 || p.len()>24578),
+        match result {
+            Err(Failure::Graph(i)) => i<program.len(),
+            Err(Failure::Premise(i)) => i<program.len() && !inputs(goals@,i as int,program@[i as int]),
+            Err(Failure::Rule(i)) => i<goals.len(),
+            Err(Failure::Conclusion(i)) => i<goals.len() &&
+                (goals@[i as int].x ^ p@[7+6*i]) != goals@[i as int].out,
+            _ => true,
+        },
+        result.is_ok() ==> 0<program.len()<=4096 &&
         goals.len()==program.len() && p.len()==2+6*program.len() &&
         p@[0]==CLOSED && p@[1]==program.len(),
         result.is_ok() ==> forall |j:int| 0<=j<program.len() ==>
