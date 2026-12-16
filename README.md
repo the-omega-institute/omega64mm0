@@ -17,7 +17,10 @@ The source graph and ordered goals must be independently chosen. Words use
 little endian. The separate `--conditional TARGET.goal SPEC.mm0` mode checks
 only the canonical conversion with one open hypothesis per row.
 The prototype invocation below does not use K1.
-Full semantic refinement and consumer adoption remain open.
+The [K2 coverage table](README.zh-CN.md#k2-生产证明) links all 33
+rules to the postcondition on successful calls to check_closed. The
+Verus proof starts with typed slices. Input decoding, choice of program
+and targets, the toolchain and downstream adoption remain external.
 
 Read the [kernel freeze policy](FREEZE.md) before changing the checker.
 The prototype has no release status. Once frozen, a version stays immutable.

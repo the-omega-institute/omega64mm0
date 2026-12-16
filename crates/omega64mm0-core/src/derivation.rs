@@ -24,6 +24,339 @@ pub enum Failure {
     Conclusion(usize),
 }
 
+// K0 ground relations. Ghost definitions are erased from the native binary.
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn premise(d: Seq<Goal>, i: int, reference: bool, raw: u64, v: u64) -> bool {
+    if reference { raw < i && d[raw as int].out == v } else { raw == v }
+}
+
+pub open spec fn inputs(d: Seq<Goal>, i: int, n: Node) -> bool {
+    premise(d, i, n.refs & 1 != 0, n.x, d[i].x)
+    && premise(d, i, n.refs & 2 != 0, n.y, d[i].y)
+    && premise(d, i, n.refs & 4 != 0, n.z, d[i].z)
+}
+
+pub open spec fn arity(g: Goal, refs: u64) -> bool {
+    let op = g.op;
+    1 <= op <= 33 && refs < 8
+    && (op == 19 ==> refs == 0 && g.x == 0)
+    && (op <= 4 || op == 6 || 17 <= op <= 20 || op == 32 ==> refs < 2 && g.y == 0)
+    && (op != 7 && op != 8 && op != 10 && op != 13 && op != 33 ==> refs < 4 && g.z == 0)
+}
+
+// A board is a predicate on all 64 positions, including every zero.
+pub open spec fn at(g: Goal, i: u64) -> bool {
+    let member = (g.out >> i) & 1 == 1;
+    let input = (g.x >> i) & 1 != 0;
+    let transposed = (8 * (i % 8) + i / 8) as u64;
+    if g.op == 1 { member == (input && i / 8 == i % 8) }
+    else if g.op == 2 { member == (input && i / 8 != i % 8) }
+    else if g.op == 3 { member == ((g.x >> transposed) & 1 != 0) }
+    else if g.op == 15 { member == ((i & g.x) == g.y) }
+    else { member == (i % 4 != 3 && (i/2) % 4 != 3 && (i/4) % 4 != 3
+                      && (i/8) % 4 != 3 && i/16 != 3) }
+}
+
+pub open spec fn board(g: Goal) -> bool {
+    (g.op == 15 ==> g.x < 64 && g.y & !g.x == 0)
+    && forall |i:u64| i < 64 ==> #[trigger] at(g,i)
+}
+
+pub open spec fn kept(g: Goal, i: u32) -> bool {
+    let shift = (6*i) as u32;
+    (g.out >> shift) % 64 == ((g.x >> shift) % 64) / 8 * 8
+}
+
+pub open spec fn projected(g: Goal) -> bool {
+    g.out >> 60 == 0 && forall |i:u32| i < 10 ==> #[trigger] kept(g,i)
+}
+
+pub open spec fn digits(w: u64, base: u64, n: int, target: u64) -> int
+    decreases n,
+{
+    if n <= 0 || base < 2 { 0 } else {
+        (if w % base == target { 1int } else { 0int })
+        + digits((w / base) as u64, base, n-1, target)
+    }
+}
+
+pub open spec fn divisions(a: u64, b: u64) -> int
+    decreases b,
+{
+    if b == 0 { 0 } else { 1 + divisions(b, (a % b) as u64) }
+}
+
+pub open spec fn lane(w: u64, i: u32) -> int {
+    ((w >> ((10*i) as u32)) % 1024) as int
+}
+
+pub open spec fn legal(g: Goal, i: u32) -> bool {
+    lane(g.x,i) <= 511 && lane(g.y,i) <= 511 && lane(g.z,i) <= 511
+}
+
+pub open spec fn lacks(g: Goal, i: u32) -> bool {
+    lane(g.x,i) < lane(g.z,i)
+}
+
+pub open spec fn next_digit(g: Goal, i: u32) -> int {
+    lane(g.x,i) - lane(g.z,i) + lane(g.y,i)
+}
+
+pub open spec fn updated(g: Goal, i: u32) -> bool {
+    lane(g.out,i) == next_digit(g,i) && lane(g.out,i) <= 511
+}
+
+pub open spec fn lanes(g: Goal) -> bool {
+    g.y < 0x1000000000000000 && g.z < 0x1000000000000000
+    && (forall |i:u32| i<6 ==> #[trigger] legal(g,i))
+    && if exists |i:u32| i<6 && #[trigger] lacks(g,i) {
+        if g.op == 8 { g.out == 0 } else { g.out == g.x }
+    } else if g.op == 8 {
+        g.out == 1 && forall |i:u32| i<6 ==> #[trigger] next_digit(g,i) <= 511
+    } else {
+        g.out >> 60 == g.x >> 60 && forall |i:u32| i<6 ==> #[trigger] updated(g,i)
+    }
+}
+
+pub open spec fn quotient_pair(g: Goal, q: u64, r: u64) -> bool {
+    g.y > 0 && g.x == q * g.y + r
+    && (if g.op <= 12 { g.x > 0 && 1 <= r <= g.y } else { r < g.y })
+    && (if g.op == 11 || g.op == 30 { g.out == q } else { g.out == r })
+}
+
+pub open spec fn division(g: Goal) -> bool {
+    exists |q:u64, r:u64| #[trigger] quotient_pair(g, q, r)
+}
+
+pub open spec fn signed(w: u64, i: u64) -> int {
+    let low = ((w >> ((16*(3-i)) as u64)) % 65536) as int;
+    if low >= 32768 { low - 65536 } else { low }
+}
+
+pub proof fn sign_extend(w: u64)
+    ensures (w as i16) as int ==
+        if w % 65536 >= 32768 { w % 65536 - 65536 } else { (w % 65536) as int },
+{
+    assert((w as i16) as int ==
+        if w % 65536 >= 32768 { w % 65536 - 65536 } else { (w % 65536) as int }) by(bit_vector);
+}
+
+// Hamilton's table has a negative sign on the three squares and the
+// anti-cyclic pairs. A left conjugation flips every non-scalar input.
+pub open spec fn contribution(g: Goal, i: u64) -> int {
+    let j = i ^ g.z;
+    let v = signed(g.x,i) * signed(g.y,j);
+    let reverse = i != 0 && j != 0 && (i == j || (i == 2 && j == 1)
+        || (i == 3 && j == 2) || (i == 1 && j == 3));
+    if reverse == (g.op != 33 && i != 0) { v } else { -v }
+}
+
+pub open spec fn partial(g: Goal, n: u64) -> int {
+    (if n >= 1 { contribution(g,0) } else { 0int })
+    + (if n >= 2 { contribution(g,1) } else { 0int })
+    + (if n >= 3 { contribution(g,2) } else { 0int })
+    + (if n >= 4 { contribution(g,3) } else { 0int })
+}
+
+pub open spec fn hamilton(g: Goal) -> bool {
+    g.z < 4 && -4294967296 <= partial(g,4) <= 4294967296
+    && partial(g,4) == (g.out as i64) as int
+}
+
+// K0's result relation for one observation, independent of the producer.
+// Only the rule dispatcher unfolds it. Callers use the established relation.
+#[verifier::opaque]
+pub open spec fn meaning(g: Goal) -> bool {
+    let x = g.x;
+    let y = g.y;
+    let z = g.z;
+    let v = g.out;
+    let modulus = 0x10000000000000000int;
+    match g.op {
+        1 | 2 | 3 | 15 | 19 => board(g),
+        4 => v == digits(x,2,64,1),
+        5 => y < 64 && v % 64 == y && v >> 60 == ((x >> 60) ^ 8)
+            && (v >> 6) % 0x40000000000000 == x % 0x40000000000000,
+        6 => v == digits(x,4,30,0),
+        7 | 8 => lanes(g),
+        9 | 10 | 33 => hamilton(g),
+        11 | 12 | 30 | 31 => division(g),
+        13 => v < 60 && (v % 3, v % 4, v % 5) == (x,y,z),
+        14 => y > 0 && v == divisions(x,y),
+        16 => x < 8 && y < 8 && v < 64 && v % 8 == x && v / 8 == (x ^ y),
+        17 => x < 64 && v == digits((x / 8) as u64,2,3,1),
+        18 => x < 64 && v / 8 == x / 8 && v % 8 == ((x % 8) ^ (x / 8)),
+        20 => projected(g),
+        21 | 25 => v == (x & y),
+        22 => v == (x + y) % modulus,
+        23 => v == (x * y) % modulus,
+        24 => v == (x - y) % modulus,
+        26 => v == (x | y),
+        27 => v == (x ^ y),
+        28 => y < 64 && v == (x << y),
+        29 => y < 64 && v == (x >> y),
+        32 => v == (0int - x) % modulus,
+        _ => false,
+    }
+}
+
+// Section 38.24. Matrix positions are row major, field coordinates are
+// packed as 8*q+d. This permutation is distinct from Morton interleaving.
+pub open spec fn cell(r: u64, c: u64) -> u64 {
+    (8 * (r ^ c) + r) as u64
+}
+
+pub proof fn coordinates(r: u64, c: u64)
+    requires r < 8, c < 8,
+    ensures
+        cell(r,c) < 64,
+        cell(r,c) % 8 == r,
+        cell(r,c) / 8 == (r ^ c),
+        ((cell(r,c) % 8) ^ (cell(r,c) / 8)) == c,
+        cell(c,r) / 8 == cell(r,c) / 8,
+        cell(c,r) % 8 == ((cell(r,c) % 8) ^ (cell(r,c) / 8)),
+        (cell(r,c) < 8) == (r == c),
+{
+    assert((r ^ c) < 8 && (r ^ c) == (c ^ r) &&
+        (r ^ (r ^ c)) == c && ((r ^ c) == 0) == (r == c))
+        by(bit_vector) requires r < 8, c < 8;
+}
+
+// For every destination, there is one inverse pair. Its diagonal indicator
+// is precisely bit i of 0xff, so this describes the whole remapped mask.
+pub proof fn inverse_cell(i: u64)
+    requires i < 64,
+    ensures
+        ((i % 8) ^ (i / 8)) < 8,
+        cell(i % 8, (i % 8) ^ (i / 8)) == i,
+        ((i % 8) == ((i % 8) ^ (i / 8))) == (((0xffu64 >> i) & 1) == 1),
+{
+    let r = (i % 8) as u64;
+    let q = (i / 8) as u64;
+    assert((r ^ q) < 8 && (r ^ (r ^ q)) == q)
+        by(bit_vector) requires r < 8, q < 8;
+    coordinates(r,r ^ q);
+    assert((((0xffu64 >> i) & 1) == 1) == (i < 8))
+        by(bit_vector) requires i < 64;
+}
+
+// No singleton premise. The input word may contain any subset of cells.
+pub proof fn transpose_cell(g: Goal, r: u64, c: u64)
+    requires g.op == 3, meaning(g), r < 8, c < 8,
+    ensures
+        ((g.out >> ((8*c+r) as u64)) & 1 == 1) == ((g.x >> ((8*r+c) as u64)) & 1 != 0),
+        cell(c,r) == (cell(r,c) ^ (cell(r,c) / 8)),
+{
+    reveal(meaning);
+    coordinates(r,c);
+    assert(at(g,(8*c+r) as u64));
+    let p = cell(r,c);
+    let t = cell(c,r);
+    assert(t == (p ^ (p/8))) by(bit_vector)
+        requires p < 64, t < 64, t / 8 == p / 8, t % 8 == ((p % 8) ^ (p / 8));
+}
+
+pub proof fn field_views(g: Goal)
+    requires meaning(g), g.op == 16 || g.op == 17 || g.op == 18,
+    ensures
+        g.op == 16 ==> g.out == cell(g.x,g.y),
+        g.op == 17 ==> g.out == digits((g.x/8) as u64,2,3,1),
+        g.op == 18 ==> g.out == cell((g.x % 8) ^ (g.x / 8), g.x % 8),
+{
+    reveal(meaning);
+    if g.op == 16 {
+        coordinates(g.x,g.y);
+    } else if g.op == 18 {
+        inverse_cell(g.x);
+        coordinates(g.x % 8, (g.x % 8) ^ (g.x / 8));
+    }
+}
+
+// The 54 retained bits are exactly the nine younger slots. No condition
+// on the oldest slot can be reconstructed from the shifted result.
+pub proof fn zoom_view(g: Goal, j: u64)
+    requires g.op == 5, meaning(g), j < 9,
+    ensures
+        g.out == (((g.x & 0xf000000000000000) ^ 0x8000000000000000)
+                   | ((g.x << 6) & 0x0fffffffffffffff) | g.y),
+        ((g.out >> ((6*(j+1)) as u64)) & 63) == ((g.x >> ((6*j) as u64)) & 63),
+{
+    reveal(meaning);
+    let x = g.x;
+    let y = g.y;
+    let v = g.out;
+    assert(v == (((x & 0xf000000000000000) ^ 0x8000000000000000)
+               | ((x << 6) & 0x0fffffffffffffff) | y)) by(bit_vector)
+        requires y < 64, v % 64 == y, v >> 60 == ((x >> 60) ^ 8),
+                 (v >> 6) % 0x40000000000000 == x % 0x40000000000000;
+    assert(((v >> ((6*(j+1)) as u64)) & 63) == ((x >> ((6*j) as u64)) & 63)) by(bit_vector)
+        requires j < 9, (v >> 6) % 0x40000000000000 == x % 0x40000000000000;
+}
+
+pub proof fn collision()
+    ensures
+        digits(0,4,30,0) == 30,
+        digits(0x40000000000000,4,30,0) == 29,
+        meaning(Goal { op: 5, x: 0, y: 21, z: 0, out: 0x8000000000000015 }),
+        meaning(Goal { op: 5, x: 0x40000000000000, y: 21, z: 0, out: 0x8000000000000015 }),
+{
+    reveal(meaning);
+    assert((0x8000000000000015u64 >> 60) == 8 &&
+        ((0x8000000000000015u64 >> 6) % 0x40000000000000) == 0 &&
+        ((0x40000000000000u64 >> 60) ^ 8) == 8 && ((0u64 >> 60) ^ 8) == 8) by(bit_vector);
+    assert(digits(0,4,30,0) == 30) by(compute);
+    assert(digits(0x40000000000000,4,30,0) == 29) by(compute);
+}
+
+pub proof fn exact_square()
+    ensures
+        meaning(Goal { op:9, x:0x8000800080008000, y:0x8000800080008000, z:0, out:4294967296 }),
+        4294967296int * 4294967296int == 18446744073709551616int,
+        meaning(Goal { op:23, x:4294967296, y:4294967296, z:0, out:0 }),
+{
+    reveal(meaning);
+    assert(partial(Goal { op:9, x:0x8000800080008000, y:0x8000800080008000,
+        z:0, out:4294967296 },4) == 4294967296) by(compute);
+}
+
+// Consequences of K0, with no new opcode or trusted witness.
+pub proof fn radix_four(a: Goal, b: Goal, both: Goal, w: u64)
+    requires
+        w < 64,
+        meaning(a), a.op == 15, a.x == 21, a.y == 0,
+        meaning(b), b.op == 15, b.x == 42, b.y == 42,
+        meaning(both), both.op == 21, both.x == a.out, both.y == b.out,
+    ensures
+        (((both.out >> w) & 1) == 1) == (w % 4 == 2 && (w/4) % 4 == 2 && w/16 == 2),
+        (((both.out >> w) & 1) == 1) == (w == 42),
+{
+    reveal(meaning);
+    assert(at(a,w) && at(b,w));
+    let left = a.out;
+    let right = b.out;
+    assert(((((left & right) >> w) & 1) == 1) ==
+        (((left >> w) & 1) == 1 && ((right >> w) & 1) == 1)) by(bit_vector);
+    assert(((w & 21) == 0 && (w & 42) == 42) == (w == 42)) by(bit_vector) requires w < 64;
+    assert((w % 4 == 2 && (w/4) % 4 == 2 && w/16 == 2) == (w == 42)) by(bit_vector);
+}
+
+pub proof fn binary_blocks(language: Goal, w: u64)
+    requires w < 64, meaning(language), language.op == 19,
+    ensures
+        (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1) == (w == 21 || w == 42),
+        (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1 && w/8 > w%8) == (w == 42),
+        (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1 && w/8 < w%8) == (w == 21),
+{
+    reveal(meaning);
+    assert(at(language,w));
+    assert((w/8 + w%8 == 7 &&
+        w%4 != 3 && (w/2)%4 != 3 && (w/4)%4 != 3 &&
+        (w/8)%4 != 3 && w/16 != 3) == (w == 21 || w == 42))
+        by(bit_vector) requires w < 64;
+}
+}
+
 // A reference is always looked up in the checked prefix of the caller's goals.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     requires i <= goals.len(),
@@ -40,7 +373,8 @@ fn resolves(goals: &[Goal], i: usize, edge: bool, raw: u64, value: u64) -> bool 
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.z == 0 && (1<=g.op<=3 || g.op == 15 || g.op == 19),
+    ensures ok ==> board(*g),
+        ok ==> g.z == 0 && (1<=g.op<=3 || g.op == 15 || g.op == 19),
 ))]
 fn points(g: &Goal) -> bool {
     if g.z != 0 || !matches!(g.op, 1 | 2 | 3 | 15 | 19) {
@@ -54,7 +388,8 @@ fn points(g: &Goal) -> bool {
     }
     let mut i = 0u64;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=64,
+        invariant i<=64, 1<=g.op<=3 || g.op==15 || g.op==19,
+            forall |j:u64| j<i ==> #[trigger] at(*g,j),
         decreases 64-i,
     ))]
     while i < 64 {
@@ -71,6 +406,8 @@ fn points(g: &Goal) -> bool {
         if set != (((g.out >> i) & 1) == 1) {
             return false;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(at(*g, i)); }
         i += 1;
     }
     true
@@ -79,7 +416,7 @@ fn points(g: &Goal) -> bool {
 // Check all digits for admissibility even after a miss. Only a global
 // hit is subject to the output overflow test.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.y < 0x1000000000000000 && g.z < 0x1000000000000000,
+    ensures ok ==> lanes(*g),
 ))]
 fn step(g: &Goal) -> bool {
     if g.y >= 0x1000000000000000 || g.z >= 0x1000000000000000 {
@@ -91,6 +428,11 @@ fn step(g: &Goal) -> bool {
     let mut hit_output = g.out >> 60 == g.x >> 60;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant lane<=6,
+            forall |i:u32| i<lane ==> #[trigger] legal(*g,i),
+            miss == (exists |i:u32| i<lane && #[trigger] lacks(*g,i)),
+            bounded == (forall |i:u32| i<lane ==> #[trigger] next_digit(*g,i)<=511),
+            hit_output == (g.out>>60 == g.x>>60 &&
+                forall |i:u32| i<lane ==> #[trigger] updated(*g,i)),
         decreases 6-lane,
     ))]
     while lane < 6 {
@@ -105,6 +447,13 @@ fn step(g: &Goal) -> bool {
         miss |= e < d;
         bounded = bounded && e + a <= 511 + d;
         hit_output = hit_output && result <= 511 && result + d == e + a;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(legal(*g,lane));
+            assert(lacks(*g,lane) == (e < d));
+            assert(next_digit(*g,lane) == e - d + a);
+            assert(updated(*g,lane) == (result <= 511 && result + d == e + a));
+        }
         lane += 1;
     }
     if g.op == 8 {
@@ -122,13 +471,15 @@ fn step(g: &Goal) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires n<=64, base>=2, target<base,
-    ensures r<=n,
+    ensures r<=n, r==digits(original, base, n as int, target),
 ))]
-fn occurrences(mut w: u64, base: u64, n: u64, target: u64) -> u64 {
+fn occurrences(original: u64, base: u64, n: u64, target: u64) -> u64 {
+    let mut w = original;
     let mut count = 0;
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant count<=i<=n, base>=2,
+            count + digits(w, base, n-i, target) == digits(original, base, n as int, target),
         decreases n-i,
     ))]
     while i < n {
@@ -142,12 +493,13 @@ fn occurrences(mut w: u64, base: u64, n: u64, target: u64) -> u64 {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.out >> 60 == 0,
+    ensures ok ==> projected(*g),
 ))]
 fn shadow(g: &Goal) -> bool {
     let mut k = 0u32;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant k<=10,
+            forall |j:u32| j<k ==> #[trigger] kept(*g,j),
         decreases 10-k,
     ))]
     while k < 10 {
@@ -160,7 +512,7 @@ fn shadow(g: &Goal) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.y>0 && g.out>0,
+    ensures ok ==> g.y>0 && g.out>0 && divisions(g.x,g.y)==g.out,
 ))]
 fn ticks(g: &Goal) -> bool {
     if g.y == 0 || g.out == 0 {
@@ -171,6 +523,7 @@ fn ticks(g: &Goal) -> bool {
     let mut left = g.out;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant left<=g.out,
+            g.out-left+divisions(a,b)==divisions(g.x,g.y),
         decreases b,
     ))]
     while b != 0 {
@@ -199,7 +552,7 @@ fn wide(a: u64, b: u64) -> u128 {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     requires g.op==11 || g.op==12 || g.op==30 || g.op==31,
-    ensures ok ==> g.y>0 && (g.op>=30 || g.x>0),
+    ensures ok ==> division(*g),
 ))]
 fn divide(g: &Goal) -> bool {
     let positive = g.op < 30;
@@ -223,18 +576,23 @@ fn divide(g: &Goal) -> bool {
     } else {
         r < g.y
     };
-    canonical && g.x >= r && wide(q, g.y) == (g.x - r) as u128
+    let valid = canonical && g.x >= r && wide(q, g.y) == (g.x - r) as u128;
+    #[cfg(verus_keep_ghost)]
+    proof! { if valid { assert(quotient_pair(*g, q, r)); } }
+    valid
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(t =>
     requires i<4, j<4,
-    ensures -1073741824<=t<=1073741824,
+    ensures -1073741824<=t<=1073741824, t==signed(x,i)*signed(y,j),
 ))]
 fn term(x: u64, y: u64, i: u64, j: u64) -> i64 {
     let a = ((x >> (16 * (3 - i))) as i16) as i64;
     let b = ((y >> (16 * (3 - j))) as i16) as i64;
     #[cfg(verus_keep_ghost)]
     proof! {
+        sign_extend(x >> ((16*(3-i)) as u64));
+        sign_extend(y >> ((16*(3-j)) as u64));
         assert(-1073741824<=a*b<=1073741824) by(nonlinear_arith)
             requires -32768<=a<=32767,-32768<=b<=32767;
     }
@@ -244,7 +602,7 @@ fn term(x: u64, y: u64, i: u64, j: u64) -> i64 {
 // In the Hamilton basis, i*j is plus or minus the basis element indexed
 // by i XOR j. Each requested component has exactly four contributions.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.z<4,
+    ensures ok ==> hamilton(*g),
 ))]
 fn component(g: &Goal) -> bool {
     if g.z >= 4 {
@@ -254,7 +612,7 @@ fn component(g: &Goal) -> bool {
     let mut total = 0i64;
     let k = g.z;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=4, k<4, -1073741824*i<=total<=1073741824*i,
+        invariant i<=4, k==g.z, k<4, total==partial(*g,i), -1073741824*i<=total<=1073741824*i,
         decreases 4-i,
     ))]
     while i < 4 {
@@ -267,6 +625,12 @@ fn component(g: &Goal) -> bool {
         let negative =
             i != 0 && j != 0 && !((i == 1 && j == 2) || (i == 2 && j == 3) || (i == 3 && j == 1));
         let conjugated = g.op != 33 && i != 0;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(negative == (i != 0 && j != 0 && (i == j || (i == 2 && j == 1)
+                || (i == 3 && j == 2) || (i == 1 && j == 3))));
+            assert(partial(*g,(i+1) as u64) == partial(*g,i) + contribution(*g,i));
+        }
         if negative == conjugated {
             total += v;
         } else {
@@ -278,12 +642,14 @@ fn component(g: &Goal) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> refs<=7,
+    ensures ok ==> arity(*g, refs) && meaning(*g),
         ok && g.op==22 ==> g.out == ((g.x as int + g.y as int) % 0x10000000000000000) as u64,
         ok && g.op==21 ==> g.out == (g.x & g.y),
         ok && g.op==26 ==> g.out == (g.x | g.y),
 ))]
 fn rule(g: &Goal, refs: u64) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(meaning); }
     if refs > 7 {
         return false;
     }
@@ -321,7 +687,11 @@ fn rule(g: &Goal, refs: u64) -> bool {
         23 => v as u128 == wide(x, y) % 0x10000000000000000,
         24 => (v as u128 + y as u128) % 0x10000000000000000 == x as u128,
         26 => v == x | y,
-        27 => (v ^ x) == y,
+        27 => {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert((v ^ x) == y ==> (x ^ y) == v) by(bit_vector); }
+            (v ^ x) == y
+        }
         28 => y < 64 && v == (x << y),
         29 => y < 64 && v == (x >> y),
         32 => (v as u128 + x as u128) % 0x10000000000000000 == 0,
@@ -332,7 +702,18 @@ fn rule(g: &Goal, refs: u64) -> bool {
 /// Check an ordered ground derivation against a caller-selected graph and observations.
 /// Unknown rules and the conditional projection cannot close a derivation.
 #[cfg_attr(verus_keep_ghost, verus_spec(result =>
-    ensures result.is_ok() ==> 0<program.len()<=4096 &&
+    ensures
+        (result == Err(Failure::Limit)) ==
+            (program.len()>4096 || goals.len()>4096 || p.len()>24578),
+        match result {
+            Err(Failure::Graph(i)) => i<program.len(),
+            Err(Failure::Premise(i)) => i<program.len() && !inputs(goals@,i as int,program@[i as int]),
+            Err(Failure::Rule(i)) => i<goals.len(),
+            Err(Failure::Conclusion(i)) => i<goals.len() &&
+                (goals@[i as int].x ^ p@[7+6*i]) != goals@[i as int].out,
+            _ => true,
+        },
+        result.is_ok() ==> 0<program.len()<=4096 &&
         goals.len()==program.len() && p.len()==2+6*program.len() &&
         p@[0]==CLOSED && p@[1]==program.len(),
         result.is_ok() ==> forall |j:int| 0<=j<program.len() ==>
@@ -340,6 +721,8 @@ fn rule(g: &Goal, refs: u64) -> bool {
             p@[3+6*j] == program@[j].refs && p@[4+6*j] == program@[j].x &&
             p@[5+6*j] == program@[j].y && p@[6+6*j] == program@[j].z &&
             goals@[j].op == program@[j].op &&
+            inputs(goals@, j, program@[j]) &&
+            arity(goals@[j], program@[j].refs) && meaning(goals@[j]) &&
             (goals@[j].x ^ p@[7+6*j]) == goals@[j].out,
 ))]
 pub fn check_closed(program: &[Node], goals: &[Goal], p: &[u64]) -> Result<(), Failure> {
@@ -363,6 +746,8 @@ pub fn check_closed(program: &[Node], goals: &[Goal], p: &[u64]) -> Result<(), F
             p@[3+6*j] == program@[j].refs && p@[4+6*j] == program@[j].x &&
             p@[5+6*j] == program@[j].y && p@[6+6*j] == program@[j].z &&
             goals@[j].op == program@[j].op &&
+            inputs(goals@, j, program@[j]) &&
+            arity(goals@[j], program@[j].refs) && meaning(goals@[j]) &&
             (goals@[j].x ^ p@[7+6*j]) == goals@[j].out,
         decreases program.len()-i,
     ))]
