@@ -1,0 +1,12 @@
+provable sort prop;
+sort word;
+term nil: word;
+term lo (tail: word): word;
+term hi (tail: word): word;
+term observe (op x y z value: word): prop;
+
+-- The first digit selects the input bit, the second the change bit.
+def d00 (tail: word): word = $ lo tail $;
+def d01 (tail: word): word = $ hi tail $;
+def d10 (tail: word): word = $ hi tail $;
+def d11 (tail: word): word = $ lo tail $;

@@ -1,0 +1,25 @@
+# Omega64mm0 原生证明内核
+
+[English](README.md) · [操作码表](spec/catalog.json) · [MM0 定义](spec/genesis.mm0)
+
+运行 `sh verify.sh` 构建并测试。核验一次观测用
+`target/release/omega64mm0-cli expected.goal program.mm0 program.o64p`。
+[omega64lang](https://github.com/the-omega-institute/omega64lang) 生成程序和证书，[omega64mmX](https://github.com/the-omega-institute/omega64mmX) 提供独立目标并重放。用户应独立选择认可的目标。
+
+原生证书按小端 u64 排列。首字为 `0x0134364f304d4d4f`，次字为 1 到 4096 的行数。每行五字为操作码、x、y、z 和变化掩码 m。目标文件每行写助记符、三个十进制无符号输入和预期值，空闲参数填零。任何一字不符、指令非法、结果错误、截短或多余数据均拒绝。
+
+| 节 | 指令与边界 |
+| --- | --- |
+| 38.20 | pinch、coherence、transpose、count 处理位板。zoom 追加六位叶，eyes 计数。step 和 hit 对应状态、分子、分母，超出九位拒绝。dot、spin 和 mulq 计算点积、共轭积、普通积，积的分量号为 0 到 3，保留 i64 补码 |
+| 38.21 | quot、rem 对正数作正余除法。64 除以 8 得 7 余 8 |
+| 38.22 | crt 重构模 3、4、5 的三个余数。tick 计欧氏除法步数，div、mod 使用普通除法 |
+| 38.23 | plane 枚举六位中满足 i & x = y 的所有位，meet 求集合交。顺序效应用 mulq |
+| 38.24 | cell 从行列映射到 [行异或列，行]，shell 计算上三位权重，conj 对合，shadow 保留十代的上三位 |
+| 38.25 | no11 枚举无相邻 11 的六位状态，结合 plane 独立求交 |
+| 通用 | plus、times、minus、neg 按模 2^64 运算。and、or、xor、shl、shr 按字操作，移位量小于 64 |
+
+四个 MM0 定义按输入位和变化位展开。每条定理用一个显式假设，把预期值转换为逐位表达式。原生检查同时要求 x XOR m、指令复算值和预期值相等，并逐字节匹配规范 MM0。只接受这个有限子集。内核从头编写，无运行时依赖。标准 MM0 工具在科研重放中另行检查同一规格。
+
+Verus 检查原生安全、部分运算契约及通过时的逐行绑定。文本解析与文件读写在证明之外。MM0 转换只覆盖具体位变化，无法单独证明指令的数学语义。书中物理解释与开放问题不在证明范围内。
+
+[模板命令](.chrono-harness/USAGE.md)沿用 omegamm0 的 35e5fed。启动器按固定提交和摘要取回工具。

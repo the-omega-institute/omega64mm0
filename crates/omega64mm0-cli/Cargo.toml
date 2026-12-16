@@ -1,0 +1,8 @@
+[package]
+name = "omega64mm0-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+omega64mm0-core = { path = "../omega64mm0-core" }
