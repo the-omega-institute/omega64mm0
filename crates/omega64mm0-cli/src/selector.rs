@@ -85,10 +85,93 @@ impl Target {
         sums
     }
 
-    // verus-boundary 9cbc83454e7173602b7f5bf878f9cf8d0d3ebcae2e488efb1d8a106bdb216cb9 Reconstructs wiring per instruction and checks operand domains after reference binding. MM0 translation is outside the Verus core.
+    // The last borrow of any lane suppresses all six writes together.
+    // verus-boundary c57ed19a139ba953df772175b85b1851e03c5b1ec62fbf82d77963083f4be969 Rebuilds MM0 lane wiring from bound source nodes. The separate Verus check establishes the input domain only.
+    fn lanes(&mut self, i: usize, n: Node) {
+        let triple = |op: &str, x: &str, y: &str, c: &str| {
+            choose(
+                x,
+                &table(&format!("{op}0"), y, c),
+                &table(&format!("{op}1"), y, c),
+            )
+        };
+        let input = |w| wire(n.x, n.refs & 1 != 0, w);
+        let mut miss = String::from("low");
+        let mut values: Vec<_> = (0..64).map(input).collect();
+        for lane in 0..6 {
+            let mask = 511u64 << (10 * lane);
+            let sub = n.refs & 4 != 0 || n.z & mask != 0;
+            let add = n.refs & 2 != 0 || n.y & mask != 0;
+            let mut borrow = String::from("low");
+            let mut carry = String::from("low");
+            for j in 0..9 {
+                let w = 10 * lane + j;
+                let x = input(w);
+                let d = wire(n.z, n.refs & 4 != 0, w);
+                if n.op == 7 {
+                    let a = wire(n.y, n.refs & 2 != 0, w);
+                    let diff = if sub {
+                        self.gate(format!("d{i}w{w}"), triple("sum", &x, &d, &borrow))
+                    } else {
+                        x.clone()
+                    };
+                    values[w] = if add {
+                        self.gate(format!("s{i}w{w}"), triple("sum", &diff, &a, &carry))
+                    } else {
+                        diff.clone()
+                    };
+                    if add && j < 8 {
+                        carry = self.gate(format!("c{i}w{w}"), triple("carry", &diff, &a, &carry));
+                    }
+                }
+                if sub {
+                    // When d and the incoming borrow agree, x cannot change the outgoing borrow.
+                    let out = match d.as_str() {
+                        "low" => choose(
+                            &borrow,
+                            "( borrow000 f t )",
+                            &choose(&x, "( borrow001 f t )", "( borrow101 f t )"),
+                        ),
+                        "high" => choose(
+                            &borrow,
+                            &choose(&x, "( borrow010 f t )", "( borrow110 f t )"),
+                            "( borrow111 f t )",
+                        ),
+                        _ => triple("borrow", &x, &d, &borrow),
+                    };
+                    borrow = self.gate(format!("b{i}w{w}"), out);
+                }
+            }
+            if sub {
+                miss = self.gate(format!("m{i}l{lane}"), table("union", &miss, &borrow));
+            }
+        }
+        for (w, next) in values.iter().enumerate() {
+            let body = match n.op {
+                8 if w == 0 => choose(&miss, "t", "f"),
+                8 => choose("low", "f", "t"),
+                _ if next == &input(w) => choose(next, "f", "t"),
+                _ => choose(&miss, &choose(next, "f", "t"), &choose(&input(w), "f", "t")),
+            };
+            self.gate(format!("r{i}w{w}"), body);
+        }
+    }
+
+    // verus-boundary c3c4f1c807e8ed8928dd79eeb1ba929f894dba3c0fb4fdfd87b299fe492af50a Reconstructs wiring per instruction and checks operand domains after reference binding. MM0 translation is outside the Verus core.
     fn lower(&mut self, i: usize, node: Node, g: &Goal) -> Result<(), String> {
         let Node { op, refs, x, y, z } = node;
         let invalid = || format!("invalid selector operands at row {i}");
+        if matches!(op, 7 | 8) {
+            if !omega64mm0_core::valid_lane_inputs(g.x, g.y, g.z) {
+                return Err(invalid());
+            }
+            self.lanes(i, node);
+            return if self.text.len() > MAX {
+                Err("resource limit: selector definitions".into())
+            } else {
+                Ok(())
+            };
+        }
         if z != 0
             || refs >= 4
             || (refs & 1 != 0 && x >= i as u64)
@@ -214,7 +297,7 @@ impl Target {
         Ok(())
     }
 
-    // verus-boundary c488a8d417625fef24a0f0d1d5e57146371e881dfd17e6e683d786d206371590 Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
+    // verus-boundary e89aa8e2023465273c08a75c076febd177932812b8c0cf53f31817248a31f9fb Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
     pub fn new(graph: &[Node], goals: &[Goal]) -> Result<Self, String> {
         if graph.is_empty() || graph.len() != goals.len() || graph.len() > 4096 {
             return Err("invalid selector row count".into());
@@ -228,16 +311,18 @@ impl Target {
             hyp: format!("( board{} )", " ok".repeat(64)),
             text: include_str!("../../../spec/selectors.mm0").into(),
         };
-        for line in target.text.lines().skip(7).take(20) {
-            let (name, body) = line
-                .strip_prefix("def ")
-                .and_then(|s| s.strip_suffix(" $;"))
-                .and_then(|s| s.split_once(" (f t: bit): bit = $ "))
-                .ok_or("invalid MM0 table")?;
-            target.names.push(name.to_owned());
-            target.bodies.push(format!("( {body} )"));
-        }
-        for (w, line) in target.text.lines().skip(27).enumerate() {
+        for (idx, line) in target.text.lines().skip(7).enumerate() {
+            if !(20..84).contains(&idx) {
+                let (name, body) = line
+                    .strip_prefix("def ")
+                    .and_then(|s| s.strip_suffix(" $;"))
+                    .and_then(|s| s.split_once(" (f t: bit): bit = $ "))
+                    .ok_or("invalid MM0 table")?;
+                target.names.push(name.to_owned());
+                target.bodies.push(format!("( {body} )"));
+                continue;
+            }
+            let w = idx - 20;
             let name = format!("transpose{w}");
             let (args, body) = line
                 .strip_prefix(&format!("def {name} ("))
@@ -256,8 +341,8 @@ impl Target {
             target.names.push(name);
             target.bodies.push(body.into());
         }
-        if target.names.len() != 89 {
-            return Err("incomplete MM0 projections".into());
+        if target.names.len() != 113 {
+            return Err("incomplete MM0 tables".into());
         }
         for (i, &node) in graph.iter().enumerate() {
             if !omega64mm0_core::binds(goals, i, &node) {
@@ -366,6 +451,73 @@ mod tests {
     }
 
     #[test]
+    fn full_adder_and_borrow_tables() {
+        let t = Target::new(
+            &program("step 0 0 0").unwrap(),
+            &goals("step 0 0 0 0").unwrap(),
+        )
+        .unwrap();
+        for a in 0..=1 {
+            for b in 0..=1 {
+                for c in 0..=1 {
+                    let total = a + b + c;
+                    for (op, v) in [
+                        ("sum", total % 2 == 1),
+                        ("borrow", a < b + c),
+                        ("carry", total >= 2),
+                    ] {
+                        let k = t
+                            .names
+                            .iter()
+                            .position(|n| *n == format!("{op}{a}{b}{c}"))
+                            .unwrap();
+                        assert_eq!(
+                            t.bodies[k - 3],
+                            if v { "( high f t )" } else { "( low f t )" }
+                        );
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn lane_domain_and_goal_do_not_choose_the_guard() {
+        for (src, goal) in [
+            ("step 0 0 0", "step 0 0 0 0"),
+            ("step 511 1 1024", "step 511 1 1024 511"),
+            ("hit 511 1 1024", "hit 511 1 1024 0"),
+            ("step 1 0 0\nhit $0 $0 $0", "step 1 0 0 1\nhit 1 1 1 1"),
+        ] {
+            let p = program(src).unwrap();
+            let mut g = goals(goal).unwrap();
+            let a = Target::new(&p, &g).unwrap();
+            g.last_mut().unwrap().out ^= 1;
+            let b = Target::new(&p, &g).unwrap();
+            assert_eq!(a.bodies, b.bodies);
+            assert_ne!(a.rows, b.rows);
+        }
+        for name in ["step", "hit"] {
+            for slots in [
+                "511 1 0",
+                "512 0 1",
+                "0 512 1",
+                "0 0 512",
+                "0 1152921504606846976 1",
+                "0 0 1152921504606846976",
+            ] {
+                let line = format!("{name} {slots}");
+                assert!(
+                    Target::new(
+                        &program(&line).unwrap(),
+                        &goals(&format!("{line} 0")).unwrap()
+                    )
+                    .is_err(),
+                    "{line}"
+                );
+            }
+        }
+    }
+    #[test]
     fn equal_values_and_rewired_edges() {
         let gs = goals("plane 63 0 0 1\nmeet 1 1 0 1").unwrap();
         let edge = program("plane 63 0 0\nmeet $0 $0 0").unwrap();
@@ -384,7 +536,7 @@ mod tests {
             ("plane 1 2 0", "plane 1 2 0 0"),
             ("meet $0 0 0", "meet 0 0 0 0"),
             ("shl 0 64 0", "shl 0 64 0 0"),
-            ("step 0 0 0", "step 0 0 0 0"),
+            ("hit 0 0 $0", "hit 0 0 0 1"),
         ] {
             assert!(Target::new(&program(p).unwrap(), &goals(g).unwrap()).is_err());
         }

@@ -107,6 +107,13 @@ pub open spec fn updated(g: Goal, i: u32) -> bool {
     lane(g.out,i) == next_digit(g,i) && lane(g.out,i) <= 511
 }
 
+pub open spec fn lane_domain(g: Goal) -> bool {
+    g.y < 0x1000000000000000 && g.z < 0x1000000000000000
+    && (forall |i:u32| i<6 ==> #[trigger] legal(g,i))
+    && ((exists |i:u32| i<6 && #[trigger] lacks(g,i))
+        || (forall |i:u32| i<6 ==> #[trigger] next_digit(g,i) <= 511))
+}
+
 pub open spec fn lanes(g: Goal) -> bool {
     g.y < 0x1000000000000000 && g.z < 0x1000000000000000
     && (forall |i:u32| i<6 ==> #[trigger] legal(g,i))
@@ -431,9 +438,9 @@ fn points(g: &Goal) -> bool {
 // Check all digits for admissibility even after a miss. Only a global
 // hit is subject to the output overflow test.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> lanes(*g),
+    ensures ok ==> lane_domain(*g), ok && check_output ==> lanes(*g),
 ))]
-fn step(g: &Goal) -> bool {
+fn step(g: &Goal, check_output: bool) -> bool {
     if g.y >= 0x1000000000000000 || g.z >= 0x1000000000000000 {
         return false;
     }
@@ -471,6 +478,9 @@ fn step(g: &Goal) -> bool {
         }
         lane += 1;
     }
+    if !check_output {
+        return miss || bounded;
+    }
     if g.op == 8 {
         if miss {
             g.out == 0
@@ -482,6 +492,22 @@ fn step(g: &Goal) -> bool {
     } else {
         hit_output
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok ==> lane_domain(Goal{op:7,x,y,z,out:0}),
+))]
+pub fn valid_lane_inputs(x: u64, y: u64, z: u64) -> bool {
+    step(
+        &Goal {
+            op: 7,
+            x,
+            y,
+            z,
+            out: 0,
+        },
+        false,
+    )
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -688,7 +714,7 @@ fn rule(g: &Goal, refs: u64) -> bool {
                 && (v >> 6) % 0x40000000000000 == x % 0x40000000000000
         }
         6 => v == occurrences(x, 4, 30, 0),
-        7 | 8 => step(g),
+        7 | 8 => step(g, true),
         9 | 10 | 33 => component(g),
         11 | 12 | 30 | 31 => divide(g),
         13 => v < 60 && v % 3 == x && v % 4 == y && v % 5 == z,

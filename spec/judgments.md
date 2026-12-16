@@ -83,13 +83,26 @@ its selector to (ok,bad) for an expected zero or (bad,ok) for an expected one.
 A wrong bit fails the conversion. No axiom or closed board theorem is provided.
 The native closed judgment above remains separately required.
 
-This reader supports 1-6, 15 with literal slots, 16-22, 24-27, 28-29
+This reader supports 1-8, 15 with literal slots, 16-22, 24-27, 28-29
 with literal shift distances and 32. All other cases fail explicitly. Addresses are
 least significant bit first. For addition with propagate p = x XOR y, the
 result bit is p XOR carry. The next carry selects x when p is zero and the
 incoming carry otherwise. Subtraction complements y and starts with carry one.
 The bit 63 carry out is discarded. Pinch, coherence, transpose and shifts use
 fixed wiring, with out of range source positions wired to low.
+
+For step and hit the fixed MM0 tables following transpose63 encode the
+sum bit, outgoing borrow and outgoing carry of three bits in that order.
+Each of six 10-bit lanes uses nine data bits. Start each subtraction x-z
+with borrow zero and add y with carry zero. The OR of the six final borrows
+is the miss bit. Hit inverts this bit. Step selects x on a miss and the
+updated digits otherwise, preserving the top four bits and the separator
+bits. A literal zero lane needs no subtraction or addition for that operand.
+When a literal subtrahend bit equals the incoming borrow, the outgoing
+borrow equals both regardless of x. Referenced bits keep their source wires.
+The separate Rust domain check rejects noncanonical digits, high bits of
+y or z and any updated digit above 511 on a hit, even for hit itself.
+Neither this domain check nor the MM0 wiring reads the proposed result.
 
 Transpose is defined by the 64 projections transpose0 through transpose63
 in selectors.mm0. These are exactly term IDs 25 through 88 after the

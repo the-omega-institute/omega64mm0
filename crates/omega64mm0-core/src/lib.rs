@@ -6,7 +6,7 @@ pub mod conversion;
 mod derivation;
 mod proof;
 pub use alu::eval;
-pub use derivation::{binds, check_closed, Failure, Node, CLOSED};
+pub use derivation::{binds, check_closed, valid_lane_inputs, Failure, Node, CLOSED};
 pub use proof::{verify, Goal, MAGIC};
 
 pub const OPS: [&str; 33] = [

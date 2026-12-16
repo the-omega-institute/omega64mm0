@@ -6,6 +6,8 @@ selected repository revision. The following commands run the prototype.
 
 The [selector subset](spec/judgments.md#mm0-selector-computations) reads
 standard stripped MMB proofs against [MM0 tables and transpose projections](spec/selectors.mm0).
+The 23 supported operations include step and hit. MM0 computes their guard
+from borrow bits. Rust checks the operand domain and rejects overflow on a hit.
 Use `target/release/omega64mm0-cli --selectors SOURCE.o64 TARGET.goal SPEC.mm0 PROOF.mmb`.
 Success validates conversions with a fixed board premise. The original closed
 proof and release requirements still apply.
