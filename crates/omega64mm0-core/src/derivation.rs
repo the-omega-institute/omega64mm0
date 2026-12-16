@@ -40,13 +40,13 @@ fn resolves(goals: &[Goal], i: usize, edge: bool, raw: u64, value: u64) -> bool 
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.z == 0 && (g.op == 3 || g.op == 15 || g.op == 19),
+    ensures ok ==> g.z == 0 && (1<=g.op<=3 || g.op == 15 || g.op == 19),
 ))]
 fn points(g: &Goal) -> bool {
-    if g.z != 0 || !matches!(g.op, 3 | 15 | 19) {
+    if g.z != 0 || !matches!(g.op, 1 | 2 | 3 | 15 | 19) {
         return false;
     }
-    if (g.op == 3 && g.y != 0)
+    if (g.op <= 3 && g.y != 0)
         || (g.op == 15 && (g.x >= 64 || g.y & !g.x != 0))
         || (g.op == 19 && (g.x != 0 || g.y != 0))
     {
@@ -58,7 +58,9 @@ fn points(g: &Goal) -> bool {
         decreases 64-i,
     ))]
     while i < 64 {
-        let set = if g.op == 3 {
+        let set = if g.op <= 2 {
+            (g.x >> i) & 1 != 0 && (i / 8 == i % 8) == (g.op == 1)
+        } else if g.op == 3 {
             let j = 8 * (i % 8) + i / 8;
             (g.x >> j) & 1 != 0
         } else if g.op == 15 {
@@ -85,6 +87,7 @@ fn step(g: &Goal) -> bool {
     }
     let mut lane = 0u32;
     let mut miss = false;
+    let mut bounded = true;
     let mut hit_output = g.out >> 60 == g.x >> 60;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant lane<=6,
@@ -100,14 +103,165 @@ fn step(g: &Goal) -> bool {
         }
         let result = (g.out >> k) % 1024;
         miss |= e < d;
+        bounded = bounded && e + a <= 511 + d;
         hit_output = hit_output && result <= 511 && result + d == e + a;
         lane += 1;
     }
-    if miss {
+    if g.op == 8 {
+        if miss {
+            g.out == 0
+        } else {
+            bounded && g.out == 1
+        }
+    } else if miss {
         g.out == g.x
     } else {
         hit_output
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires n<=64, base>=2, target<base,
+    ensures r<=n,
+))]
+fn occurrences(mut w: u64, base: u64, n: u64, target: u64) -> u64 {
+    let mut count = 0;
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant count<=i<=n, base>=2,
+        decreases n-i,
+    ))]
+    while i < n {
+        if w % base == target {
+            count += 1;
+        }
+        w /= base;
+        i += 1;
+    }
+    count
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok ==> g.out >> 60 == 0,
+))]
+fn shadow(g: &Goal) -> bool {
+    let mut k = 0u32;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant k<=10,
+        decreases 10-k,
+    ))]
+    while k < 10 {
+        if (g.out >> (6 * k)) % 64 != ((g.x >> (6 * k)) % 64) / 8 * 8 {
+            return false;
+        }
+        k += 1;
+    }
+    g.out >> 60 == 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok ==> g.y>0 && g.out>0,
+))]
+fn ticks(g: &Goal) -> bool {
+    if g.y == 0 || g.out == 0 {
+        return false;
+    }
+    let mut a = g.x;
+    let mut b = g.y;
+    let mut left = g.out;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant left<=g.out,
+        decreases b,
+    ))]
+    while b != 0 {
+        if left == 0 {
+            return false;
+        }
+        let r = a % b;
+        a = b;
+        b = r;
+        left -= 1;
+    }
+    left == 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    requires g.op==11 || g.op==12 || g.op==30 || g.op==31,
+    ensures ok ==> g.y>0 && (g.op>=30 || g.x>0),
+))]
+fn divide(g: &Goal) -> bool {
+    let positive = g.op < 30;
+    if g.y == 0 || (positive && g.x == 0) {
+        return false;
+    }
+    let (q, r) = if g.op == 11 || g.op == 30 {
+        let p = g.out as u128 * g.y as u128;
+        if p > g.x as u128 {
+            return false;
+        }
+        (g.out, g.x - p as u64)
+    } else {
+        if g.out > g.x {
+            return false;
+        }
+        ((g.x - g.out) / g.y, g.out)
+    };
+    let canonical = if positive {
+        r >= 1 && r <= g.y
+    } else {
+        r < g.y
+    };
+    canonical && g.x >= r && q as u128 * g.y as u128 == (g.x - r) as u128
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(t =>
+    requires i<4, j<4,
+    ensures -1073741824<=t<=1073741824,
+))]
+fn term(x: u64, y: u64, i: u64, j: u64) -> i64 {
+    let a = ((x >> (16 * (3 - i))) as i16) as i64;
+    let b = ((y >> (16 * (3 - j))) as i16) as i64;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(-1073741824<=a*b<=1073741824) by(nonlinear_arith)
+            requires -32768<=a<=32767,-32768<=b<=32767;
+    }
+    a * b
+}
+
+// In the Hamilton basis, i*j is plus or minus the basis element indexed
+// by i XOR j. Each requested component has exactly four contributions.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok ==> g.z<4,
+))]
+fn component(g: &Goal) -> bool {
+    if g.z >= 4 {
+        return false;
+    }
+    let mut i = 0u64;
+    let mut total = 0i64;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=4, -1073741824*i<=total<=1073741824*i,
+        decreases 4-i,
+    ))]
+    while i < 4 {
+        let j = i ^ g.z;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert((i ^ g.z) < 4) by(bit_vector) requires i<4, g.z<4;
+        }
+        let v = term(g.x, g.y, i, j);
+        let negative =
+            i != 0 && j != 0 && !((i == 1 && j == 2) || (i == 2 && j == 3) || (i == 3 && j == 1));
+        let conjugated = g.op != 33 && i != 0;
+        if negative == conjugated {
+            total += v;
+        } else {
+            total -= v;
+        }
+        i += 1;
+    }
+    total == g.out as i64
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
@@ -120,18 +274,44 @@ fn rule(g: &Goal, refs: u64) -> bool {
     if refs > 7 {
         return false;
     }
+    let (x, y, z, v) = (g.x, g.y, g.z, g.out);
+    let canonical = match g.op {
+        19 => refs == 0 && x == 0 && y == 0 && z == 0,
+        1..=4 | 6 | 17 | 18 | 20 | 32 => refs < 2 && y == 0 && z == 0,
+        7 | 8 | 10 | 13 | 33 => true,
+        _ => refs < 4 && z == 0,
+    };
+    if !canonical {
+        return false;
+    }
     match g.op {
-        7 => step(g),
-        3 => refs < 2 && points(g),
-        15 => refs < 4 && points(g),
-        19 => refs == 0 && points(g),
-        21 => refs < 4 && g.z == 0 && g.out == g.x & g.y,
-        22 => {
-            refs < 4
-                && g.z == 0
-                && g.out as u128 == (g.x as u128 + g.y as u128) % 0x10000000000000000
+        1..=3 | 15 | 19 => points(g),
+        4 => v == occurrences(x, 2, 64, 1),
+        5 => {
+            y < 64
+                && v % 64 == y
+                && v >> 60 == ((x >> 60) ^ 8)
+                && (v >> 6) % 0x40000000000000 == x % 0x40000000000000
         }
-        26 => refs < 4 && g.z == 0 && g.out == g.x | g.y,
+        6 => v == occurrences(x, 4, 30, 0),
+        7 | 8 => step(g),
+        9 | 10 | 33 => component(g),
+        11 | 12 | 30 | 31 => divide(g),
+        13 => v < 60 && v % 3 == x && v % 4 == y && v % 5 == z,
+        14 => ticks(g),
+        16 => x < 8 && y < 8 && v < 64 && v % 8 == x && v / 8 == x ^ y,
+        17 => x < 64 && v == occurrences(x / 8, 2, 3, 1),
+        18 => x < 64 && v / 8 == x / 8 && v % 8 == ((x % 8) ^ (x / 8)),
+        20 => shadow(g),
+        21 | 25 => v == x & y,
+        22 => v as u128 == (x as u128 + y as u128) % 0x10000000000000000,
+        23 => v as u128 == (x as u128 * y as u128) % 0x10000000000000000,
+        24 => (v as u128 + y as u128) % 0x10000000000000000 == x as u128,
+        26 => v == x | y,
+        27 => (v ^ x) == y,
+        28 => y < 64 && v == (x << y),
+        29 => y < 64 && v == (x >> y),
+        32 => (v as u128 + x as u128) % 0x10000000000000000 == 0,
         _ => false,
     }
 }
