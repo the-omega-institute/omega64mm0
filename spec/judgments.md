@@ -1,0 +1,196 @@
+# Omega64 ground judgments, candidate 1
+
+This is the K0 contract for a successor to the [prototype](../README.md).
+[Catalog](catalog.json) supplies the opcode numbers and book revision.
+[Genesis](genesis.mm0) supplies the four definitions for the conditional MM0 projection.
+No file grants release status. A consumer pins the exact bytes of these three files
+using [the digest list](K0.sha256) from its independently selected commit.
+Any change invalidates the corresponding checker, producer and replay evidence
+until their effective inputs have been checked again.
+
+## Judgment and authority
+
+A caller selects a closed, ordered program P with 1 through 4096 nodes,
+a fixed rule set S, and the expected ordered observations G. The caller also
+binds the original source or its canonical typed representation. A node contains
+its zero-based ordinal, opcode and three slots. Each used slot is a literal
+word or an exact reference to a smaller ordinal. Unused slots are literal zero.
+The source map binds each ordinal to its original line. Comments, spacing and
+the numeric radix can vary. Source location is diagnostic, the ordinal and
+literal/reference distinction are semantic. A different graph with equal values
+needs a new target. The certificate cannot supply or extend S, P or G.
+
+Use the following ground inference rules. All equalities below are exact.
+The scope D is the sequence of conclusions already checked for this program.
+
+1. **Literal.** The value of a literal is its exact unsigned value in W.
+   Reject a value outside W before narrowing. A typed view checks the domain
+   below. Converting layouts requires an explicit computation.
+2. **Lookup.** Resolve reference j only by D[j], with j < length(D).
+   Substitute that result only for the specified slot. Keep its original edge.
+   Check the resulting word in the required view. No forward or self reference.
+3. **Definition.** At i = length(D), instantiate only the rule S[P[i].op]
+   on resolved slots. Verify all guards and every component of its defining
+   relation below against the proposed result. Quantification over bits, lanes
+   or cells covers *all* stated indices. Check intermediate witnesses from
+   their premises. The verifier may reconstruct deterministic witnesses.
+   No call to the producer's evaluator is a derivation rule.
+4. **Introduction.** Append exactly (i, op, resolved slots, result) to D
+   when the relation holds and the observation agrees with G[i]. The earlier
+   nodes remain unchanged. A failing guard does not derive a successful result.
+5. **Closure.** Start from the empty D. Accept only at exact end of both
+   sequences and of the proof, with every node accounted for once. A claim
+   about a set is extensional equality at all its points. A singleton claim
+   requires the specified bit set *and every other bit clear*. No axiom,
+   arbitrary assumption, sorry, external solver verdict or omitted step is a
+   source of a closed judgment. A fresh request starts in an empty scope.
+
+Induction on the prefix length proves the design invariant. Literals and
+lookups have unique values by the bounds and the induction hypothesis. Each
+partial relation below is single valued on its domain. Therefore each admitted
+extension denotes precisely that node of P. Closure transfers the invariant to G.
+K2 must still prove this for the production implementation. Distinguish an
+invalid proof or target from an exhausted resource limit or unavailable input.
+None can confer acceptance. Give the first failing ordinal and obligation when
+available. The wire decoder, limits, executable, external pin selection and
+toolchain must be accounted for separately.
+
+**MM0 boundary for every row 1 through 33.** Given an explicit hypothesis
+`observe(op,x,y,z,v)`, the MM0 projection may replace each output bit by
+`dij` on its tail, where i is the input bit and j the change bit, low bit first.
+The four definitions reduce to i XOR j. The change mask witnesses equality of
+the terms exactly when x XOR mask = v. This leaves the original hypothesis open.
+A closed native result requires rules 1 through 5 above for every row, including
+the arithmetic. The standard checker verifies only the stated projection until
+a separate derivation discharges its premise. Count each kind separately.
+
+## Primitive relations
+
+W is the integers from 0 through M−1, M = 2^64. Use exact integer arithmetic
+before any specified reduction. Bit i has weight 2^i, starting at 0.
+B denotes a 64-bit set with bit i for member i. For matrices, i = 8r+c with
+r,c in [0,7]. U3 and U6 are integers in [0,7] and [0,63]. A views W as a
+four-bit head and ten six-bit slots starting at the low end. P in the table and Q below
+are prime and quaternion word views. I is a signed i64 component represented
+modulo M. Boolean results use words 0 and 1. All unspecified scalar slots
+and results use W. In the examples MAX is M−1. Every omitted operand is
+literal zero. A wrong value in the last column must fail the judgment for
+the same operands. An invalid input admits no result.
+
+| ID and arguments | Required result | Valid example | Invalid input or wrong value |
+|---|---|---|---|
+| 1 pinch(B) | retain exactly r=c | 3 → 1 | 3 → 3 |
+| 2 coherence(B) | retain exactly r≠c | 3 → 2 | 3 → 1 |
+| 3 transpose(B) | output at (c,r) equals input at (r,c) | 128 → 2^56 | 128 → 128 |
+| 4 count(B) | cardinality | MAX → 64 | MAX → 63 |
+| 5 zoom(A,U6) | flip bit 63, keep bits 60..62, drop oldest slot 9, move 0..8 up one and insert y at 0 | 0,1 → 2^63+1 | y=64 |
+| 6 eyes(A) | number of zero base-four digits among the low 30 | 1 → 29 | 1 → 30 |
+| 7 step(P,P,P) | next state or unchanged miss by the lane rule | 1,0,1 → 0 | 511,1,0 |
+| 8 hit(P,P,P) | lane rule success bit with the same bounds as step | 0,0,1 → 0 | 511,1,0 |
+| 9 dot(Q,Q) | I, sum of corresponding products | 1,1 → 1 | 1,1 → 0 |
+| 10 spin(Q,Q,k) | I, component k of conjugate(x) times y | 1,1,0 → 1 | k=4 |
+| 11 quot(x,y) | q in positive division | 64,8 → 7 | x=0 |
+| 12 rem(x,y) | r in positive division | 64,8 → 8 | y=0 |
+| 13 crt(x,y,z) | unique t in [0,59] with residues x,y,z mod 3,4,5 respectively, each residue canonical | 1,3,0 → 55 | x=3 |
+| 14 tick(x,y) | y>0, number of Euclidean divisions through the first zero remainder | 55,34 → 8 | y=0 |
+| 15 plane(U6,U6) | B of all w with (w AND x)=y, require y AND NOT x = 0 | 63,2 → 4 | 1,2 |
+| 16 cell(U3,U3) | U6, 8(x XOR y)+x | 2,7 → 42 | x=8 |
+| 17 shell(U6) | weight of floor(x/8) | 42 → 2 | x=64 |
+| 18 conj(U6) | U6, x XOR floor(x/8) | 42 → 47 | x=64 |
+| 19 no11() | B of all U6 with no adjacent ones in ordinary six-bit order | all slots 0 → 0x73700370737 | x=1 |
+| 20 shadow(A) | keep bits 6j+3 through 6j+5 for j=0..9 only | 13 → 8 | 13 → 13 |
+| 21 meet(B,B) | set intersection | 3,6 → 2 | 3,6 → 7 |
+| 22 plus(x,y) | (x+y) mod M | MAX,1 → 0 | 0,0 → 1 |
+| 23 times(x,y) | xy mod M | 2^63,2 → 0 | 3,4 → 7 |
+| 24 minus(x,y) | (x−y) mod M | 0,1 → MAX | 0,1 → 1 |
+| 25 and(x,y) | bitwise conjunction | 3,6 → 2 | 3,6 → 6 |
+| 26 or(x,y) | bitwise disjunction | 3,6 → 7 | 3,6 → 5 |
+| 27 xor(x,y) | bitwise unequal | 3,6 → 5 | 3,6 → 7 |
+| 28 shl(x,U6) | x times 2^y mod M | 1,63 → 2^63 | y=64 |
+| 29 shr(x,U6) | floor(x/2^y) | MAX,63 → 1 | y=64 |
+| 30 div(x,y) | Euclidean q | 0,1 → 0 | y=0 |
+| 31 mod(x,y) | Euclidean r | 64,8 → 0 | y=0 |
+| 32 neg(x) | −x mod M | 1 → MAX | 1 → 1 |
+| 33 mulq(Q,Q,k) | I, component k of x times y | 1,1,0 → MAX | k=4 |
+
+### Lane rule
+
+P has six base-1024 digits, low digit first for primes 2,3,5,7,11,13,
+and a four-bit head. Require digits in [0,511], with zero heads on y,z.
+Take e,d,a from x,z,y respectively. Check canonical format before guards.
+If any e<d, step returns x and hit returns 0. Otherwise form e−d+a in
+each lane. If any exceeds 511 neither result exists, even for hit.
+Otherwise hit returns 1 and step packs the six results under x's head.
+
+The stored denominator defines the guard. For N=1 stored 2/2 misses,
+while its reduction 1/1 hits without changing N. Claiming equivalence
+to the positive integer product test requires reduced rules and support
+inside the chosen primes, or a separately proved encoding. Program claims
+require the first enabled index and failure of every earlier guard.
+On input 1 the list [2/1,3/1] yields 2. Exponent 511 under 2/1 overflows
+and cannot fall through to 3/1. Halting requires all guards to fail.
+A step bound exhausted without that evidence is inconclusive.
+
+### Signed products
+
+Decode Q in most-significant lane first order as four signed i16 values
+(s,u), scalar and three-vector. For y=(t,v) use the Hamilton product
+(st−u·v, sv+tu+u×v). Conjugation negates u in widened arithmetic.
+Index k is 0..3 in the same order. Each component has magnitude at most
+4 times 2^30. There is no implicit repacking, projective identification or
+nonzero requirement for ring multiplication. Four minimum components give
+self dot 2^32. Its exact square exceeds W and its low word is zero.
+
+### Division, CRT and ticks
+
+Ordinary division requires y>0 and x=qy+r with q≥0 and 0≤r<y.
+Positive division requires x,y>0, q≥0 and 1≤r≤y. Apply ordinary division
+to x−1 and add one to the remainder. Subtracting one reverses this map,
+so both conventions are unique. At (64,8), 63=7×8+7 yields (7,8).
+the ordinary result is (8,0). A zero divisor fails both guards.
+CRT existence follows from (40x+45y+36z) mod 60 and uniqueness from
+pairwise coprimality. Index 60 is not distinguishable from 0 by residues.
+For ticks start with (x,y), check (a,b) → (b,a mod b) only when b>0,
+decreasing the second coordinate, and stop exactly at b=0. Count the
+final transition. For (55,34) the remainders are 21,13,8,5,3,2,1,0.
+
+## Three small derivations
+
+* For plus(0,0), the exact sum is zero. Its only canonical residue in W is
+  zero. Claiming 1 with mask 1 passes the XOR equation and fails rule 3.
+* For transpose(128), only input 8×0+7 is set. The swapped address
+  8×7+0 is 56. Swapping is bijective, so all other bits are clear.
+* For step(0,0,1), the heads and digits are legal. Lane zero has e=0,d=1,
+  so the miss rule derives 0. The unchanged output alone cannot prove
+  a miss. For step(0,0,0) the output is also 0 but hit is 1.
+
+## Two closed finite claims for §38.25
+
+The [book](https://github.com/the-omega-institute/trureturing-books/blob/2a28ce49200e421bbfefea1506c11244b571390f/books/quantum-geometry/zh/ch38-s25-past-goal-intersection-is-now-42.md#L31)
+fixes a six-bit domain. Interpret each node producing B pointwise over
+all 64 indices. Neither graph may take its expected output as a premise.
+Below E(j,t) abbreviates plane(2^j,t×2^j). Intersection, union and No11
+use meet, or and no11. The two claims are separate closed derivations.
+
+* A(w) requires even positions zero and odd positions one. Intersect E(j,j mod 2)
+  for j=0..5. Necessity fixes w=2+8+32. Conversely this sum has exactly
+  those bits, so A(w) iff w=42. High bit on the left gives ?0?0?0 and 1?1?1?.
+* B(w) uses w=8q+d with q,d in U3. For j=0..2 take the union of
+  plane(9×2^j,2^j) and plane(9×2^j,8×2^j). Intersect the three unions.
+  Each pair is opposite, equivalently q+d=7. For d from 0 through 7 the
+  survivors are 56,49,42,35,28,21,14,7. Intersecting No11 leaves 21 and
+  42. Within this complement set q>d iff q≥4, so intersect with E(5,1).
+  Only 42 remains. Conversely 42 has q=5,d=2, no adjacent ones and
+  satisfies the strict inequality.
+
+Both outputs must be exactly 2^42, including all 63 negative cases.
+Omitting direction leaves two bits. Reversing it leaves 2^21.
+Intersecting plane(61,40) with No11 gives 2^40+2^42 and still shifts
+to 1 by 42 places. A missing cell, changed reference or constant graph
+cannot certify either original program. There is no privileged 42 opcode.
+
+These are predicates on the same raw word under two distinct layouts.
+Keeping coordinates p=d and g=q while interleaving pairs sends block
+address 56 to 42 and 42 to 38. A change of interpretation does not
+establish that permutation. Likewise support does not determine matrix
+probabilities. The finite claims make no assertion about physical time.
