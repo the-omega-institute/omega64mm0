@@ -1,5 +1,128 @@
 use omega64mm0_core::{check_closed, eval, verify, Failure, Goal, Node, CLOSED, MAGIC};
 
+fn literal(op: u64, x: u64, y: u64, z: u64, out: u64) -> Result<(), Failure> {
+    let graph = [Node {
+        op,
+        refs: 0,
+        x,
+        y,
+        z,
+    }];
+    let goals = [Goal { op, x, y, z, out }];
+    check_closed(&graph, &goals, &closed_fixture(&graph, &goals))
+}
+
+#[test]
+fn every_closed_rule_requires_its_own_conclusion() {
+    let max = u64::MAX;
+    let examples = [
+        (3, 0, 0, 1),
+        (3, 0, 0, 2),
+        (128, 0, 0, 1 << 56),
+        (max, 0, 0, 64),
+        (0, 1, 0, (1 << 63) + 1),
+        (1, 0, 0, 29),
+        (1, 0, 1, 0),
+        (0, 0, 1, 0),
+        (1, 1, 0, 1),
+        (1, 1, 0, 1),
+        (64, 8, 0, 7),
+        (64, 8, 0, 8),
+        (1, 3, 0, 55),
+        (55, 34, 0, 8),
+        (63, 2, 0, 4),
+        (2, 7, 0, 42),
+        (42, 0, 0, 2),
+        (42, 0, 0, 47),
+        (0, 0, 0, 0x73700370737),
+        (13, 0, 0, 8),
+        (3, 6, 0, 2),
+        (max, 1, 0, 0),
+        (1 << 63, 2, 0, 0),
+        (0, 1, 0, max),
+        (3, 6, 0, 2),
+        (3, 6, 0, 7),
+        (3, 6, 0, 5),
+        (1, 63, 0, 1 << 63),
+        (max, 63, 0, 1),
+        (0, 1, 0, 0),
+        (64, 8, 0, 0),
+        (1, 0, 0, max),
+        (1, 1, 0, max),
+    ];
+    for (i, (x, y, z, v)) in examples.into_iter().enumerate() {
+        let op = i as u64 + 1;
+        assert_eq!(literal(op, x, y, z, v), Ok(()), "op {op}");
+        for bit in 0..64 {
+            assert_eq!(
+                literal(op, x, y, z, v ^ (1 << bit)),
+                Err(Failure::Rule(0)),
+                "op {op} bit {bit}"
+            );
+        }
+    }
+    for (op, x, y, z) in [
+        (5, 0, 64, 0),
+        (7, 511, 1, 0),
+        (8, 511, 1, 0),
+        (8, 0, 1 << 60, 1),
+        (10, 0, 0, 4),
+        (11, 0, 1, 0),
+        (12, 1, 0, 0),
+        (13, 3, 0, 0),
+        (14, 1, 0, 0),
+        (15, 1, 2, 0),
+        (16, 8, 0, 0),
+        (17, 64, 0, 0),
+        (18, 64, 0, 0),
+        (19, 1, 0, 0),
+        (28, 1, 64, 0),
+        (29, 0, 64, 0),
+        (30, 1, 0, 0),
+        (31, 1, 0, 0),
+        (33, 0, 0, 4),
+        (34, 0, 0, 0),
+    ] {
+        assert_eq!(literal(op, x, y, z, 0), Err(Failure::Rule(0)), "op {op}");
+    }
+}
+
+#[test]
+fn signed_components_and_euclidean_endpoints() {
+    let min = 0x8000800080008000;
+    assert_eq!(literal(9, min, min, 0, 1 << 32), Ok(()));
+    for (k, v) in [u64::MAX - 5, 6, 0, u64::MAX - 5].into_iter().enumerate() {
+        assert_eq!(
+            literal(10, 0x20001fffe0003, 0x10002ffff, k as u64, v),
+            Ok(())
+        );
+    }
+    for (a, b) in [
+        (1, 1),
+        (63, 8),
+        (64, 8),
+        (u64::MAX, 1),
+        (u64::MAX, u64::MAX),
+    ] {
+        for (op, v) in [
+            (11, (a - 1) / b),
+            (12, (a - 1) % b + 1),
+            (30, a / b),
+            (31, a % b),
+        ] {
+            assert_eq!(literal(op, a, b, 0, v), Ok(()));
+        }
+    }
+    assert_eq!(literal(8, 511, 1, 1024, 0), Ok(()));
+    assert_eq!(literal(8, 511, 1, 0, 1), Err(Failure::Rule(0)));
+    assert_eq!(literal(8, 0, 0, 0, 1), Ok(()));
+    assert_eq!(literal(14, 0, 9, 0, 1), Ok(()));
+    assert_eq!(
+        literal(14, 12200160415121876738, 7540113804746346429, 0, 92),
+        Ok(())
+    );
+}
+
 fn closed_fixture(nodes: &[Node], goals: &[Goal]) -> Vec<u64> {
     let mut p = vec![CLOSED, nodes.len() as u64];
     for (n, g) in nodes.iter().zip(goals) {
