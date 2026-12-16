@@ -293,6 +293,9 @@ pub proof fn collision()
         meaning(Goal { op: 5, x: 0x40000000000000, y: 21, z: 0, out: 0x8000000000000015 }),
 {
     reveal(meaning);
+    assert((0x8000000000000015u64 >> 60) == 8 &&
+        ((0x8000000000000015u64 >> 6) % 0x40000000000000) == 0 &&
+        ((0x40000000000000u64 >> 60) ^ 8) == 8 && ((0u64 >> 60) ^ 8) == 8) by(bit_vector);
     assert(digits(0,4,30,0) == 30) by(compute);
     assert(digits(0x40000000000000,4,30,0) == 29) by(compute);
 }
@@ -304,8 +307,8 @@ pub proof fn exact_square()
         meaning(Goal { op:23, x:4294967296, y:4294967296, z:0, out:0 }),
 {
     reveal(meaning);
-    let dot = Goal { op:9, x:0x8000800080008000, y:0x8000800080008000, z:0, out:4294967296 };
-    assert(partial(dot,4) == 4294967296) by(compute);
+    assert(partial(Goal { op:9, x:0x8000800080008000, y:0x8000800080008000,
+        z:0, out:4294967296 },4) == 4294967296) by(compute);
 }
 }
 
