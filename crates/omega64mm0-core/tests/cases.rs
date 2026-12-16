@@ -1,4 +1,229 @@
-use omega64mm0_core::{eval, verify, Goal, MAGIC};
+use omega64mm0_core::{check_closed, eval, verify, Failure, Goal, Node, CLOSED, MAGIC};
+
+fn closed_fixture(nodes: &[Node], goals: &[Goal]) -> Vec<u64> {
+    let mut p = vec![CLOSED, nodes.len() as u64];
+    for (n, g) in nodes.iter().zip(goals) {
+        p.extend([n.op, n.refs, n.x, n.y, n.z, g.x ^ g.out]);
+    }
+    p
+}
+
+// omega64mmX 43c9d12, rows 49..74, rebased by 49. Operands of meet/or are ordinals.
+#[test]
+fn two_closed_derivations_of_the_singleton() {
+    let rows: [(u64, u64, u64, u64); 26] = [
+        (15, 1, 0, 6148914691236517205),
+        (15, 2, 2, 14757395258967641292),
+        (15, 4, 0, 1085102592571150095),
+        (15, 8, 8, 18374966859414961920),
+        (15, 16, 0, 281470681808895),
+        (15, 32, 32, 18446744069414584320),
+        (21, 0, 2, 361700864190383365),
+        (21, 6, 4, 5519032976645),
+        (21, 1, 3, 14699973487531969536),
+        (21, 8, 5, 14699973484109365248),
+        (21, 7, 9, 1 << 42),
+        (15, 9, 1, 47851476196393130),
+        (15, 9, 8, 6124988953138320640),
+        (26, 11, 12, 6172840429334713770),
+        (15, 18, 2, 225176545447116),
+        (15, 18, 16, 3689292520605548544),
+        (26, 14, 15, 3689517697150995660),
+        (15, 36, 4, 4042322160),
+        (15, 36, 32, 1085102592318504960),
+        (26, 17, 18, 1085102596360827120),
+        (21, 13, 16, 1234624599046636680),
+        (21, 20, 19, 72624976668147840),
+        (19, 0, 0, 0x73700370737),
+        (21, 21, 22, (1 << 21) | (1 << 42)),
+        (15, 32, 32, 18446744069414584320),
+        (21, 23, 24, 1 << 42),
+    ];
+    let mut nodes = vec![];
+    let mut goals = vec![];
+    for (op, x, y, out) in rows {
+        let paired = op == 21 || op == 26;
+        let resolve = |u: u64| if paired { rows[u as usize].3 } else { u };
+        nodes.push(Node {
+            op,
+            refs: if paired { 3 } else { 0 },
+            x,
+            y,
+            z: 0,
+        });
+        goals.push(Goal {
+            op,
+            x: resolve(x),
+            y: resolve(y),
+            z: 0,
+            out,
+        });
+    }
+    let mut proof = closed_fixture(&nodes, &goals);
+    assert_eq!(check_closed(&nodes, &goals, &proof), Ok(()));
+    proof[2 + 6 * 25 + 3] = 5;
+    assert_eq!(
+        check_closed(&nodes, &goals, &proof),
+        Err(Failure::Graph(25))
+    );
+    goals[23].out = 1 << 42;
+    let weakened = closed_fixture(&nodes, &goals);
+    assert_eq!(
+        check_closed(&nodes, &goals, &weakened),
+        Err(Failure::Rule(23))
+    );
+}
+
+#[test]
+fn ground_proof_requires_the_original_graph() {
+    let nodes = [
+        Node {
+            op: 22,
+            refs: 0,
+            x: 127,
+            y: 1,
+            z: 0,
+        },
+        Node {
+            op: 3,
+            refs: 1,
+            x: 0,
+            y: 0,
+            z: 0,
+        },
+        Node {
+            op: 7,
+            refs: 1,
+            x: 1,
+            y: 0,
+            z: 1,
+        },
+    ];
+    let goals = [
+        Goal {
+            op: 22,
+            x: 127,
+            y: 1,
+            z: 0,
+            out: 128,
+        },
+        Goal {
+            op: 3,
+            x: 128,
+            y: 0,
+            z: 0,
+            out: 1 << 56,
+        },
+        Goal {
+            op: 7,
+            x: 1 << 56,
+            y: 0,
+            z: 1,
+            out: 1 << 56,
+        },
+    ];
+    let p = closed_fixture(&nodes, &goals);
+    let check = |w: &[u64]| check_closed(&nodes, &goals, w);
+    assert_eq!(check(&p), Ok(()));
+    for k in 0..p.len() {
+        assert_eq!(check(&p[..k]), Err(Failure::Shape));
+        for bit in 0..64 {
+            let mut bad = p.clone();
+            bad[k] ^= 1 << bit;
+            assert!(check(&bad).is_err(), "word {k} bit {bit}");
+        }
+    }
+    assert_eq!(check(&[p.as_slice(), &[0]].concat()), Err(Failure::Shape));
+    assert_eq!(check_closed(&[], &[], &[CLOSED, 0]), Err(Failure::Shape));
+    assert_eq!(check(&vec![0; 2 + 6 * 4096 + 1]), Err(Failure::Limit));
+    let mut literal = nodes;
+    literal[1].refs = 0;
+    literal[1].x = 128;
+    let changed = closed_fixture(&literal, &goals);
+    assert_eq!(check(&changed), Err(Failure::Graph(1)));
+    assert_eq!(check_closed(&literal, &goals, &changed), Ok(()));
+    for index in [1, 2, u64::MAX] {
+        let mut cycle = nodes;
+        cycle[1].x = index;
+        assert_eq!(
+            check_closed(&cycle, &goals, &closed_fixture(&cycle, &goals)),
+            Err(Failure::Premise(1))
+        );
+    }
+    let mut forged = goals;
+    forged[1].out = 128;
+    assert_eq!(
+        check_closed(&nodes, &forged, &closed_fixture(&nodes, &forged)),
+        Err(Failure::Rule(1))
+    );
+    assert_eq!(
+        check_closed(
+            &nodes[1..],
+            &goals[1..],
+            &closed_fixture(&nodes[1..], &goals[1..])
+        ),
+        Err(Failure::Premise(0))
+    );
+    assert_eq!(
+        check(&[MAGIC, 1, 3, 128, 0, 0, 128 ^ (1 << 56)]),
+        Err(Failure::Shape)
+    );
+}
+
+#[test]
+fn closed_relations_check_all_points_and_lanes() {
+    let accepts = |op, x, y, z, out| {
+        let n = [Node {
+            op,
+            refs: 0,
+            x,
+            y,
+            z,
+        }];
+        let g = [Goal { op, x, y, z, out }];
+        check_closed(&n, &g, &closed_fixture(&n, &g)).is_ok()
+    };
+    assert!(accepts(22, 0, 0, 0, 0));
+    assert!(!accepts(22, 0, 0, 0, 1));
+    assert!(accepts(22, u64::MAX, 1, 0, 0));
+    assert!(!accepts(22, 1, 1, 1, 2));
+    assert!(!accepts(0, 0, 0, 0, 0));
+    assert!(!accepts(15, 0, 1, 0, 0));
+    assert!(accepts(7, 511, 1, 1024, 511));
+    assert!(!accepts(7, 511, 1, 0, 511));
+    assert!(!accepts(7, 0, 512 << 50, 1, 0));
+    assert!(accepts(
+        7,
+        0x5000000000000402,
+        0x4000000100000,
+        0x401,
+        0x5004000000100001
+    ));
+    let legal = 0x73700370737;
+    let mut complement = 0;
+    for q in 0..8 {
+        complement |= 1 << (8 * q + 7 - q);
+    }
+    let pair = (1 << 42) | (1 << 21);
+    assert!(accepts(15, 21, 0, 0, 5519032976645));
+    assert!(accepts(15, 42, 42, 0, 14699973484109365248));
+    assert!(accepts(21, 5519032976645, 14699973484109365248, 0, 1 << 42));
+    assert!(accepts(26, 1 << 21, 1 << 42, 0, pair));
+    assert!(accepts(19, 0, 0, 0, legal));
+    assert!(accepts(21, complement, legal, 0, pair));
+    assert!(accepts(21, pair, 0xffffffff00000000, 0, 1 << 42));
+    for i in 0..64 {
+        assert!(accepts(3, 1 << i, 0, 0, 1 << (8 * (i % 8) + i / 8)));
+        assert!(!accepts(19, 0, 0, 0, legal ^ (1 << i)));
+        assert!(!accepts(
+            21,
+            pair,
+            0xffffffff00000000,
+            0,
+            (1 << 42) ^ (1 << i)
+        ));
+    }
+}
 
 #[test]
 fn board_permutation_and_shells() {

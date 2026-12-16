@@ -6,6 +6,18 @@
 
 [English](README.md) · [操作码表](spec/catalog.json) · [MM0 定义](spec/genesis.mm0)
 
+## K1 原生推导的首批规则
+
+[check_closed](crates/omega64mm0-core/src/derivation.rs) 接收调用者独立指定的 Node 数组、Goal 数组和待查的 u64 证明。数组下标是零基行号。调用者固定 K0 版本、程序和目标，负责源码与节点的对应关系。证明自身没有选择规则、增加假设或提供外部目标的权限。
+
+首两字为 CLOSED 和行数 n。每行六字依次为操作码、引用位图、x、y、z、变化掩码。位图低三位分别对应三个槽，置位表示严格更早的行号，否则为字面量。未用槽必须为字面零。每行先比较原接线，再从已核对的目标前缀取值并逐槽比对。独立规则检查目标值，最后验算已解析的 x 与变化掩码异或恰为该值。
+
+支持 transpose、step、plane、no11、meet、plus、or 共七条。其他规则拒绝。1 ≤ n ≤ 4096，每行最多检查 64 个点或六个通道，检查器不分配堆内存。超过上限返回 Limit。空证明、错误头、截断或尾随字返回 Shape。其余错误给出首个失败行号与 Graph、Premise、Rule 或 Conclusion。参见[接线反例和两路推导](crates/omega64mm0-core/tests/cases.rs)。
+
+Verus 当前核对访问界限、接线与输出掩码的逐行绑定、引用解析和部分规则的后置条件。全规则语义、前缀归纳的完整保真性和外部解码仍待完成。下方原型命令使用旧格式，不能签发 K1 结论。
+
+## 原型重放
+
 运行 `sh verify.sh` 构建并测试。核验一次观测用
 `target/release/omega64mm0-cli expected.goal program.mm0 program.o64p`。
 [omega64lang](https://github.com/the-omega-institute/omega64lang) 生成程序和证书，[omega64mmX](https://github.com/the-omega-institute/omega64mmX) 提供独立目标并重放。用户应独立选择认可的目标。

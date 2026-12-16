@@ -2,8 +2,10 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 mod alu;
+mod derivation;
 mod proof;
 pub use alu::eval;
+pub use derivation::{check_closed, Failure, Node, CLOSED};
 pub use proof::{verify, Goal, MAGIC};
 
 pub const OPS: [&str; 33] = [
