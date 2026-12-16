@@ -216,5 +216,15 @@ Clean promptly and preserve work. Use the host’s registered lifecycle entry to
 
 ## Project instructions
 
-<!-- Add project-specific instructions here. -->
+### Frozen kernel
+
+Follow [the freeze policy](FREEZE.md) before changing kernel behavior, its
+trusted inputs, release evidence or these protections. Check the accepted
+release and both consumers first. An absent local tag is insufficient.
+After freeze, people and agents must leave the frozen version intact.
+Without verified explicit authorization for the specific successor, stop
+before editing protected inputs, merging or releasing. Report the issue
+and preserve the counterexample. Never authorize your own change, bypass
+the controls, or rewrite an old tag, even for a fix. Unrelated downstream
+work may continue against its existing pin.
 

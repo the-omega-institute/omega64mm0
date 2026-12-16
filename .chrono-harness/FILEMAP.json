@@ -647,6 +647,20 @@
       "edges": []
     },
     {
+      "path": ".github/freeze/creation.json",
+      "owner": "host",
+      "surface": "instruction-policy",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
+      "path": ".github/freeze/immutable.json",
+      "owner": "host",
+      "surface": "instruction-policy",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
       "path": ".github/roadmap.cjs",
       "owner": "host",
       "surface": "product",
@@ -705,6 +719,13 @@
     },
     {
       "path": "CLAUDE.md",
+      "owner": "host",
+      "surface": "instruction-policy",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
+      "path": "FREEZE.md",
       "owner": "host",
       "surface": "instruction-policy",
       "cost": "unmeasured",
