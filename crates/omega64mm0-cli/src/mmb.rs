@@ -307,7 +307,7 @@ impl State {
 
 // The stripped profile lays out terms, then theorems, in declaration order.
 // No hidden axioms, local declarations, detached tables or debug sections.
-// verus-boundary cc6bd5212118db0251ab481d30bd1bf539153c6ae91005f91e5f9e89c0fc251a Checks header, fixed arities, declaration order, proof streams and projection bodies in the stripped profile.
+// verus-boundary dc554463d74f781644286df9d3effb5cf64ab8e2daefa6dde04ed80006adde28 Checks the stripped MMB byte stream and declaration bodies including the four-way arithmetic columns.
 pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
     let mut header = Cursor(bytes);
     let nt = target.names.len();
@@ -382,7 +382,7 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
             st.matches(st.hyp.ok_or(MATCH)?, &target.hyp, &target.names, false)?;
             st.matches(e, &target.rows[i - nt], &target.names, false)?;
         } else {
-            st.matches(e, &target.bodies[i - 3], &target.names, arity == 64)?;
+            st.matches(e, &target.bodies[i - 3], &target.names, arity > 2)?;
             defs.push(Cursor(&u.0[..len]));
         }
         data += len;
@@ -421,7 +421,16 @@ mod tests {
 
     #[test]
     fn projection_signature_and_variable() {
-        for (term, width) in [(24, 2), (25, 64), (88, 64), (89, 2)] {
+        for (term, width) in [
+            (24, 2),
+            (25, 64),
+            (88, 64),
+            (89, 2),
+            (112, 2),
+            (113, 4),
+            (128, 4),
+            (129, 2),
+        ] {
             assert_eq!(conversion::arity(term, term), None);
             assert_eq!(conversion::arity(term, term + 1), Some(width));
         }

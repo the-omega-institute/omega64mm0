@@ -41,7 +41,206 @@ fn table(op: &str, x: &str, y: &str) -> String {
     format!("( {x} ( {y} ( {op}00 f t ) ( {op}01 f t ) ) ( {y} ( {op}10 f t ) ( {op}11 f t ) ) )")
 }
 
+// Each step has its own board conversion, including the last carry.
+// Only inputs select the trace. No candidate output is available here.
+struct Step {
+    a: u64,
+    b: u64,
+    sub: bool,
+    value: u64,
+    incoming: u64,
+    overflow: bool,
+}
+
+#[derive(Default)]
+struct Trace(Vec<Step>);
+
+impl Trace {
+    // verus-boundary c77b31e588c7530491c4fed4d187cb5bcdfd76af227c0a3de195898f9eb97c32 Rebuilds a witness word and stores its carry mask. Verus covers each column equation separately.
+    fn push(&mut self, a: u64, b: u64, sub: bool) -> usize {
+        let mut value = 0;
+        let mut incoming = 0;
+        let mut flag = false;
+        for w in 0..64 {
+            incoming |= (flag as u64) << w;
+            let (digit, next) =
+                omega64mm0_core::conversion::column(a >> w & 1 != 0, b >> w & 1 != 0, flag, sub);
+            value |= (digit as u64) << w;
+            flag = next;
+        }
+        let index = self.0.len();
+        self.0.push(Step {
+            a,
+            b,
+            sub,
+            value,
+            incoming,
+            overflow: flag,
+        });
+        index
+    }
+
+    // verus-boundary 6dd4f708c5bef338af8e94c4a596fe3c9e0815d76c955e81a0e1c5a5c21ea32d Reconstructs the ordered trial, restore and quotient witnesses. The division proof for the native relation is separate.
+    fn divide(&mut self, mut x: u64, y: u64) -> (usize, usize) {
+        let mut q = 0;
+        let top = y.leading_zeros().saturating_sub(x.leading_zeros());
+        for k in (0..=top).rev() {
+            let d = y << k;
+            let trial = self.push(x, d, true);
+            let restore = self.0[trial].overflow;
+            let r = if restore {
+                self.push(self.0[trial].value, d, false)
+            } else {
+                trial
+            };
+            x = self.0[r].value;
+            let qi = self.push(q, if restore { 0 } else { 1u64 << k }, false);
+            q = self.0[qi].value;
+            if k == 0 {
+                return (qi, r);
+            }
+        }
+        unreachable!()
+    }
+
+    // Signed 16-bit multiplier bits have weights 1,...,2^14,-2^15.
+    // verus-boundary 894180c38ccc7ca32bea89682c41b15662319c8a4fc82fd7339b7c43e4579e54 Reconstructs the ordered shifted terms of a word or signed lane product.
+    fn product(&mut self, mut acc: u64, a: u64, b: u64, signed: bool, negative: bool) -> usize {
+        let mut mask = if signed { b & 65535 } else { b };
+        loop {
+            let shift = mask.trailing_zeros();
+            let term = if mask == 0 { 0 } else { a << shift };
+            let j = self.push(acc, term, negative ^ (signed && shift == 15));
+            acc = self.0[j].value;
+            mask &= mask.wrapping_sub(1);
+            if mask == 0 {
+                return j;
+            }
+        }
+    }
+
+    // verus-boundary bc804844cc699f0092f8e6ef0ec0ce20a3901d0133842fb54ef835bbb7facdc0 Maps bound word inputs to arithmetic steps and the result step. Whole trace translation is outside the Verus core.
+    fn compute(&mut self, n: Node, [x, y, z]: [u64; 3]) -> Option<usize> {
+        if !matches!(n.op, 10 | 13 | 33) && (n.refs & 4 != 0 || z != 0) {
+            return None;
+        }
+        let result = match n.op {
+            23 => self.product(0, x, y, false, false),
+            9 | 10 | 33 if z < 4 => {
+                let mut acc = 0;
+                let mut index = 0;
+                for a in 0..4 {
+                    let b = a ^ z;
+                    let real =
+                        |word: u64, lane: u64| (word >> ((3 - lane) * 16)) as i16 as i64 as u64;
+                    let minus = a != 0 && b != 0 && (a == b || b == ((a + 1) % 3) + 1);
+                    let conjugate = n.op != 33 && a != 0;
+                    index = self.product(acc, real(x, a), real(y, b), true, minus ^ conjugate);
+                    acc = self.0[index].value;
+                }
+                index
+            }
+            11 | 12 if x != 0 && y != 0 => {
+                let m = self.push(x, 1, true);
+                let (q, r) = self.divide(self.0[m].value, y);
+                if n.op == 11 {
+                    q
+                } else {
+                    self.push(self.0[r].value, 1, false)
+                }
+            }
+            30 | 31 if y != 0 => {
+                let (q, r) = self.divide(x, y);
+                if n.op == 30 {
+                    q
+                } else {
+                    r
+                }
+            }
+            13 if x < 3 && y < 4 && z < 5 => {
+                let a = self.product(0, x, 40, false, false);
+                let b = self.product(self.0[a].value, y, 45, false, false);
+                let c = self.product(self.0[b].value, z, 36, false, false);
+                self.divide(self.0[c].value, 60).1
+            }
+            14 if y != 0 => {
+                let (mut a, mut b, mut count) = (x, y, 0);
+                loop {
+                    let (_, r) = self.divide(a, b);
+                    let j = self.push(count, 1, false);
+                    count = self.0[j].value;
+                    (a, b) = (b, self.0[r].value);
+                    if b == 0 {
+                        break j;
+                    }
+                }
+            }
+            _ => return None,
+        };
+        Some(result)
+    }
+}
+
 impl Target {
+    // verus-boundary 8f525aa27f3bd685a9f613011a0e1f94d6877afece899b8688c897166773c3d9 Serializes the ordered operand bindings, column checks and output projection for the MMB reader.
+    fn arithmetic(
+        &mut self,
+        i: usize,
+        n: Node,
+        values: [u64; 3],
+        checks: &mut Vec<(String, String)>,
+        used: &mut usize,
+    ) -> Result<(), String> {
+        for (slot, src) in [n.x, n.y, n.z].into_iter().enumerate() {
+            if n.refs >> slot & 1 != 0 {
+                let mut p = String::from("( board");
+                for w in 0..64 {
+                    let args = if values[slot] >> w & 1 == 0 {
+                        "ok bad"
+                    } else {
+                        "bad ok"
+                    };
+                    write!(p, " ( r{src}w{w} {args} )").unwrap();
+                }
+                p.push_str(" )");
+                *used += p.len();
+                checks.push((format!("link{i}s{slot}r{src}"), p));
+            }
+        }
+        if matches!(n.op, 15 | 28 | 29) {
+            return Ok(());
+        }
+        let mut trace = Trace::default();
+        let answer = trace
+            .compute(n, values)
+            .ok_or_else(|| format!("invalid arithmetic operands at row {i}"))?;
+        for (j, s) in trace.0.iter().enumerate() {
+            let mut p = String::from("( board");
+            let flag = if s.sub { "sub" } else { "add" };
+            for w in 0..64 {
+                let bits = format!("{}{}{}", s.a >> w & 1, s.b >> w & 1, s.incoming >> w & 1);
+                let next = if w == 63 {
+                    s.overflow
+                } else {
+                    s.incoming >> (w + 1) & 1 != 0
+                };
+                let mut options = ["bad"; 4];
+                options[2 * ((s.value >> w & 1) as usize) + next as usize] = "ok";
+                write!(p, " ( {flag}{bits} {} )", options.join(" ")).unwrap();
+                if j == answer {
+                    self.gate(format!("r{i}w{w}"), format!("( {flag}{bits} f f t t )"));
+                }
+            }
+            p.push_str(" )");
+            *used += p.len();
+            if *used + self.text.len() > MAX {
+                return Err("resource limit: selector arithmetic".into());
+            }
+            checks.push((format!("calc{i}n{j}{flag}x{}y{}v{}", s.a, s.b, s.value), p));
+        }
+        Ok(())
+    }
+
     // verus-boundary e86226c7102bfcdb5350afbd90545b1c500c91c1609df96e458d8b2626d1e69f Serializes one MM0 definition and records its textual body.
     fn gate(&mut self, name: String, body: String) -> String {
         writeln!(
@@ -157,7 +356,7 @@ impl Target {
         }
     }
 
-    // verus-boundary c3c4f1c807e8ed8928dd79eeb1ba929f894dba3c0fb4fdfd87b299fe492af50a Reconstructs wiring per instruction and checks operand domains after reference binding. MM0 translation is outside the Verus core.
+    // verus-boundary fa2929ec84265bb320eeb0aaf1799e8e366e23611e13ba3527bef2c92f6085ba Reconstructs wiring per instruction and checks operand domains after reference binding. MM0 translation is outside the Verus core.
     fn lower(&mut self, i: usize, node: Node, g: &Goal) -> Result<(), String> {
         let Node { op, refs, x, y, z } = node;
         let invalid = || format!("invalid selector operands at row {i}");
@@ -180,9 +379,9 @@ impl Target {
             || (op == 5 && g.y >= 64)
             || (op == 16 && (g.x >= 8 || g.y >= 8))
             || (matches!(op, 17 | 18) && g.x >= 64)
-            || (op == 15 && (refs != 0 || x >= 64 || y & !x != 0))
+            || (op == 15 && (g.x >= 64 || g.y & !g.x != 0))
             || (op == 19 && (refs != 0 || x != 0 || y != 0))
-            || (matches!(op, 28 | 29) && (refs >= 2 || y >= 64))
+            || (matches!(op, 28 | 29) && g.y >= 64)
         {
             return Err(invalid());
         }
@@ -236,20 +435,19 @@ impl Target {
                 18 => choose(if w < 6 { &a } else { "low" }, "f", "t"),
                 20 => choose(if w < 60 && w % 6 >= 3 { &a } else { "low" }, "f", "t"),
                 15 | 19 => {
-                    let mut p = "high".to_owned();
+                    let mut p = choose("high", "f", "t");
                     for j in 0..6 {
-                        let xj = bit(w as u64, j);
-                        let local = if op == 15 && x >> j & 1 == 1 {
-                            table("same", xj, bit(y, j))
+                        let a = (w >> j) & 1;
+                        let selector = if op == 15 && g.x >> j & 1 != 0 {
+                            format!("same{a}{}", g.y >> j & 1)
                         } else if op == 19 && j < 5 {
-                            table("noPair", xj, bit(w as u64, j + 1))
+                            format!("noPair{a}{}", (w >> (j + 1)) & 1)
                         } else {
                             continue;
                         };
-                        let v = self.gate(format!("test{i}w{w}b{j}"), local);
-                        p = self.gate(format!("all{i}w{w}b{j}"), table("meet", &p, &v));
+                        p = choose(&selector, "f", &p);
                     }
-                    choose(&p, "f", "t")
+                    p
                 }
                 21 | 25 => table("meet", &a, &b),
                 26 => table("union", &a, &b),
@@ -277,9 +475,9 @@ impl Target {
                 }
                 28 | 29 => {
                     let j = if op == 28 {
-                        w.checked_sub(y as usize)
+                        w.checked_sub(g.y as usize)
                     } else {
-                        Some(w + y as usize)
+                        Some(w + g.y as usize)
                     };
                     let v = j
                         .filter(|&k| k < 64)
@@ -297,7 +495,7 @@ impl Target {
         Ok(())
     }
 
-    // verus-boundary e89aa8e2023465273c08a75c076febd177932812b8c0cf53f31817248a31f9fb Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
+    // verus-boundary f34751c7898d5400885e867f050c2ef4221bff00af2396328ef682f6f319f213 Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
     pub fn new(graph: &[Node], goals: &[Goal]) -> Result<Self, String> {
         if graph.is_empty() || graph.len() != goals.len() || graph.len() > 4096 {
             return Err("invalid selector row count".into());
@@ -313,10 +511,15 @@ impl Target {
         };
         for (idx, line) in target.text.lines().skip(7).enumerate() {
             if !(20..84).contains(&idx) {
+                let signature = if idx >= 108 {
+                    " (b0 b1 b2 b3: bit): bit = $ "
+                } else {
+                    " (f t: bit): bit = $ "
+                };
                 let (name, body) = line
                     .strip_prefix("def ")
                     .and_then(|s| s.strip_suffix(" $;"))
-                    .and_then(|s| s.split_once(" (f t: bit): bit = $ "))
+                    .and_then(|s| s.split_once(signature))
                     .ok_or("invalid MM0 table")?;
                 target.names.push(name.to_owned());
                 target.bodies.push(format!("( {body} )"));
@@ -341,14 +544,39 @@ impl Target {
             target.names.push(name);
             target.bodies.push(body.into());
         }
-        if target.names.len() != 113 {
+        if target.names.len() != 129 {
             return Err("incomplete MM0 tables".into());
         }
+        let mut checks = Vec::new();
+        let mut used = 0;
         for (i, &node) in graph.iter().enumerate() {
             if !omega64mm0_core::binds(goals, i, &node) {
                 return Err(format!("selector graph mismatch at row {i}"));
             }
-            target.lower(i, node, &goals[i])?;
+            let g = goals[i];
+            if matches!(node.op, 9..=14 | 23 | 30 | 31 | 33) {
+                target.arithmetic(i, node, [g.x, g.y, g.z], &mut checks, &mut used)?;
+            } else {
+                if (node.op == 15 && node.refs != 0)
+                    || (matches!(node.op, 28 | 29) && node.refs & 2 != 0)
+                {
+                    target.arithmetic(i, node, [g.x, g.y, g.z], &mut checks, &mut used)?;
+                }
+                target.lower(i, node, &g)?;
+            }
+        }
+        for (name, p) in checks {
+            writeln!(
+                target.text,
+                "theorem {name}: $ {} $ > $ {} $;",
+                &target.hyp[2..target.hyp.len() - 2],
+                &p[2..p.len() - 2]
+            )
+            .unwrap();
+            target.rows.push(p);
+            if target.text.len() > MAX {
+                return Err("resource limit: selector specification".into());
+            }
         }
         for (i, (node, g)) in graph.iter().zip(goals).enumerate() {
             let Node { op, refs, x, y, z } = node;
@@ -435,6 +663,8 @@ mod tests {
             ("neg 0 0 1", "neg 0 0 1 0"),
             ("shadow 0 0 1", "shadow 0 0 1 0"),
             ("plus 63 1 0\nconj $0 0 0", "plus 63 1 0 64\nconj 64 0 0 72"),
+            ("plus 63 1 0\nshr 1 $0 0", "plus 63 1 0 64\nshr 1 64 0 0"),
+            ("plus 1 1 0\nplane 1 $0 0", "plus 1 1 0 2\nplane 1 2 0 0"),
         ] {
             assert!(
                 Target::new(&program(p).unwrap(), &goals(g).unwrap()).is_err(),
@@ -448,6 +678,57 @@ mod tests {
         let other = Target::new(&p, &g).unwrap();
         assert_eq!(target.bodies, other.bodies);
         assert_ne!(target.rows, other.rows);
+    }
+
+    #[test]
+    fn arithmetic_steps_do_not_read_the_claim() {
+        for (src, expected) in [
+            ("times 9223372036854775808 2 0", 0u64),
+            ("quot 64 8 0", 7u64),
+            ("rem 64 8 0", 8u64),
+            ("div 64 8 0", 8u64),
+            ("mod 64 8 0", 0u64),
+            ("crt 1 3 0", 55u64),
+            ("tick 55 34 0", 8u64),
+            ("dot 0x8000800080008000 0x8000800080008000 0", 4294967296u64),
+            ("spin 1 1 0", 1u64),
+            ("mulq 1 1 0", 18446744073709551615u64),
+        ] {
+            let p = program(src).unwrap();
+            let mut g = [Goal {
+                op: p[0].op,
+                x: p[0].x,
+                y: p[0].y,
+                z: p[0].z,
+                out: expected,
+            }];
+            let a = Target::new(&p, &g).unwrap();
+            assert!(a.rows.len() > 1, "{src}");
+            g[0].out ^= 1;
+            let b = Target::new(&p, &g).unwrap();
+            assert_eq!(a.bodies, b.bodies);
+            assert_eq!(a.rows[..a.rows.len() - 1], b.rows[..b.rows.len() - 1]);
+            assert_ne!(a.rows.last(), b.rows.last());
+        }
+        for src in [
+            "dot 1 1 2",
+            "spin 0 0 4",
+            "mulq 0 0 4",
+            "div 2 0 0",
+            "quot 0 1 0",
+            "rem 0 1 0",
+            "mod 1 0 0",
+            "crt 0 4 0",
+            "crt 0 0 5",
+            "crt 3 0 0",
+            "tick 0 0 0",
+            "times 0 0 1",
+        ] {
+            assert!(
+                Target::new(&program(src).unwrap(), &goals(&format!("{src} 0")).unwrap()).is_err(),
+                "{src}"
+            );
+        }
     }
 
     #[test]

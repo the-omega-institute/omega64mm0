@@ -121,7 +121,7 @@ fn check_spec(spec: &[u8], rows: &[Goal]) -> Result<(), String> {
     Ok(())
 }
 
-// verus-boundary 0895eca2237ba5c5d4e481eaf080adf1fd9088d2ae18121721e3db36eff06244 Reads caller paths and dispatches native and MM0 proof inputs.
+// verus-boundary 3799cc0e1f0977526d8f4e9bdde8bab4351a3c632bc41a39e93c07aabcab0deb Reads caller paths and dispatches native and MM0 proof inputs.
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().collect();
     if let [_, mode, source, goal, spec, proof] = args.as_slice() {
@@ -138,8 +138,8 @@ fn run() -> Result<(), String> {
             }
             mmb::verify(&target, &read(proof, 32 * 1024 * 1024)?)?;
             println!(
-                "MMB verified {} selector conversions (fixed board premise)",
-                rows.len()
+                "MMB verified {} selector conversions for {} rows (fixed board premise)",
+                target.rows.len(), rows.len()
             );
             return Ok(());
         }

@@ -11,6 +11,19 @@ pub enum Entry {
 }
 use Entry::*;
 
+// One column of a complete word witness, including the top carry or borrow.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures (if sub {
+        (a as int) - (b as int) - (incoming as int) == (r.0 as int) - 2*(r.1 as int)
+    } else {
+        (a as int) + (b as int) + (incoming as int) == (r.0 as int) + 2*(r.1 as int)
+    }),
+))]
+pub fn column(a: bool, b: bool, incoming: bool, sub: bool) -> (bool, bool) {
+    let left = if sub { !a } else { a };
+    (a ^ b ^ incoming, (left && b) || ((left || b) && incoming))
+}
+
 // The first live counter residue. Smaller residues cannot reach the next
 // multiple of span even when every remaining bit is one.
 #[cfg_attr(verus_keep_ghost, verus_spec(first =>
@@ -42,7 +55,7 @@ pub fn increment(n: usize, span: usize) -> (usize, bool) {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_some() == (term<prior),
-        r.is_some() ==> r.unwrap()==if term<2{0int}else if term==2 || (25<=term && term<89){64int}else{2int},
+        r.is_some() ==> r.unwrap()==if term<2{0int}else if term==2 || (25<=term && term<89){64int}else if 113<=term && term<129{4int}else{2int},
 ))]
 pub fn arity(term: usize, prior: usize) -> Option<usize> {
     if term >= prior {
@@ -51,6 +64,8 @@ pub fn arity(term: usize, prior: usize) -> Option<usize> {
         Some(0)
     } else if term == 2 || (term >= 25 && term < 89) {
         Some(64)
+    } else if term >= 113 && term < 129 {
+        Some(4)
     } else {
         Some(2)
     }

@@ -83,8 +83,8 @@ its selector to (ok,bad) for an expected zero or (bad,ok) for an expected one.
 A wrong bit fails the conversion. No axiom or closed board theorem is provided.
 The native closed judgment above remains separately required.
 
-This reader supports 1-8, 15 with literal slots, 16-22, 24-27, 28-29
-with literal shift distances and 32. All other cases fail explicitly. Addresses are
+The reader has ground conversions for all 33 operations subject to the
+resource limits below. Addresses are
 least significant bit first. For addition with propagate p = x XOR y, the
 result bit is p XOR carry. The next carry selects x when p is zero and the
 incoming carry otherwise. Subtraction complements y and starts with carry one.
@@ -103,6 +103,40 @@ borrow equals both regardless of x. Referenced bits keep their source wires.
 The separate Rust domain check rejects noncanonical digits, high bits of
 y or z and any updated digit above 511 on a hit, even for hit itself.
 Neither this domain check nor the MM0 wiring reads the proposed result.
+
+### Arithmetic witnesses
+
+IDs 113 through 128 are the four-argument MM0 definitions add000 through
+add111 and sub000 through sub111. The suffix gives the two input digits
+and incoming flag. The selected argument has index 2 times the result
+digit plus the outgoing flag. Each calc theorem has one board of 64 such
+columns, with ok in just the claimed position per column. Start with flag
+zero, propagate it through all columns and check the final flag even when
+discarding it for word reduction. The result row projects the chosen step
+with arguments f f t t. Changing a proposed output cannot select that step.
+
+The receiver reconstructs the trace from bound inputs. For times, add the
+shifted first operand for each set multiplier bit from low to high. Emit a
+zero term for an empty multiplier. For dot, spin and mulq, accumulate four
+signed products in left lane order. Sign extend the multiplicand, subtract
+the top multiplier bit, and apply the Hamilton and conjugation signs below.
+For division, align by bit length with a minimum shift of zero, trial subtract
+at every position down to zero, restore on borrow, and add the selected bit
+or zero to the quotient. Positive division surrounds the relevant steps with
+a decrement and, for rem, an increment. CRT accumulates weights 40, 45 and
+36 and takes the remainder modulo 60. Tick repeats ordinary division and
+increments the count through the final zero remainder.
+
+Every referenced operand specialized to a value in these traces, a plane
+mask or a dynamic shift has a link theorem checking the source row against
+that value. The checker requires these and the calc theorems in source order
+before all output theorems. Each conversion uses the same board premise.
+Checking the complete ordered set is essential. MM0 checks the local column
+equations. Rust binds the operands, chooses the trace and links consecutive
+steps. Verus checks the bit equation in conversion::column. The translation,
+trace construction and composition of the conversions need separate proofs.
+
+### Fixed wiring
 
 Transpose is defined by the 64 projections transpose0 through transpose63
 in selectors.mm0. These are exactly term IDs 25 through 88 after the
