@@ -92,7 +92,7 @@ pub fn filter_terms(op: u64, x: u64, y: u64, w: u64) -> Option<[u8; 6]> {
                 by(bit_vector) requires x<64, y & !x == 0;
         } else {
             assert((w%4!=3 && (w/2)%4!=3 && (w/4)%4!=3 && (w/8)%4!=3 && w/16!=3)
-                == (w & 3 != 3 && w>>1 & 3 != 3 && w>>2 & 3 != 3
+                == (w>>0 & 3 != 3 && w>>1 & 3 != 3 && w>>2 & 3 != 3
                     && w>>3 & 3 != 3 && w>>4 & 3 != 3)) by(bit_vector) requires w<64;
         }
     }
