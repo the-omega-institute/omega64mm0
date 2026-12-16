@@ -154,6 +154,43 @@ pub open spec fn hamilton(g: Goal) -> bool {
     g.z < 4 && -4294967296 <= partial(g,4) <= 4294967296
     && partial(g,4) == (g.out as i64) as int
 }
+
+// K0's result relation for one observation, independent of the producer.
+// Only the rule dispatcher unfolds it. Callers use the established relation.
+#[verifier::opaque]
+pub open spec fn meaning(g: Goal) -> bool {
+    let x = g.x;
+    let y = g.y;
+    let z = g.z;
+    let v = g.out;
+    let modulus = 0x10000000000000000int;
+    match g.op {
+        1 | 2 | 3 | 15 | 19 => board(g),
+        4 => v == digits(x,2,64,1),
+        5 => y < 64 && v % 64 == y && v >> 60 == ((x >> 60) ^ 8)
+            && (v >> 6) % 0x40000000000000 == x % 0x40000000000000,
+        6 => v == digits(x,4,30,0),
+        7 | 8 => lanes(g),
+        9 | 10 | 33 => hamilton(g),
+        11 | 12 | 30 | 31 => division(g),
+        13 => v < 60 && (v % 3, v % 4, v % 5) == (x,y,z),
+        14 => y > 0 && v == divisions(x,y),
+        16 => x < 8 && y < 8 && v < 64 && v % 8 == x && v / 8 == (x ^ y),
+        17 => x < 64 && v == digits((x / 8) as u64,2,3,1),
+        18 => x < 64 && v / 8 == x / 8 && v % 8 == ((x % 8) ^ (x / 8)),
+        20 => projected(g),
+        21 | 25 => v == (x & y),
+        22 => v == (x + y) % modulus,
+        23 => v == (x * y) % modulus,
+        24 => v == (x - y) % modulus,
+        26 => v == (x | y),
+        27 => v == (x ^ y),
+        28 => y < 64 && v == (x << y),
+        29 => y < 64 && v == (x >> y),
+        32 => v == (0int - x) % modulus,
+        _ => false,
+    }
+}
 }
 
 // A reference is always looked up in the checked prefix of the caller's goals.
@@ -439,12 +476,14 @@ fn component(g: &Goal) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> arity(*g, refs),
+    ensures ok ==> arity(*g, refs) && meaning(*g),
         ok && g.op==22 ==> g.out == ((g.x as int + g.y as int) % 0x10000000000000000) as u64,
         ok && g.op==21 ==> g.out == (g.x & g.y),
         ok && g.op==26 ==> g.out == (g.x | g.y),
 ))]
 fn rule(g: &Goal, refs: u64) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! { reveal(meaning); }
     if refs > 7 {
         return false;
     }
@@ -482,7 +521,11 @@ fn rule(g: &Goal, refs: u64) -> bool {
         23 => v as u128 == wide(x, y) % 0x10000000000000000,
         24 => (v as u128 + y as u128) % 0x10000000000000000 == x as u128,
         26 => v == x | y,
-        27 => (v ^ x) == y,
+        27 => {
+            #[cfg(verus_keep_ghost)]
+            proof! { assert((v ^ x) == y ==> (x ^ y) == v) by(bit_vector); }
+            (v ^ x) == y
+        }
         28 => y < 64 && v == (x << y),
         29 => y < 64 && v == (x >> y),
         32 => (v as u128 + x as u128) % 0x10000000000000000 == 0,
@@ -502,7 +545,7 @@ fn rule(g: &Goal, refs: u64) -> bool {
             p@[5+6*j] == program@[j].y && p@[6+6*j] == program@[j].z &&
             goals@[j].op == program@[j].op &&
             inputs(goals@, j, program@[j]) &&
-            arity(goals@[j], program@[j].refs) &&
+            arity(goals@[j], program@[j].refs) && meaning(goals@[j]) &&
             (goals@[j].x ^ p@[7+6*j]) == goals@[j].out,
 ))]
 pub fn check_closed(program: &[Node], goals: &[Goal], p: &[u64]) -> Result<(), Failure> {
@@ -527,7 +570,7 @@ pub fn check_closed(program: &[Node], goals: &[Goal], p: &[u64]) -> Result<(), F
             p@[5+6*j] == program@[j].y && p@[6+6*j] == program@[j].z &&
             goals@[j].op == program@[j].op &&
             inputs(goals@, j, program@[j]) &&
-            arity(goals@[j], program@[j].refs) &&
+            arity(goals@[j], program@[j].refs) && meaning(goals@[j]) &&
             (goals@[j].x ^ p@[7+6*j]) == goals@[j].out,
         decreases program.len()-i,
     ))]
