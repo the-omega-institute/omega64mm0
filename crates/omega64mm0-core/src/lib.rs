@@ -1,0 +1,43 @@
+#![no_std]
+#![forbid(unsafe_code)]
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
+mod alu;
+mod proof;
+pub use alu::eval;
+pub use proof::{verify, Goal, MAGIC};
+
+pub const OPS: [&str; 33] = [
+    "pinch",
+    "coherence",
+    "transpose",
+    "count",
+    "zoom",
+    "eyes",
+    "step",
+    "hit",
+    "dot",
+    "spin",
+    "quot",
+    "rem",
+    "crt",
+    "tick",
+    "plane",
+    "cell",
+    "shell",
+    "conj",
+    "no11",
+    "shadow",
+    "meet",
+    "plus",
+    "times",
+    "minus",
+    "and",
+    "or",
+    "xor",
+    "shl",
+    "shr",
+    "div",
+    "mod",
+    "neg",
+    "mulq",
+];

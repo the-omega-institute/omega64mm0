@@ -1,0 +1,29 @@
+# Omega64mm0
+
+[中文](README.zh-CN.md) · [Wire numbers](spec/catalog.json) · [MM0 vocabulary](spec/genesis.mm0)
+
+A new no_std Octarcon-64 checker. Build and test with `sh verify.sh`. Run
+`target/release/omega64mm0-cli expected.goal program.mm0 program.o64p`.
+Use the independent goals supplied by [omega64mmX](https://github.com/the-omega-institute/omega64mmX).
+[omega64lang](https://github.com/the-omega-institute/omega64lang) emits both proof representations.
+
+Each goal line contains a mnemonic, three unsigned decimal operands and a result.
+Unused operands are zero. Native proofs contain little-endian u64 words.
+Start with 0x0134364f304d4d4f and a count from 1 to 4096. Each row contains
+the opcode, three operands and a change mask. Reject on the first mismatch,
+invalid operation, missing or extra word, incorrect native result or invalid conversion.
+The CLI also requires the exact canonical MM0 statements in order.
+
+For input x and mask m each column selects d00, d01, d10 or d11. Reducing
+these definitions produces x XOR m. A theorem converts one explicit hypothesis
+about the result into an observation of this expansion. No logical axioms.
+Instruction semantics are checked separately by native evaluation. The theorem
+alone does not prove the arithmetic implementation or establish a physical law.
+This profile does not parse arbitrary MMB. The science replay also runs the
+reference MM0 compiler and C checker on the same target.
+
+The Verus root covers native arithmetic safety, selected postconditions and
+the relation between accepted proof words and caller targets. CLI text and
+OS I/O remain outside that proof. See [host setup](.chrono-harness/USAGE.md).
+The three hosts reuse the omegamm0 template at 35e5fed. Tool launchers fetch
+the original binaries by pinned commit and check SHA-256 before use.
