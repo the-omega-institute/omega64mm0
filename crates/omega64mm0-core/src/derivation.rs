@@ -188,14 +188,15 @@ fn step(g: &Goal) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires n<=64, base>=2, target<base,
-    ensures r<=n, r==digits(old(w), base, n as int, target),
+    ensures r<=n, r==digits(original, base, n as int, target),
 ))]
-fn occurrences(mut w: u64, base: u64, n: u64, target: u64) -> u64 {
+fn occurrences(original: u64, base: u64, n: u64, target: u64) -> u64 {
+    let mut w = original;
     let mut count = 0;
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant count<=i<=n, base>=2,
-            count + digits(w, base, n-i, target) == digits(old(w), base, n as int, target),
+            count + digits(w, base, n-i, target) == digits(original, base, n as int, target),
         decreases n-i,
     ))]
     while i < n {
