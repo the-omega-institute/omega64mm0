@@ -5,7 +5,7 @@ contract. Check its pinned inputs with `sha256sum -c spec/K0.sha256` from the
 selected repository revision. The following commands run the prototype.
 
 The [selector subset](spec/judgments.md#mm0-selector-computations) reads
-standard stripped MMB proofs against [MM0 tables](spec/selectors.mm0).
+standard stripped MMB proofs against [MM0 tables and transpose projections](spec/selectors.mm0).
 Use `target/release/omega64mm0-cli --selectors SOURCE.o64 TARGET.goal SPEC.mm0 PROOF.mmb`.
 Success validates conversions with a fixed board premise. The original closed
 proof and release requirements still apply.

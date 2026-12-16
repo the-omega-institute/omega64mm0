@@ -85,7 +85,7 @@ impl Target {
         sums
     }
 
-    // verus-boundary 093a6a1d18e4021d19f7f6e6058d153225c55b5c1b6181f3bf0985e7642a8727 Reconstructs wiring per instruction and checks operand domains after reference binding. MM0 translation is outside the Verus core.
+    // verus-boundary 9cbc83454e7173602b7f5bf878f9cf8d0d3ebcae2e488efb1d8a106bdb216cb9 Reconstructs wiring per instruction and checks operand domains after reference binding. MM0 translation is outside the Verus core.
     fn lower(&mut self, i: usize, node: Node, g: &Goal) -> Result<(), String> {
         let Node { op, refs, x, y, z } = node;
         let invalid = || format!("invalid selector operands at row {i}");
@@ -129,7 +129,14 @@ impl Target {
                     let keep = (w / 8 == w % 8) == (op == 1);
                     choose(if keep { &a } else { "low" }, "f", "t")
                 }
-                3 => choose(&input(8 * (w % 8) + w / 8), "f", "t"),
+                3 => {
+                    let mut expr = format!("( transpose{w}");
+                    for j in 0..64 {
+                        write!(expr, " ( {} f t )", input(j)).unwrap();
+                    }
+                    expr.push_str(" )");
+                    expr
+                }
                 4 | 6 | 17 => choose(sums.get(w).map_or("low", String::as_str), "f", "t"),
                 5 => match w {
                     0..=5 => choose(&b, "f", "t"),
@@ -207,7 +214,7 @@ impl Target {
         Ok(())
     }
 
-    // verus-boundary bf2a657637744544a241e2f9bcf193567cf8c175a9726fe9c7442e7c9fb07ecd Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
+    // verus-boundary c488a8d417625fef24a0f0d1d5e57146371e881dfd17e6e683d786d206371590 Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
     pub fn new(graph: &[Node], goals: &[Goal]) -> Result<Self, String> {
         if graph.is_empty() || graph.len() != goals.len() || graph.len() > 4096 {
             return Err("invalid selector row count".into());
@@ -221,7 +228,7 @@ impl Target {
             hyp: format!("( board{} )", " ok".repeat(64)),
             text: include_str!("../../../spec/selectors.mm0").into(),
         };
-        for line in target.text.lines().skip(7) {
+        for line in target.text.lines().skip(7).take(20) {
             let (name, body) = line
                 .strip_prefix("def ")
                 .and_then(|s| s.strip_suffix(" $;"))
@@ -229,6 +236,28 @@ impl Target {
                 .ok_or("invalid MM0 table")?;
             target.names.push(name.to_owned());
             target.bodies.push(format!("( {body} )"));
+        }
+        for (w, line) in target.text.lines().skip(27).enumerate() {
+            let name = format!("transpose{w}");
+            let (args, body) = line
+                .strip_prefix(&format!("def {name} ("))
+                .and_then(|s| s.strip_suffix(" $;"))
+                .and_then(|s| s.split_once(": bit): bit = $ "))
+                .ok_or("invalid MM0 projection")?;
+            let vars = (0..64).map(|j| format!("b{j}")).collect::<Vec<_>>();
+            if !vars.iter().any(|v| v == body)
+                || args
+                    .split_ascii_whitespace()
+                    .map(|v| v.trim_start_matches('_'))
+                    .ne(vars.iter().map(String::as_str))
+            {
+                return Err("invalid MM0 projection variables".into());
+            }
+            target.names.push(name);
+            target.bodies.push(body.into());
+        }
+        if target.names.len() != 89 {
+            return Err("incomplete MM0 projections".into());
         }
         for (i, &node) in graph.iter().enumerate() {
             if !omega64mm0_core::binds(goals, i, &node) {
@@ -280,6 +309,32 @@ mod tests {
         assert!(a.rows[0].contains("( r0w0 ok bad )"));
         assert!(b.rows[0].contains("( r0w0 bad ok )"));
         assert!(a.bodies.iter().any(|e| e.contains("xor11")));
+    }
+
+    #[test]
+    fn transpose_uses_every_input_once() {
+        let t = Target::new(
+            &program("transpose 128 0 0").unwrap(),
+            &goals("transpose 128 0 0 72057594037927936").unwrap(),
+        )
+        .unwrap();
+        let mut seen = [false; 64];
+        for w in 0..64 {
+            let id = t
+                .names
+                .iter()
+                .position(|n| *n == format!("transpose{w}"))
+                .unwrap();
+            let arg = t.bodies[id - 3]
+                .strip_prefix('b')
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            assert_eq!((arg / 8, arg % 8), (w % 8, w / 8));
+            assert!(!seen[arg]);
+            seen[arg] = true;
+        }
+        assert!(seen.into_iter().all(|x| x));
     }
 
     #[test]

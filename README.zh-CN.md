@@ -7,7 +7,7 @@
 [English](README.md) · [操作码表](spec/catalog.json) · [MM0 定义](spec/genesis.mm0)
 
 用 `target/release/omega64mm0-cli --selectors SOURCE.o64 TARGET.goal SPEC.mm0 PROOF.mmb`
-验证[选择器子集](spec/judgments.md#mm0-selector-computations)。[五组真值表](spec/selectors.mm0)
+验证[选择器子集](spec/judgments.md#mm0-selector-computations)。[五组真值表与 64 个转置投影](spec/selectors.mm0)
 固定在 MM0 中。验证器从程序重建接线，读取标准精简 MMB，核对每个位置的定义展开。
 通过只说明从固定的全 ok 前提可以完成转换。仍须独立检查原生闭合推导。
 尚未覆盖全部 33 条操作，不能据此冻结。

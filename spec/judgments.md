@@ -91,6 +91,14 @@ incoming carry otherwise. Subtraction complements y and starts with carry one.
 The bit 63 carry out is discarded. Pinch, coherence, transpose and shifts use
 fixed wiring, with out of range source positions wired to low.
 
+Transpose is defined by the 64 projections transpose0 through transpose63
+in selectors.mm0. These are exactly term IDs 25 through 88 after the
+primitive terms and tables. Each takes 64 bit arguments in original order.
+Projection 8r+c selects argument 8c+r. Every use supplies the input bits as
+selectors applied to f and t in order. The verifier checks the declared
+arity, the projection body, its argument position and the instantiated MMB.
+Changing a definition changes the fixed specification and its digest.
+
 Negation subtracts the input from zero. Zoom inserts six bits, shifts the
 retained slots and reverses the top selector. Shadow keeps the high three
 bits per slot. Cell copies the low coordinate and computes the upper three

@@ -42,14 +42,14 @@ pub fn increment(n: usize, span: usize) -> (usize, bool) {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_some() == (term<prior),
-        r.is_some() ==> r.unwrap()==if term<2{0int}else if term==2{64int}else{2int},
+        r.is_some() ==> r.unwrap()==if term<2{0int}else if term==2 || (25<=term && term<89){64int}else{2int},
 ))]
 pub fn arity(term: usize, prior: usize) -> Option<usize> {
     if term >= prior {
         None
     } else if term < 2 {
         Some(0)
-    } else if term == 2 {
+    } else if term == 2 || (term >= 25 && term < 89) {
         Some(64)
     } else {
         Some(2)

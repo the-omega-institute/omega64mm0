@@ -150,10 +150,11 @@ impl State {
         }
     }
 
-    // verus-boundary 025fd1067545ecb622b69a255bc04cd2db80772d24b41927742c6989186c2341 Translates the MMB instruction stream into core conversion steps. Heap and opcode dispatch are outside the proof.
+    // verus-boundary 3c0eeda7b7835015fc4076b40c1fb813652d3821599e98e56f8c09187622ebfd Replays a bounded MMB stream using the core arity and conversion decisions. Stream dispatch remains external.
     fn run(&mut self, mut p: Cursor, defs: &[Cursor], thm: bool, fuel: &mut usize) -> Check<usize> {
         if !thm {
-            for v in 0..2 {
+            let arity = conversion::arity(defs.len(), usize::MAX).ok_or(CODE)?;
+            for v in 0..arity {
                 self.arena.push(App {
                     id: VAR,
                     args: vec![],
@@ -261,8 +262,8 @@ impl State {
     }
 
     // Compare prefix expressions without expanding shared DAGs to strings.
-    // verus-boundary cb105b234d07291843f6c1cde9160cdb6045a17f6fcaa57c2a24c292c0ccaf0b Compares arena expressions with canonical MM0 tokens without recursion.
-    fn matches(&self, e: usize, text: &str, names: &[String]) -> Check<()> {
+    // verus-boundary 616c3cd24fecc5ccea18869faae0a0ca5f3897c6f5d3f4cd97b8874ba33e08df Compares prefix tokens including projection variables against bound declaration bodies.
+    fn matches(&self, e: usize, text: &str, names: &[String], wide: bool) -> Check<()> {
         let mut words = text.split_ascii_whitespace();
         let mut pending = vec![Some(e)];
         while let Some(next) = pending.pop() {
@@ -274,7 +275,14 @@ impl State {
             };
             let x = &self.arena[i];
             if x.id == VAR {
-                if words.next() != Some(if i == 0 { "f" } else { "t" }) {
+                let var = if wide {
+                    format!("b{i}")
+                } else if i == 0 {
+                    "f".into()
+                } else {
+                    "t".into()
+                };
+                if words.next() != Some(var.as_str()) {
                     return Err(MATCH);
                 }
             } else {
@@ -299,7 +307,7 @@ impl State {
 
 // The stripped profile lays out terms, then theorems, in declaration order.
 // No hidden axioms, local declarations, detached tables or debug sections.
-// verus-boundary 5377d62bd8102322e07474ea6f454880f4fca85432503391b8c54737249f6d78 Decodes stripped MM0B tables and replays public declaration streams against the supplied target.
+// verus-boundary cc6bd5212118db0251ab481d30bd1bf539153c6ae91005f91e5f9e89c0fc251a Checks header, fixed arities, declaration order, proof streams and projection bodies in the stripped profile.
 pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
     let mut header = Cursor(bytes);
     let nt = target.names.len();
@@ -343,7 +351,7 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
             0 | 1 => (0, 1),
             2 => (64, 0),
             _ if thm => (0, 0),
-            _ => (2, 129),
+            _ => (conversion::arity(i, nt).ok_or(CODE)?, 129),
         };
         if header.number(2)? != arity || header.number(2)? != result || header.number(4)? != data {
             return Err("invalid MMB signature");
@@ -368,13 +376,13 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
         }
         let mut st = State::default();
         let e = st.run(stmt, &defs, thm, &mut fuel)?;
-        let params: &[usize] = if thm { &[] } else { &[0, 1] };
-        let len = st.unify(u, params, e, st.hyp, &mut fuel)?;
+        let params: Vec<usize> = (0..arity).collect();
+        let len = st.unify(u, &params, e, st.hyp, &mut fuel)?;
         if thm {
-            st.matches(st.hyp.ok_or(MATCH)?, &target.hyp, &target.names)?;
-            st.matches(e, &target.rows[i - nt], &target.names)?;
+            st.matches(st.hyp.ok_or(MATCH)?, &target.hyp, &target.names, false)?;
+            st.matches(e, &target.rows[i - nt], &target.names, false)?;
         } else {
-            st.matches(e, &target.bodies[i - 3], &target.names)?;
+            st.matches(e, &target.bodies[i - 3], &target.names, arity == 64)?;
             defs.push(Cursor(&u.0[..len]));
         }
         data += len;
@@ -409,6 +417,25 @@ mod tests {
         assert_eq!(conversion::finish(Need(1, 1), true, true, true), None);
         assert!(!conversion::congruent_head(3, 4, 2, 2));
         assert!(!conversion::congruent_head(3, 3, 1, 2));
+    }
+
+    #[test]
+    fn projection_signature_and_variable() {
+        for (term, width) in [(24, 2), (25, 64), (88, 64), (89, 2)] {
+            assert_eq!(conversion::arity(term, term), None);
+            assert_eq!(conversion::arity(term, term + 1), Some(width));
+        }
+        let defs = [Cursor(&[]); 25];
+        let mut st = State::default();
+        let e = st
+            .run(Cursor(&[0x52, 63, 0]), &defs, false, &mut 3)
+            .unwrap();
+        assert!(st.matches(e, "b63", &[], true).is_ok());
+        assert_eq!(st.matches(e, "b62", &[], true), Err(MATCH));
+        assert_eq!(
+            State::default().run(Cursor(&[0x52, 64, 0]), &defs, false, &mut 3),
+            Err("MMB stale reference")
+        );
     }
 
     #[test]
