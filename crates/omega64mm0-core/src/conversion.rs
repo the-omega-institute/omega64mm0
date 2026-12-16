@@ -32,7 +32,7 @@ pub struct Step {
     pub sub: bool,
     pub value: u64,
     pub overflow: bool,
-    incoming: u64,
+    pub incoming: u64,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -109,6 +109,28 @@ impl Step {
         let y = (b >> w) & 1;
         let z = (c >> w) & 1;
         let (digit, flag) = column(x == 1, y == 1, z == 1, self.sub);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let v=self.value;
+            let sub=self.sub;
+            let o=next_flags(*self);
+            let left=if sub{!a}else{a};
+            assert(x<=1 && y<=1 && z<=1) by(bit_vector)
+                requires w<64, x==(a>>w)&1, y==(b>>w)&1, z==(c>>w)&1;
+            if complete(*self) {
+                assert(((v>>w)&1) == (x^y^z)
+                    && ((o>>w)&1)==(if w==63 {o>>63} else {(c>>(w+1))&1})
+                    && ((o>>w)&1)==(if ((if sub{x==0}else{x==1}) && y==1)
+                        || (((if sub{x==0}else{x==1}) || y==1) && z==1) {1u64} else {0u64}))
+                    by(bit_vector)
+                    requires w<64, x==(a>>w)&1, y==(b>>w)&1, z==(c>>w)&1,
+                        left==(if sub{!a}else{a}),
+                        o==((left & b) | ((left | b) & c)),
+                        c==(a^b^v), c==(o<<1);
+                assert(((v>>w)&1) == (digit as u64));
+                assert(((o>>w)&1) == (flag as u64));
+            }
+        }
         Some((
             (4 * x + 2 * y + z) as u8,
             2 * (digit as usize) + flag as usize,
