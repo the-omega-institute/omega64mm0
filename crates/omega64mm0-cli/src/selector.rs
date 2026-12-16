@@ -43,40 +43,16 @@ fn table(op: &str, x: &str, y: &str) -> String {
 
 // Each step has its own board conversion, including the last carry.
 // Only inputs select the trace. No candidate output is available here.
-struct Step {
-    a: u64,
-    b: u64,
-    sub: bool,
-    value: u64,
-    incoming: u64,
-    overflow: bool,
-}
+use omega64mm0_core::conversion::{word, Step};
 
 #[derive(Default)]
 struct Trace(Vec<Step>);
 
 impl Trace {
-    // verus-boundary c77b31e588c7530491c4fed4d187cb5bcdfd76af227c0a3de195898f9eb97c32 Rebuilds a witness word and stores its carry mask. Verus covers each column equation separately.
+    // verus-boundary 17dccde5a968addfb1cf8c1e56f0fe32d1dd016b5bd037331b569da02899543c Stores the core's complete arithmetic witness in the ordered trace. Vector allocation remains external.
     fn push(&mut self, a: u64, b: u64, sub: bool) -> usize {
-        let mut value = 0;
-        let mut incoming = 0;
-        let mut flag = false;
-        for w in 0..64 {
-            incoming |= (flag as u64) << w;
-            let (digit, next) =
-                omega64mm0_core::conversion::column(a >> w & 1 != 0, b >> w & 1 != 0, flag, sub);
-            value |= (digit as u64) << w;
-            flag = next;
-        }
         let index = self.0.len();
-        self.0.push(Step {
-            a,
-            b,
-            sub,
-            value,
-            incoming,
-            overflow: flag,
-        });
+        self.0.push(word(a, b, sub));
         index
     }
 
@@ -182,7 +158,7 @@ impl Trace {
 }
 
 impl Target {
-    // verus-boundary 8f525aa27f3bd685a9f613011a0e1f94d6877afece899b8688c897166773c3d9 Serializes the ordered operand bindings, column checks and output projection for the MMB reader.
+    // verus-boundary a7d833b30b4fd64f7360089f6e86d6fb6f37aeb4d1110588181b0a898f45c904 Formats reference and column obligations. The verified core supplies each column selector and argument index.
     fn arithmetic(
         &mut self,
         i: usize,
@@ -218,14 +194,10 @@ impl Target {
             let mut p = String::from("( board");
             let flag = if s.sub { "sub" } else { "add" };
             for w in 0..64 {
-                let bits = format!("{}{}{}", s.a >> w & 1, s.b >> w & 1, s.incoming >> w & 1);
-                let next = if w == 63 {
-                    s.overflow
-                } else {
-                    s.incoming >> (w + 1) & 1 != 0
-                };
+                let (suffix, index) = s.position(w).ok_or("invalid arithmetic column")?;
+                let bits = format!("{suffix:03b}");
                 let mut options = ["bad"; 4];
-                options[2 * ((s.value >> w & 1) as usize) + next as usize] = "ok";
+                options[index] = "ok";
                 write!(p, " ( {flag}{bits} {} )", options.join(" ")).unwrap();
                 if j == answer {
                     self.gate(format!("r{i}w{w}"), format!("( {flag}{bits} f f t t )"));

@@ -24,6 +24,98 @@ pub fn column(a: bool, b: bool, incoming: bool, sub: bool) -> (bool, bool) {
     (a ^ b ^ incoming, (left && b) || ((left || b) && incoming))
 }
 
+// A word carries both the modulo result and all 64 incoming flags.
+// Each row of the MM0 arithmetic table selects digit * 2 + outgoing flag.
+pub struct Step {
+    pub a: u64,
+    pub b: u64,
+    pub sub: bool,
+    pub value: u64,
+    pub overflow: bool,
+    incoming: u64,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn next_flags(s: Step) -> u64 {
+    let x = if s.sub { !s.a } else { s.a };
+    (x & s.b) | ((x | s.b) & s.incoming)
+}
+
+pub open spec fn complete(s: Step) -> bool {
+    &&& s.incoming == (s.a ^ s.b ^ s.value)
+    &&& (s.incoming & 1) == 0
+    &&& s.incoming == (next_flags(s) << 1)
+    &&& s.overflow == ((next_flags(s) >> 63) == 1)
+    &&& if s.sub {
+        s.a - s.b == s.value - 0x10000000000000000 * (s.overflow as int)
+    } else {
+        s.a + s.b == s.value + 0x10000000000000000 * (s.overflow as int)
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(s =>
+    ensures s.a==a, s.b==b, s.sub==sub, complete(s),
+        s.overflow == if sub { a<b } else { a + b >= 0x10000000000000000 },
+))]
+pub fn word(a: u64, b: u64, sub: bool) -> Step {
+    let value = if sub {
+        a.wrapping_sub(b)
+    } else {
+        a.wrapping_add(b)
+    };
+    let overflow = if sub { a < b } else { value < a };
+    let incoming = a ^ b ^ value;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let x=if sub{!a}else{a};
+        let flags=(x & b) | ((x | b) & incoming);
+        assert(incoming & 1 == 0 && incoming == flags << 1 && overflow == (flags >> 63 == 1))
+            by(bit_vector)
+            requires
+                value == (if sub { (a - b) as u64 } else { (a + b) as u64 }),
+                overflow == (if sub {a<b}else{value<a}),
+                incoming == (a^b^value),
+                x == (if sub{!a}else{a}),
+                flags == ((x & b) | ((x | b) & incoming));
+    }
+    Step {
+        a,
+        b,
+        sub,
+        value,
+        overflow,
+        incoming,
+    }
+}
+
+impl Step {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_some()==(w<64),
+            r.is_some() ==> r.unwrap().0<8 && r.unwrap().1<4,
+            r.is_some() ==> r.unwrap().0 == 4*((self.a>>w)&1) + 2*((self.b>>w)&1) + ((self.incoming>>w)&1),
+            r.is_some() && complete(*self) ==> r.unwrap().1 == 2*((self.value>>w)&1)
+                + if w==63 {self.overflow as int} else {((self.incoming>>(w+1))&1) as int},
+    ))]
+    pub fn position(&self, w: u32) -> Option<(u8, usize)> {
+        if w >= 64 {
+            return None;
+        }
+        let a = self.a;
+        let b = self.b;
+        let c = self.incoming;
+        let x = (a >> w) & 1;
+        let y = (b >> w) & 1;
+        let z = (c >> w) & 1;
+        let (digit, flag) = column(x == 1, y == 1, z == 1, self.sub);
+        Some((
+            (4 * x + 2 * y + z) as u8,
+            2 * (digit as usize) + flag as usize,
+        ))
+    }
+}
+
 // The first live counter residue. Smaller residues cannot reach the next
 // multiple of span even when every remaining bit is one.
 #[cfg_attr(verus_keep_ghost, verus_spec(first =>
