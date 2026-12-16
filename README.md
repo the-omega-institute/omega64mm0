@@ -14,6 +14,10 @@ proof and release requirements still apply.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.
+The [verified word witness](crates/omega64mm0-core/src/conversion.rs) binds
+the modulo result, all incoming flags, the top flag and the argument index
+for each arithmetic column. See the [operation map](README.zh-CN.md#mm0-生产路径)
+for the remaining translation and composition assumptions.
 
 [中文](README.zh-CN.md) · [Wire numbers](spec/catalog.json) · [MM0 vocabulary](spec/genesis.mm0)
 

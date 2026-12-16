@@ -82,6 +82,23 @@ coordinates 和 inverse_cell 给出双向置换。8r+c 的主对角换址后恰�
 
 可信边界含外部版本选择、K0 文字到数学关系的人工对应、Verus 和 SMT 的语义与实现、Rust 工具链和硬件。运行时规则无递归，循环有下降量，栈只保存定长局部值。实际栈容量、操作系统、内存分配、文件读取、文本解析、字节解码、MM0 规范化和标准 MMB 复核均在上述切片级证明之外。命令行的旧原型分支、生成 Rust 和实际机器码分别验收。
 
+### MM0 生产路径
+
+每个表项都走 [Target::new](crates/omega64mm0-cli/src/selector.rs)。binds 核对实参与前行目标，最后用同一个全 ok 位板前提分别核对输出、引用及中间步骤。原生 check_closed 的证明范围见上表。
+
+| 操作编号 | 固定 MM0 和接线 | 生产证明范围 |
+|---|---|---|
+| 1、2、3、5、16、18、20、28、29 | lower 选择输入位，转置用 transpose0 到 transpose63，坐标用 xor，动态距离附 link | 已验 arity 和引用绑定，接线对全域的保真仍待证 |
+| 4、6、17 | tally 从输入位、union 与成对零位构造计数 | first_live 与 increment 覆盖活跃区和翻转边界，计数器翻译待证 |
+| 7、8 | lanes 用 sum、carry、borrow 和 union 组合六通道 | valid_lane_inputs 验输入域，整体选通翻译待证 |
+| 9 至 14、23、30、31、33 | Trace 选取移位乘积、试减恢复、CRT、时钟或有符号步骤，arithmetic 用 add 和 sub 四选一定义 | word 和 position 验证每个整字与每列编号，跨步调度、符号及结果选取待证 |
+| 15、19、21、25 至 27 | lower 用 same、noPair、meet、union 和 xor 逐点筛选 | 引用绑定已验，两路 42 的独立数学定理见上文，接线保真待证 |
+| 22、24、32 | lower 使用异或传播与逐位选择 | 原生模等式已验，逐位接线和 MM1 中间步骤的生成仍待证 |
+
+[整字契约](crates/omega64mm0-core/src/conversion.rs) 把两输入与结果按位异或，得到每列的输入进借位。最低位为零，后续各位等于前一列输出的标志。最高位的输出标志给出相差的 2^64 倍数。任意合法列选择结果位乘二加输出标志的位置，超出 63 返回空。该证明覆盖生产 Trace::push 和 Target::arithmetic 调用的计算，格式化、内存和跨步骤组合仍在边界外。
+
+[MMB 读取器](crates/omega64mm0-cli/src/mmb.rs) 复用 arity、discharge、convert、reflexive_or_symmetric、congruent_head 和 finish 的局部契约。字节解码、堆共享、统一与整条证明的可靠性仍待证。原生闭合证明及标准 C 复验继续独立保留。
+
 ## K3 原生变异
 
 [固定语料生成器](crates/omega64mm0-core/tests/cases.rs) 随登记的 omega-certificate 测试运行。unique_native_mutations 依次取 s=0..63。四步对照为 plus(s,0)、plus(64,0)、plus(0,s)、plus($0,$1)，第三槽均为字面零。先核对该对照。每个完整变体按小端字节与自身对照比较。测试对全部错误证书逐字去重，同时断言拒绝层和行号。若放过任何一个错误或提前在无关层拒绝，测试失败。
