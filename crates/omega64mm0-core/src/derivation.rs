@@ -86,6 +86,48 @@ pub open spec fn divisions(a: u64, b: u64) -> int
 {
     if b == 0 { 0 } else { 1 + divisions(b, (a % b) as u64) }
 }
+
+pub open spec fn lane(w: u64, i: u32) -> int {
+    (w >> ((10*i) as u32)) % 1024
+}
+
+pub open spec fn legal(g: Goal, i: u32) -> bool {
+    lane(g.x,i) <= 511 && lane(g.y,i) <= 511 && lane(g.z,i) <= 511
+}
+
+pub open spec fn lacks(g: Goal, i: u32) -> bool {
+    lane(g.x,i) < lane(g.z,i)
+}
+
+pub open spec fn next_digit(g: Goal, i: u32) -> int {
+    lane(g.x,i) - lane(g.z,i) + lane(g.y,i)
+}
+
+pub open spec fn updated(g: Goal, i: u32) -> bool {
+    lane(g.out,i) == next_digit(g,i) && lane(g.out,i) <= 511
+}
+
+pub open spec fn lanes(g: Goal) -> bool {
+    g.y < 0x1000000000000000 && g.z < 0x1000000000000000
+    && (forall |i:u32| i<6 ==> #[trigger] legal(g,i))
+    && if exists |i:u32| i<6 && #[trigger] lacks(g,i) {
+        if g.op == 8 { g.out == 0 } else { g.out == g.x }
+    } else if g.op == 8 {
+        g.out == 1 && forall |i:u32| i<6 ==> #[trigger] next_digit(g,i) <= 511
+    } else {
+        g.out >> 60 == g.x >> 60 && forall |i:u32| i<6 ==> #[trigger] updated(g,i)
+    }
+}
+
+pub open spec fn quotient_pair(g: Goal, q: u64, r: u64) -> bool {
+    g.y > 0 && g.x == q * g.y + r
+    && (if g.op <= 12 { g.x > 0 && 1 <= r <= g.y } else { r < g.y })
+    && (if g.op == 11 || g.op == 30 { g.out == q } else { g.out == r })
+}
+
+pub open spec fn division(g: Goal) -> bool {
+    exists |q:u64, r:u64| #[trigger] quotient_pair(g, q, r)
+}
 }
 
 // A reference is always looked up in the checked prefix of the caller's goals.
@@ -147,7 +189,7 @@ fn points(g: &Goal) -> bool {
 // Check all digits for admissibility even after a miss. Only a global
 // hit is subject to the output overflow test.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.y < 0x1000000000000000 && g.z < 0x1000000000000000,
+    ensures ok ==> lanes(*g),
 ))]
 fn step(g: &Goal) -> bool {
     if g.y >= 0x1000000000000000 || g.z >= 0x1000000000000000 {
@@ -159,6 +201,11 @@ fn step(g: &Goal) -> bool {
     let mut hit_output = g.out >> 60 == g.x >> 60;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant lane<=6,
+            forall |i:u32| i<lane ==> #[trigger] legal(*g,i),
+            miss == (exists |i:u32| i<lane && #[trigger] lacks(*g,i)),
+            bounded == (forall |i:u32| i<lane ==> #[trigger] next_digit(*g,i)<=511),
+            hit_output == (g.out>>60 == g.x>>60 &&
+                forall |i:u32| i<lane ==> #[trigger] updated(*g,i)),
         decreases 6-lane,
     ))]
     while lane < 6 {
@@ -173,6 +220,13 @@ fn step(g: &Goal) -> bool {
         miss |= e < d;
         bounded = bounded && e + a <= 511 + d;
         hit_output = hit_output && result <= 511 && result + d == e + a;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(legal(*g,lane));
+            assert(lacks(*g,lane) == (e < d));
+            assert(next_digit(*g,lane) == e - d + a);
+            assert(updated(*g,lane) == (result <= 511 && result + d == e + a));
+        }
         lane += 1;
     }
     if g.op == 8 {
@@ -271,7 +325,7 @@ fn wide(a: u64, b: u64) -> u128 {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     requires g.op==11 || g.op==12 || g.op==30 || g.op==31,
-    ensures ok ==> g.y>0 && (g.op>=30 || g.x>0),
+    ensures ok ==> division(*g),
 ))]
 fn divide(g: &Goal) -> bool {
     let positive = g.op < 30;
@@ -295,7 +349,10 @@ fn divide(g: &Goal) -> bool {
     } else {
         r < g.y
     };
-    canonical && g.x >= r && wide(q, g.y) == (g.x - r) as u128
+    let valid = canonical && g.x >= r && wide(q, g.y) == (g.x - r) as u128;
+    #[cfg(verus_keep_ghost)]
+    proof! { if valid { assert(quotient_pair(*g, q, r)); } }
+    valid
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(t =>
