@@ -88,7 +88,7 @@ pub open spec fn divisions(a: u64, b: u64) -> int
 }
 
 pub open spec fn lane(w: u64, i: u32) -> int {
-    (w >> ((10*i) as u32)) % 1024
+    ((w >> ((10*i) as u32)) % 1024) as int
 }
 
 pub open spec fn legal(g: Goal, i: u32) -> bool {
