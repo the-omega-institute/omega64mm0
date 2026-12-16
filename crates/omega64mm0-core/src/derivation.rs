@@ -525,6 +525,121 @@ pub proof fn directed_rows(p: Seq<Node>, d: Seq<Goal>, k: int, j: int, w: u64)
     assert((w == 21 || w == 42) ==>
         ((w & 32 == 32) == (w == 42)) && ((w & 32 == 0) == (w == 21))) by(bit_vector);
 }
+
+// Equality of all 64 membership decisions determines the whole word.
+proof fn matching_suffix(d: Seq<Goal>, i: int, mask: u64, w: u64)
+    requires 0 <= i < d.len(), w < 64,
+        forall |v:u64| v < 64 ==> (#[trigger] member(d,i,v) == (mask >> v & 1 == 1)),
+    ensures d[i].out >> w == mask >> w,
+    decreases 64-w,
+{
+    let a=d[i].out;
+    assert(member(d,i,w) == (mask >> w & 1 == 1));
+    if w < 63 {
+        matching_suffix(d,i,mask,(w+1) as u64);
+        assert(a >> w == mask >> w) by(bit_vector)
+            requires w<63, a >> (w+1) == mask >> (w+1),
+                (a >> w & 1 == 1) == (mask >> w & 1 == 1);
+    } else {
+        assert(a >> w == mask >> w) by(bit_vector)
+            requires w==63, (a >> w & 1 == 1) == (mask >> w & 1 == 1);
+    }
+}
+
+proof fn exact_mask(d: Seq<Goal>, i: int, mask: u64)
+    requires 0 <= i < d.len(),
+        forall |v:u64| v < 64 ==> (#[trigger] member(d,i,v) == (mask >> v & 1 == 1)),
+    ensures d[i].out == mask,
+{
+    matching_suffix(d,i,mask,0);
+    let a=d[i].out;
+    assert(a==mask) by(bit_vector) requires a >> 0 == mask >> 0;
+}
+
+pub proof fn interleaved_mask(p: Seq<Node>, d: Seq<Goal>, k: int)
+    requires established(p,d), interleaved_graph(p,k),
+    ensures d[k+10].out == 1u64 << 42,
+{
+    assert forall |w:u64| w<64 implies
+        (#[trigger] member(d,k+10,w) == ((1u64 << 42) >> w & 1 == 1)) by {
+        interleaved_rows(p,d,k,w);
+        assert(((1u64 << 42) >> w & 1 == 1) == (w==42)) by(bit_vector);
+    }
+    exact_mask(d,k+10,1u64 << 42);
+}
+
+pub proof fn complement_mask(p: Seq<Node>, d: Seq<Goal>, k: int)
+    requires established(p,d), complement_graph(p,k),
+    ensures d[k+12].out == ((1u64 << 21) | (1u64 << 42)),
+{
+    let mask=(1u64 << 21) | (1u64 << 42);
+    assert forall |w:u64| w<64 implies
+        (#[trigger] member(d,k+12,w) == (mask >> w & 1 == 1)) by {
+        complement_rows(p,d,k,w);
+        assert((mask >> w & 1 == 1) == (w==21 || w==42)) by(bit_vector)
+            requires mask==((1u64 << 21) | (1u64 << 42));
+    }
+    exact_mask(d,k+12,mask);
+}
+
+pub proof fn directed_mask(p: Seq<Node>, d: Seq<Goal>, k: int, j: int)
+    requires
+        established(p,d), complement_graph(p,k),
+        k+13 <= j, j+1 < p.len(),
+        literal(p[j],15,32,32) || literal(p[j],15,32,0),
+        pair(p[j+1],21,k+12,j),
+    ensures d[j+1].out == (if p[j].y == 32 {1u64 << 42} else {1u64 << 21}),
+{
+    let forward=p[j].y == 32;
+    let mask=if forward {1u64 << 42} else {1u64 << 21};
+    assert forall |w:u64| w<64 implies
+        (#[trigger] member(d,j+1,w) == (mask >> w & 1 == 1)) by {
+        directed_rows(p,d,k,j,w);
+        assert((mask >> w & 1 == 1) == (if forward {w==42} else {w==21})) by(bit_vector)
+            requires mask==(if forward {1u64 << 42} else {1u64 << 21});
+    }
+    exact_mask(d,j+1,mask);
+}
+
+// Rows 40..46 of the original and weakened programs. The intervening
+// count is not a premise. Reading only the last row loses the extra cell.
+pub proof fn shifted_counterexample(p: Seq<Node>, d: Seq<Goal>, k: int)
+    requires
+        established(p,d), 0 <= k, k+7 <= p.len(),
+        literal(p[k],15,21,0),
+        literal(p[k+1],15,42,42) || literal(p[k+1],15,40,40),
+        pair(p[k+2],21,k,k+1),
+        literal(p[k+3],19,0,0),
+        pair(p[k+5],21,k+2,k+3),
+        p[k+6].op == 29, p[k+6].refs == 1, p[k+6].x == k+5,
+        p[k+6].y == 42, p[k+6].z == 0,
+    ensures
+        d[k+5].out == (if p[k+1].x==42 {1u64 << 42} else {(1u64 << 40) | (1u64 << 42)}),
+        d[k+6].out == 1,
+{
+    let x=p[k+1].x;
+    let mask=if x==42 {1u64 << 42} else {(1u64 << 40) | (1u64 << 42)};
+    assert forall |w:u64| w<64 implies
+        (#[trigger] member(d,k+5,w) == (mask >> w & 1 == 1)) by {
+        board_step(p,d,k,w);
+        board_step(p,d,k+1,w);
+        board_step(p,d,k+2,w);
+        board_step(p,d,k+5,w);
+        reveal(meaning);
+        assert(at(d[k+3],w));
+        assert((w & 21 == 0 && w & x == x && w%4 != 3 && (w/2)%4 != 3
+            && (w/4)%4 != 3 && (w/8)%4 != 3 && w/16 != 3) == (mask >> w & 1 == 1))
+            by(bit_vector) requires w<64, x==40 || x==42,
+            mask==(if x==42 {1u64 << 42} else {(1u64 << 40) | (1u64 << 42)});
+    }
+    exact_mask(d,k+5,mask);
+    reveal(meaning);
+    let n=p[k+6];
+    assert(inputs(d,k+6,n) && meaning(d[k+6]));
+    assert(1u64 & 1 != 0 && 1u64 & 2 == 0) by(bit_vector);
+    assert(mask >> 42 == 1) by(bit_vector)
+        requires mask==(if x==42 {1u64 << 42} else {(1u64 << 40) | (1u64 << 42)});
+}
 }
 
 // A reference is always looked up in the checked prefix of the caller's goals.
