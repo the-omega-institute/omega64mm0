@@ -191,6 +191,78 @@ pub open spec fn meaning(g: Goal) -> bool {
         _ => false,
     }
 }
+
+// Section 38.24. Matrix positions are row major, field coordinates are
+// packed as 8*q+d. This permutation is distinct from Morton interleaving.
+pub open spec fn cell(r: u64, c: u64) -> u64 {
+    (8 * (r ^ c) + r) as u64
+}
+
+pub proof fn coordinates(r: u64, c: u64)
+    requires r < 8, c < 8,
+    ensures
+        cell(r,c) < 64,
+        cell(r,c) % 8 == r,
+        cell(r,c) / 8 == (r ^ c),
+        ((cell(r,c) % 8) ^ (cell(r,c) / 8)) == c,
+        cell(c,r) / 8 == cell(r,c) / 8,
+        cell(c,r) % 8 == ((cell(r,c) % 8) ^ (cell(r,c) / 8)),
+        (cell(r,c) < 8) == (r == c),
+{
+    assert((r ^ c) < 8 && (r ^ c) == (c ^ r) &&
+        (r ^ (r ^ c)) == c && ((r ^ c) == 0) == (r == c))
+        by(bit_vector) requires r < 8, c < 8;
+}
+
+// For every destination, there is one inverse pair. Its diagonal indicator
+// is precisely bit i of 0xff, so this describes the whole remapped mask.
+pub proof fn inverse_cell(i: u64)
+    requires i < 64,
+    ensures
+        ((i % 8) ^ (i / 8)) < 8,
+        cell(i % 8, (i % 8) ^ (i / 8)) == i,
+        ((i % 8) == ((i % 8) ^ (i / 8))) == (((0xffu64 >> i) & 1) == 1),
+{
+    let r = (i % 8) as u64;
+    let q = (i / 8) as u64;
+    assert((r ^ q) < 8 && (r ^ (r ^ q)) == q)
+        by(bit_vector) requires r < 8, q < 8;
+    coordinates(r,r ^ q);
+    assert((((0xffu64 >> i) & 1) == 1) == (i < 8))
+        by(bit_vector) requires i < 64;
+}
+
+// No singleton premise. The input word may contain any subset of cells.
+pub proof fn transpose_cell(g: Goal, r: u64, c: u64)
+    requires g.op == 3, meaning(g), r < 8, c < 8,
+    ensures
+        ((g.out >> ((8*c+r) as u64)) & 1 == 1) == ((g.x >> ((8*r+c) as u64)) & 1 != 0),
+        cell(c,r) == (cell(r,c) ^ (cell(r,c) / 8)),
+{
+    reveal(meaning);
+    coordinates(r,c);
+    assert(at(g,(8*c+r) as u64));
+    let p = cell(r,c);
+    let t = cell(c,r);
+    assert(t == (p ^ (p/8))) by(bit_vector)
+        requires p < 64, t < 64, t / 8 == p / 8, t % 8 == ((p % 8) ^ (p / 8));
+}
+
+pub proof fn field_views(g: Goal)
+    requires meaning(g), g.op == 16 || g.op == 17 || g.op == 18,
+    ensures
+        g.op == 16 ==> g.out == cell(g.x,g.y),
+        g.op == 17 ==> g.out == digits((g.x/8) as u64,2,3,1),
+        g.op == 18 ==> g.out == cell((g.x % 8) ^ (g.x / 8), g.x % 8),
+{
+    reveal(meaning);
+    if g.op == 16 {
+        coordinates(g.x,g.y);
+    } else if g.op == 18 {
+        inverse_cell(g.x);
+        coordinates(g.x % 8, (g.x % 8) ^ (g.x / 8));
+    }
+}
 }
 
 // A reference is always looked up in the checked prefix of the caller's goals.
