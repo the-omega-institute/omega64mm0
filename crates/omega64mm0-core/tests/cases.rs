@@ -117,10 +117,17 @@ fn signed_components_and_euclidean_endpoints() {
     assert_eq!(literal(8, 511, 1, 0, 1), Err(Failure::Rule(0)));
     assert_eq!(literal(8, 0, 0, 0, 1), Ok(()));
     assert_eq!(literal(14, 0, 9, 0, 1), Ok(()));
-    assert_eq!(
-        literal(14, 12200160415121876738, 7540113804746346429, 0, 92),
-        Ok(())
-    );
+    // (F3,F2)=(2,1) ends in one division. Every recurrence adds one.
+    let (mut a, mut b) = (2u64, 1u64);
+    for n in 1..=91 {
+        assert_eq!(literal(14, a, b, 0, n), Ok(()));
+        assert_eq!(literal(14, b, a, 0, n + 1), Ok(()));
+        if n < 91 {
+            (a, b) = (a + b, a);
+        }
+    }
+    assert_eq!((a, b), (12200160415121876738, 7540113804746346429));
+    assert_eq!(literal(14, a, b, 0, 92), Err(Failure::Rule(0)));
 }
 
 fn closed_fixture(nodes: &[Node], goals: &[Goal]) -> Vec<u64> {
