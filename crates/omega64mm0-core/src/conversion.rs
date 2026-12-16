@@ -15,7 +15,8 @@ use Entry::*;
 // multiple of span even when every remaining bit is one.
 #[cfg_attr(verus_keep_ghost, verus_spec(first =>
     ensures first <= span,
-        forall |r: int| 0 <= r < span ==> (r < first <==> r + remaining < span),
+        first + remaining >= span,
+        first > 0 ==> first + remaining == span,
 ))]
 pub fn first_live(span: usize, remaining: usize) -> usize {
     if remaining < span {
