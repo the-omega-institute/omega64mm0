@@ -130,7 +130,16 @@ pub open spec fn division(g: Goal) -> bool {
 }
 
 pub open spec fn signed(w: u64, i: u64) -> int {
-    ((w >> ((16*(3-i)) as u64)) as i16) as int
+    let low = ((w >> ((16*(3-i)) as u64)) % 65536) as int;
+    if low >= 32768 { low - 65536 } else { low }
+}
+
+pub proof fn sign_extend(w: u64)
+    ensures (w as i16) as int ==
+        if w % 65536 >= 32768 { w % 65536 - 65536 } else { (w % 65536) as int },
+{
+    assert((w as i16) as int ==
+        if w % 65536 >= 32768 { w % 65536 - 65536 } else { (w % 65536) as int }) by(bit_vector);
 }
 
 // Hamilton's table has a negative sign on the three squares and the
@@ -546,6 +555,8 @@ fn term(x: u64, y: u64, i: u64, j: u64) -> i64 {
     let b = ((y >> (16 * (3 - j))) as i16) as i64;
     #[cfg(verus_keep_ghost)]
     proof! {
+        sign_extend(x >> ((16*(3-i)) as u64));
+        sign_extend(y >> ((16*(3-j)) as u64));
         assert(-1073741824<=a*b<=1073741824) by(nonlinear_arith)
             requires -32768<=a<=32767,-32768<=b<=32767;
     }
