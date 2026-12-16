@@ -263,6 +263,50 @@ pub proof fn field_views(g: Goal)
         coordinates(g.x % 8, (g.x % 8) ^ (g.x / 8));
     }
 }
+
+// The 54 retained bits are exactly the nine younger slots. No condition
+// on the oldest slot can be reconstructed from the shifted result.
+pub proof fn zoom_view(g: Goal, j: u64)
+    requires g.op == 5, meaning(g), j < 9,
+    ensures
+        g.out == (((g.x & 0xf000000000000000) ^ 0x8000000000000000)
+                   | ((g.x << 6) & 0x0fffffffffffffff) | g.y),
+        ((g.out >> ((6*(j+1)) as u64)) & 63) == ((g.x >> ((6*j) as u64)) & 63),
+{
+    reveal(meaning);
+    let x = g.x;
+    let y = g.y;
+    let v = g.out;
+    assert(v == (((x & 0xf000000000000000) ^ 0x8000000000000000)
+               | ((x << 6) & 0x0fffffffffffffff) | y)) by(bit_vector)
+        requires y < 64, v % 64 == y, v >> 60 == ((x >> 60) ^ 8),
+                 (v >> 6) % 0x40000000000000 == x % 0x40000000000000;
+    assert(((v >> ((6*(j+1)) as u64)) & 63) == ((x >> ((6*j) as u64)) & 63)) by(bit_vector)
+        requires j < 9, (v >> 6) % 0x40000000000000 == x % 0x40000000000000;
+}
+
+pub proof fn collision()
+    ensures
+        digits(0,4,30,0) == 30,
+        digits(0x40000000000000,4,30,0) == 29,
+        meaning(Goal { op: 5, x: 0, y: 21, z: 0, out: 0x8000000000000015 }),
+        meaning(Goal { op: 5, x: 0x40000000000000, y: 21, z: 0, out: 0x8000000000000015 }),
+{
+    reveal(meaning);
+    assert(digits(0,4,30,0) == 30) by(compute);
+    assert(digits(0x40000000000000,4,30,0) == 29) by(compute);
+}
+
+pub proof fn exact_square()
+    ensures
+        meaning(Goal { op:9, x:0x8000800080008000, y:0x8000800080008000, z:0, out:4294967296 }),
+        4294967296int * 4294967296int == 18446744073709551616int,
+        meaning(Goal { op:23, x:4294967296, y:4294967296, z:0, out:0 }),
+{
+    reveal(meaning);
+    let dot = Goal { op:9, x:0x8000800080008000, y:0x8000800080008000, z:0, out:4294967296 };
+    assert(partial(dot,4) == 4294967296) by(compute);
+}
 }
 
 // A reference is always looked up in the checked prefix of the caller's goals.
