@@ -254,7 +254,7 @@ fn component(g: &Goal) -> bool {
     let mut total = 0i64;
     let k = g.z;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=4, -1073741824*i<=total<=1073741824*i,
+        invariant i<=4, k<4, -1073741824*i<=total<=1073741824*i,
         decreases 4-i,
     ))]
     while i < 4 {
