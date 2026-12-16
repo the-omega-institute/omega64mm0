@@ -585,6 +585,13 @@
       "edges": []
     },
     {
+      "path": ".github/CODEOWNERS",
+      "owner": "host",
+      "surface": "instruction-policy",
+      "cost": "unmeasured",
+      "edges": []
+    },
+    {
       "path": ".github/ISSUE_TEMPLATE/bug.yml",
       "owner": "host",
       "surface": "documentation",
