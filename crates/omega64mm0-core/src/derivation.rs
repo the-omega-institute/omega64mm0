@@ -24,6 +24,28 @@ pub enum Failure {
     Conclusion(usize),
 }
 
+// K0 ground relations. Ghost definitions are erased from the native binary.
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn premise(d: Seq<Goal>, i: int, reference: bool, raw: u64, v: u64) -> bool {
+    if reference { raw < i && d[raw as int].out == v } else { raw == v }
+}
+
+pub open spec fn inputs(d: Seq<Goal>, i: int, n: Node) -> bool {
+    premise(d, i, n.refs & 1 != 0, n.x, d[i].x)
+    && premise(d, i, n.refs & 2 != 0, n.y, d[i].y)
+    && premise(d, i, n.refs & 4 != 0, n.z, d[i].z)
+}
+
+pub open spec fn arity(g: Goal, refs: u64) -> bool {
+    let op = g.op;
+    1 <= op <= 33 && refs < 8
+    && (op == 19 ==> refs == 0 && g.x == 0)
+    && (op <= 4 || op == 6 || 17 <= op <= 20 || op == 32 ==> refs < 2 && g.y == 0)
+    && (op != 7 && op != 8 && op != 10 && op != 13 && op != 33 ==> refs < 4 && g.z == 0)
+}
+}
+
 // A reference is always looked up in the checked prefix of the caller's goals.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     requires i <= goals.len(),
@@ -278,7 +300,7 @@ fn component(g: &Goal) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> refs<=7,
+    ensures ok ==> arity(*g, refs),
         ok && g.op==22 ==> g.out == ((g.x as int + g.y as int) % 0x10000000000000000) as u64,
         ok && g.op==21 ==> g.out == (g.x & g.y),
         ok && g.op==26 ==> g.out == (g.x | g.y),
@@ -340,6 +362,8 @@ fn rule(g: &Goal, refs: u64) -> bool {
             p@[3+6*j] == program@[j].refs && p@[4+6*j] == program@[j].x &&
             p@[5+6*j] == program@[j].y && p@[6+6*j] == program@[j].z &&
             goals@[j].op == program@[j].op &&
+            inputs(goals@, j, program@[j]) &&
+            arity(goals@[j], program@[j].refs) &&
             (goals@[j].x ^ p@[7+6*j]) == goals@[j].out,
 ))]
 pub fn check_closed(program: &[Node], goals: &[Goal], p: &[u64]) -> Result<(), Failure> {
@@ -363,6 +387,8 @@ pub fn check_closed(program: &[Node], goals: &[Goal], p: &[u64]) -> Result<(), F
             p@[3+6*j] == program@[j].refs && p@[4+6*j] == program@[j].x &&
             p@[5+6*j] == program@[j].y && p@[6+6*j] == program@[j].z &&
             goals@[j].op == program@[j].op &&
+            inputs(goals@, j, program@[j]) &&
+            arity(goals@[j], program@[j].refs) &&
             (goals@[j].x ^ p@[7+6*j]) == goals@[j].out,
         decreases program.len()-i,
     ))]
