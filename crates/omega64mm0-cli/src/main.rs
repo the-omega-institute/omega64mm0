@@ -2,7 +2,7 @@
 use omega64mm0_core::{check_closed, verify, Failure, Goal, Node, OPS};
 use std::{env, fs::File, io::Read};
 
-// verus-boundary 5fb0f90af78d52c5daa5164f533069baf75ec0f2f818d764bd1e4fd17b4b6654 Opens a caller file and limits bytes read by the OS.
+// verus-boundary 44cd049dae56b99e8807b5f30c0694066bbcfe2360a1b1bf5e0f0691ce8d1412 Opens a caller file and limits bytes read by the OS.
 fn read(path: &str, max: usize) -> Result<Vec<u8>, String> {
     let mut data = Vec::new();
     File::open(path)
@@ -13,7 +13,7 @@ fn read(path: &str, max: usize) -> Result<Vec<u8>, String> {
     }
     Ok(data)
 }
-// verus-boundary ec0ac5abb32014fa34835c523a94a38c115584095d2ad3efc418ba1afd08bb8b Decodes caller text and decimal integers into bounded goal rows.
+// verus-boundary 80b240ad51e53885f2084ec8566615a93434df6cfad35c3cebcb04a591cfcc51 Decodes caller text and decimal integers into bounded goal rows.
 fn goals(text: &str) -> Result<Vec<Goal>, String> {
     let mut rows = vec![];
     for (i, l) in text.lines().enumerate() {
@@ -38,6 +38,7 @@ fn goals(text: &str) -> Result<Vec<Goal>, String> {
     Ok(rows)
 }
 
+// verus-boundary 60060d02b0c1fb373cfaedfddad3007fdcd6bf12e9e11b3c54534cc18cea59eb Decodes caller source text into literal or ordinal slots for the verified reference checks.
 fn program(text: &str) -> Result<Vec<Node>, String> {
     let mut graph = Vec::new();
     for (i, raw) in text.lines().enumerate() {
@@ -90,7 +91,7 @@ fn word(x: u64, delta: Option<u64>) -> String {
     v
 }
 
-// verus-boundary 88abd7ab15fd68ccbdb464f2408ca5307ed68df66f9feb03f4de2102d4503057 Compares the submitted MM0 bytes with canonical statements using Rust strings.
+// verus-boundary 322fd340a1053513e4878728fed9d6c4a450ad894259b757759682b1fa97580b Compares the submitted MM0 bytes with canonical statements using Rust strings.
 fn check_spec(spec: &[u8], rows: &[Goal]) -> Result<(), String> {
     if rows.is_empty() {
         return Err("empty target".into());
@@ -118,7 +119,7 @@ fn check_spec(spec: &[u8], rows: &[Goal]) -> Result<(), String> {
     Ok(())
 }
 
-// verus-boundary 15282081ea6d364928040380c43bb0cfb1e2d7d38a710c64336e24555b587783 Reads paths and proof bytes and prints the verified count.
+// verus-boundary 24e59a8f45995a597b8def25fea792a7defa13d4849958eacf6d963ab19f4c02 Reads paths and proof bytes and prints the verified count.
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().collect();
     let (source,goal,spec,cert)=match &args[..] {
@@ -170,6 +171,29 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn open_rewrite_does_not_close_a_false_sum() {
+        let graph = program("plus 0 0 0").unwrap();
+        let rows = goals("plus 0 0 0 1").unwrap();
+        let zero = word(0, None);
+        let args = format!("( {} ) ( {zero} ) ( {zero} ) ( {zero} )", word(22, None));
+        let line = format!(
+            "theorem row0: $ observe {args} ( {} ) $ > $ observe {args} ( {} ) $;\n",
+            word(1, None),
+            word(0, Some(1))
+        );
+        let mut bytes = include_bytes!("../../../spec/genesis.mm0").to_vec();
+        bytes.extend_from_slice(line.as_bytes());
+        assert_eq!(check_spec(&bytes, &rows), Ok(()));
+        let cert = [omega64mm0_core::CLOSED, 1, 22, 0, 0, 0, 0, 1];
+        assert_eq!(check_closed(&graph, &rows, &cert), Err(Failure::Rule(0)));
+        assert!(check_spec(&bytes, &goals("plus 0 0 0 0").unwrap()).is_err());
+        bytes.extend_from_slice(line.as_bytes());
+        assert!(check_spec(&bytes, &rows).is_err());
+        bytes[0] ^= 1;
+        assert_eq!(check_spec(&bytes, &rows).unwrap_err(), "genesis mismatch");
+    }
+
     #[test]
     fn decode_original_slots() {
         let s = "# test\n plus 0x7f 1 0\ntranspose $0 0 0 # edge";
