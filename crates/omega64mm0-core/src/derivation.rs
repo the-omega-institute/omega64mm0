@@ -80,17 +80,18 @@ fn points(g: &Goal) -> bool {
     ensures ok ==> g.y < 0x1000000000000000 && g.z < 0x1000000000000000,
 ))]
 fn step(g: &Goal) -> bool {
-    if g.y >= 1 << 60 || g.z >= 1 << 60 {
+    if g.y >= 0x1000000000000000 || g.z >= 0x1000000000000000 {
         return false;
     }
-    let mut k = 0u32;
+    let mut lane = 0u32;
     let mut miss = false;
     let mut hit_output = g.out >> 60 == g.x >> 60;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant k<=60,
-        decreases 60-k,
+        invariant lane<=6,
+        decreases 6-lane,
     ))]
-    while k < 60 {
+    while lane < 6 {
+        let k = 10 * lane;
         let e = (g.x >> k) % 1024;
         let a = (g.y >> k) % 1024;
         let d = (g.z >> k) % 1024;
@@ -100,7 +101,7 @@ fn step(g: &Goal) -> bool {
         let result = (g.out >> k) % 1024;
         miss |= e < d;
         hit_output = hit_output && result <= 511 && result + d == e + a;
-        k += 10;
+        lane += 1;
     }
     if miss {
         g.out == g.x
@@ -125,7 +126,11 @@ fn rule(g: &Goal, refs: u64) -> bool {
         15 => refs < 4 && points(g),
         19 => refs == 0 && points(g),
         21 => refs < 4 && g.z == 0 && g.out == g.x & g.y,
-        22 => refs < 4 && g.z == 0 && g.out == (g.x as u128 + g.y as u128) as u64,
+        22 => {
+            refs < 4
+                && g.z == 0
+                && g.out as u128 == (g.x as u128 + g.y as u128) % 0x10000000000000000
+        }
         26 => refs < 4 && g.z == 0 && g.out == g.x | g.y,
         _ => false,
     }
@@ -192,6 +197,11 @@ pub fn check_closed(program: &[Node], goals: &[Goal], p: &[u64]) -> Result<(), F
         }
         if g.x ^ p[k + 5] != g.out {
             return Err(Failure::Conclusion(i));
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(program@[i as int].op == goals@[i as int].op);
+            assert((goals@[i as int].x ^ p@[7+6*i]) == goals@[i as int].out);
         }
         i += 1;
     }
