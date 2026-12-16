@@ -13,7 +13,7 @@ use Entry::*;
 
 // One column of a complete word witness, including the top carry or borrow.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures (if sub {
+    ensures r.0 == (a ^ b ^ incoming), (if sub {
         (a as int) - (b as int) - (incoming as int) == (r.0 as int) - 2*(r.1 as int)
     } else {
         (a as int) + (b as int) + (incoming as int) == (r.0 as int) + 2*(r.1 as int)
@@ -74,7 +74,8 @@ pub fn word(a: u64, b: u64, sub: bool) -> Step {
         assert(incoming & 1 == 0 && incoming == flags << 1 && overflow == (flags >> 63 == 1))
             by(bit_vector)
             requires
-                value == (if sub { (a - b) as u64 } else { (a + b) as u64 }),
+                value == (if sub { if a<b { 0x10000000000000000 + a - b } else { a - b } }
+                    else { if value<a { a + b - 0x10000000000000000 } else { a + b } }),
                 overflow == (if sub {a<b}else{value<a}),
                 incoming == (a^b^value),
                 x == (if sub{!a}else{a}),
@@ -127,7 +128,9 @@ impl Step {
                         left==(if sub{!a}else{a}),
                         o==((left & b) | ((left | b) & c)),
                         c==(a^b^v), c==(o<<1);
-                assert(((v>>w)&1) == (digit as u64));
+                assert(((v>>w)&1) == (digit as u64)) by(bit_vector)
+                    requires x<=1,y<=1,z<=1, ((v>>w)&1)==(x^y^z),
+                        digit==((x==1)^(y==1)^(z==1));
                 assert(((o>>w)&1) == (flag as u64));
             }
         }
