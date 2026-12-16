@@ -128,6 +128,32 @@ pub open spec fn quotient_pair(g: Goal, q: u64, r: u64) -> bool {
 pub open spec fn division(g: Goal) -> bool {
     exists |q:u64, r:u64| #[trigger] quotient_pair(g, q, r)
 }
+
+pub open spec fn signed(w: u64, i: u64) -> int {
+    ((w >> ((16*(3-i)) as u64)) as i16) as int
+}
+
+// Hamilton's table has a negative sign on the three squares and the
+// anti-cyclic pairs. A left conjugation flips every non-scalar input.
+pub open spec fn contribution(g: Goal, i: u64) -> int {
+    let j = i ^ g.z;
+    let v = signed(g.x,i) * signed(g.y,j);
+    let reverse = i != 0 && j != 0 && (i == j || (i == 2 && j == 1)
+        || (i == 3 && j == 2) || (i == 1 && j == 3));
+    if reverse == (g.op != 33 && i != 0) { v } else { -v }
+}
+
+pub open spec fn partial(g: Goal, n: u64) -> int {
+    (if n >= 1 { contribution(g,0) } else { 0int })
+    + (if n >= 2 { contribution(g,1) } else { 0int })
+    + (if n >= 3 { contribution(g,2) } else { 0int })
+    + (if n >= 4 { contribution(g,3) } else { 0int })
+}
+
+pub open spec fn hamilton(g: Goal) -> bool {
+    g.z < 4 && -4294967296 <= partial(g,4) <= 4294967296
+    && partial(g,4) == (g.out as i64) as int
+}
 }
 
 // A reference is always looked up in the checked prefix of the caller's goals.
@@ -357,7 +383,7 @@ fn divide(g: &Goal) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(t =>
     requires i<4, j<4,
-    ensures -1073741824<=t<=1073741824,
+    ensures -1073741824<=t<=1073741824, t==signed(x,i)*signed(y,j),
 ))]
 fn term(x: u64, y: u64, i: u64, j: u64) -> i64 {
     let a = ((x >> (16 * (3 - i))) as i16) as i64;
@@ -373,7 +399,7 @@ fn term(x: u64, y: u64, i: u64, j: u64) -> i64 {
 // In the Hamilton basis, i*j is plus or minus the basis element indexed
 // by i XOR j. Each requested component has exactly four contributions.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> g.z<4,
+    ensures ok ==> hamilton(*g),
 ))]
 fn component(g: &Goal) -> bool {
     if g.z >= 4 {
@@ -383,7 +409,7 @@ fn component(g: &Goal) -> bool {
     let mut total = 0i64;
     let k = g.z;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=4, k<4, -1073741824*i<=total<=1073741824*i,
+        invariant i<=4, k==g.z, k<4, total==partial(*g,i), -1073741824*i<=total<=1073741824*i,
         decreases 4-i,
     ))]
     while i < 4 {
@@ -396,6 +422,12 @@ fn component(g: &Goal) -> bool {
         let negative =
             i != 0 && j != 0 && !((i == 1 && j == 2) || (i == 2 && j == 3) || (i == 3 && j == 1));
         let conjugated = g.op != 33 && i != 0;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(negative == (i != 0 && j != 0 && (i == j || (i == 2 && j == 1)
+                || (i == 3 && j == 2) || (i == 1 && j == 3))));
+            assert(partial(*g,(i+1) as u64) == partial(*g,i) + contribution(*g,i));
+        }
         if negative == conjugated {
             total += v;
         } else {
