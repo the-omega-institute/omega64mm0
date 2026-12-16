@@ -6,6 +6,14 @@ selected repository revision. The following commands run the prototype.
 
 [中文](README.zh-CN.md) · [Wire numbers](spec/catalog.json) · [MM0 vocabulary](spec/genesis.mm0)
 
+The [K1 library entry](crates/omega64mm0-core/src/derivation.rs) checks the
+first seven closed rules against separate caller-selected nodes and goals.
+The proof contains CLOSED and a count, followed by six words per row
+(opcode, reference bits, three raw slots, XOR witness). Set bits 0 through
+2 select earlier rows. The [examples](crates/omega64mm0-core/tests/cases.rs)
+cover both singleton derivations. The prototype CLI below does not use K1.
+Full semantic refinement and consumer adoption remain open.
+
 Read the [kernel freeze policy](FREEZE.md) before changing the checker.
 The prototype has no release status. Once frozen, a version stays immutable.
 Only an explicitly authorized successor may change the kernel and it must
