@@ -11,6 +11,94 @@ pub enum Entry {
 }
 use Entry::*;
 
+// MM0 terms 17..20 are same00..11 and 21..24 are noPair00..11.
+// Zero is a skipped gate, never a term reference in this representation.
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn passes(id: u8) -> bool {
+    id==0 || id==17 || id==20 || (21<=id && id<=23)
+}
+
+pub open spec fn selected(ids: [u8;6]) -> bool {
+    passes(ids[0]) && passes(ids[1]) && passes(ids[2])
+        && passes(ids[3]) && passes(ids[4]) && passes(ids[5])
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(id =>
+    requires j<6, op==15 || op==19,
+    ensures id==0 || 17<=id<=24,
+        op==15 ==> passes(id) == ((x >> j & 1)==0 || (w >> j & 1)==(y >> j & 1)),
+        op==19 ==> passes(id) == (j==5 || (w >> j & 3)!=3),
+        op==15 ==> id == if x >> j & 1 == 0 {0int} else {17 + 2*(w >> j & 1) + (y >> j & 1)},
+        op==19 ==> id == if j==5 {0int} else {21 + 2*(w >> j & 1) + (w >> (j+1) & 1)},
+))]
+fn filter_term(op: u64, x: u64, y: u64, w: u64, j: u32) -> u8 {
+    let a = w >> j & 1;
+    let b = if op == 15 {
+        y >> j & 1
+    } else {
+        w >> (j + 1) & 1
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(a <= 1 && b <= 1 && (op == 19 ==> ((w >> j & 3 == 3) == (a == 1 && b == 1))))
+            by(bit_vector) requires j<6, a==w >> j & 1,
+            b==if op==15 {y >> j & 1} else {w >> (j+1) & 1};
+    }
+    if op == 15 {
+        if x >> j & 1 == 0 {
+            0
+        } else {
+            (17 + 2 * a + b) as u8
+        }
+    } else if j == 5 {
+        0
+    } else {
+        (21 + 2 * a + b) as u8
+    }
+}
+
+// This constructs the ordered applications, never the claimed output.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (w<64 && ((op==15 && x<64 && y & !x == 0)
+        || (op==19 && x==0 && y==0))),
+        r.is_some() && op==15 ==> selected(r.unwrap()) == (w & x == y),
+        r.is_some() && op==19 ==> selected(r.unwrap()) == (w%4!=3 && (w/2)%4!=3
+            && (w/4)%4!=3 && (w/8)%4!=3 && w/16!=3),
+))]
+pub fn filter_terms(op: u64, x: u64, y: u64, w: u64) -> Option<[u8; 6]> {
+    if w >= 64 || !((op == 15 && x < 64 && y & !x == 0) || (op == 19 && x == 0 && y == 0)) {
+        return None;
+    }
+    let ids = [
+        filter_term(op, x, y, w, 0),
+        filter_term(op, x, y, w, 1),
+        filter_term(op, x, y, w, 2),
+        filter_term(op, x, y, w, 3),
+        filter_term(op, x, y, w, 4),
+        filter_term(op, x, y, w, 5),
+    ];
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        if op==15 {
+            assert((w & x == y) == (
+                (x >> 0 & 1 == 0 || (w >> 0 & 1)==(y >> 0 & 1))
+                && (x >> 1 & 1 == 0 || (w >> 1 & 1)==(y >> 1 & 1))
+                && (x >> 2 & 1 == 0 || (w >> 2 & 1)==(y >> 2 & 1))
+                && (x >> 3 & 1 == 0 || (w >> 3 & 1)==(y >> 3 & 1))
+                && (x >> 4 & 1 == 0 || (w >> 4 & 1)==(y >> 4 & 1))
+                && (x >> 5 & 1 == 0 || (w >> 5 & 1)==(y >> 5 & 1))))
+                by(bit_vector) requires x<64, y & !x == 0;
+        } else {
+            assert((w%4!=3 && (w/2)%4!=3 && (w/4)%4!=3 && (w/8)%4!=3 && w/16!=3)
+                == (w & 3 != 3 && w>>1 & 3 != 3 && w>>2 & 3 != 3
+                    && w>>3 & 3 != 3 && w>>4 & 3 != 3)) by(bit_vector) requires w<64;
+        }
+    }
+    Some(ids)
+}
+
 // One column of a complete word witness, including the top carry or borrow.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.0 == (a ^ b ^ incoming), (if sub {

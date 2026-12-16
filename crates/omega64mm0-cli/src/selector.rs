@@ -1,6 +1,6 @@
 //! Reconstruct a selector specification from caller-owned nodes and goals.
 //! Only the orientation of the final comparison reads the proposed output.
-use omega64mm0_core::conversion::{first_live, increment};
+use omega64mm0_core::conversion::{filter_terms, first_live, increment};
 use omega64mm0_core::{Goal, Node};
 use std::fmt::Write;
 
@@ -328,7 +328,7 @@ impl Target {
         }
     }
 
-    // verus-boundary 1ce04611343731feac86db59d5fb7661b3b3e00552789683feca27ae442f5a7a Reconstructs wiring per instruction and checks operand domains after reference binding. MM0 translation is outside the Verus core.
+    // verus-boundary 5df65add235ba403028313e5e72a1c28c84db7c59caf13601628cc0f676a918b Formats MM0 gates. The core verifies filter IDs for plane and No11. Text, table lookup and the other translations remain external.
     fn lower(&mut self, i: usize, node: Node, g: &Goal) -> Result<(), String> {
         let Node { op, refs, x, y, z } = node;
         let invalid = || format!("invalid selector operands at row {i}");
@@ -351,7 +351,6 @@ impl Target {
             || (op == 5 && g.y >= 64)
             || (op == 16 && (g.x >= 8 || g.y >= 8))
             || (matches!(op, 17 | 18) && g.x >= 64)
-            || (op == 15 && (g.x >= 64 || g.y & !g.x != 0))
             || (op == 19 && (refs != 0 || x != 0 || y != 0))
             || (matches!(op, 28 | 29) && g.y >= 64)
         {
@@ -408,16 +407,10 @@ impl Target {
                 20 => choose(if w < 60 && w % 6 >= 3 { &a } else { "low" }, "f", "t"),
                 15 | 19 => {
                     let mut p = choose("high", "f", "t");
-                    for j in 0..6 {
-                        let a = (w >> j) & 1;
-                        let selector = if op == 15 && g.x >> j & 1 != 0 {
-                            format!("same{a}{}", g.y >> j & 1)
-                        } else if op == 19 && j < 5 {
-                            format!("noPair{a}{}", (w >> (j + 1)) & 1)
-                        } else {
-                            continue;
-                        };
-                        p = choose(&selector, "f", &p);
+                    for id in filter_terms(op, g.x, g.y, w as u64).ok_or_else(invalid)? {
+                        if id != 0 {
+                            p = choose(&self.names[id as usize], "f", &p);
+                        }
                     }
                     p
                 }
