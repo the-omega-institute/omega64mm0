@@ -119,7 +119,7 @@ fn points(g: &Goal) -> bool {
     }
     let mut i = 0u64;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=64,
+        invariant i<=64, 1<=g.op<=3 || g.op==15 || g.op==19,
             forall |j:u64| j<i ==> #[trigger] at(*g,j),
         decreases 64-i,
     ))]
@@ -137,6 +137,8 @@ fn points(g: &Goal) -> bool {
         if set != (((g.out >> i) & 1) == 1) {
             return false;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(at(*g, i)); }
         i += 1;
     }
     true
