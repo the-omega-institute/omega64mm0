@@ -362,6 +362,165 @@ pub proof fn binary_blocks(language: Goal, w: u64)
         (w/8)%4 != 3 && w/16 != 3) == (w == 21 || w == 42))
         by(bit_vector) requires w < 64;
 }
+
+// The semantic part of check_closed's success contract. Only the input
+// graph fixes the instructions. No result masks occur in the graph spec.
+pub open spec fn established(p: Seq<Node>, d: Seq<Goal>) -> bool {
+    &&& p.len() == d.len()
+    &&& forall |j:int| 0 <= j < p.len() ==>
+        d[j].op == (#[trigger] p[j]).op && inputs(d,j,p[j])
+        && arity(d[j],p[j].refs) && meaning(d[j])
+}
+
+pub open spec fn literal(n: Node, op: u64, x: u64, y: u64) -> bool {
+    n.op == op && n.refs == 0 && n.x == x && n.y == y && n.z == 0
+}
+
+pub open spec fn pair(n: Node, op: u64, left: int, right: int) -> bool {
+    n.op == op && n.refs == 3 && n.x == left && n.y == right && n.z == 0
+}
+
+pub open spec fn member(d: Seq<Goal>, i: int, w: u64) -> bool {
+    ((d[i].out >> w) & 1) == 1
+}
+
+// Eliminate one verified plane, intersection or union at any address.
+// The edge case reads the output of the named predecessor, not a literal
+// of equal value. Substitution is justified by inputs and the prefix bound.
+proof fn board_step(p: Seq<Node>, d: Seq<Goal>, i: int, w: u64)
+    requires established(p,d), 0 <= i < p.len(), w < 64,
+    ensures
+        p[i].op == 15 && p[i].refs == 0 ==>
+            (member(d,i,w) == (w & p[i].x == p[i].y)),
+        p[i].op == 21 && p[i].refs == 3 ==>
+            (member(d,i,w) == (member(d,p[i].x as int,w) && member(d,p[i].y as int,w))),
+        p[i].op == 26 && p[i].refs == 3 ==>
+            (member(d,i,w) == (member(d,p[i].x as int,w) || member(d,p[i].y as int,w))),
+{
+    reveal(meaning);
+    let g = d[i];
+    let n = p[i];
+    assert(inputs(d,i,n) && meaning(g));
+    if n.op == 15 {
+        assert(at(g,w));
+    } else if (n.op == 21 || n.op == 26) && n.refs == 3 {
+        let x=g.x;
+        let y=g.y;
+        assert(x == d[n.x as int].out && y == d[n.y as int].out);
+        assert((((x & y) >> w) & 1 == 1) == (((x >> w) & 1 == 1) && ((y >> w) & 1 == 1)))
+            by(bit_vector);
+        assert((((x | y) >> w) & 1 == 1) == (((x >> w) & 1 == 1) || ((y >> w) & 1 == 1)))
+            by(bit_vector);
+    }
+}
+
+// The eleven rows beginning at 49 in the science program. The origin is
+// arbitrary so that a standalone, renumbered subprogram has the same proof.
+pub open spec fn interleaved_graph(p: Seq<Node>, k: int) -> bool {
+    &&& 0 <= k && k+11 <= p.len()
+    &&& literal(p[k],15,1,0)
+    &&& literal(p[k+1],15,2,2)
+    &&& literal(p[k+2],15,4,0)
+    &&& literal(p[k+3],15,8,8)
+    &&& literal(p[k+4],15,16,0)
+    &&& literal(p[k+5],15,32,32)
+    &&& pair(p[k+6],21,k,k+2)
+    &&& pair(p[k+7],21,k+6,k+4)
+    &&& pair(p[k+8],21,k+1,k+3)
+    &&& pair(p[k+9],21,k+8,k+5)
+    &&& pair(p[k+10],21,k+7,k+9)
+}
+
+pub proof fn interleaved_rows(p: Seq<Node>, d: Seq<Goal>, k: int, w: u64)
+    requires established(p,d), interleaved_graph(p,k), w < 64,
+    ensures
+        member(d,k+7,w) == (w & 21 == 0),
+        member(d,k+9,w) == (w & 42 == 42),
+        member(d,k+10,w) == (w % 4 == 2 && w/4 % 4 == 2 && w/16 == 2),
+        member(d,k+10,w) == (w == 42),
+{
+    board_step(p,d,k+0,w);
+    board_step(p,d,k+1,w);
+    board_step(p,d,k+2,w);
+    board_step(p,d,k+3,w);
+    board_step(p,d,k+4,w);
+    board_step(p,d,k+5,w);
+    board_step(p,d,k+6,w);
+    board_step(p,d,k+7,w);
+    board_step(p,d,k+8,w);
+    board_step(p,d,k+9,w);
+    board_step(p,d,k+10,w);
+    assert((w & 1 == 0 && w & 4 == 0 && w & 16 == 0) == (w & 21 == 0)) by(bit_vector);
+    assert((w & 2 == 2 && w & 8 == 8 && w & 32 == 32) == (w & 42 == 42)) by(bit_vector);
+    assert((w & 21 == 0 && w & 42 == 42) == (w == 42)) by(bit_vector) requires w<64;
+    assert((w % 4 == 2 && w/4 % 4 == 2 && w/16 == 2) == (w == 42)) by(bit_vector);
+}
+
+// The complement and No11 rows are sufficient to determine the two
+// survivors without assuming a direction or a result for the other graph.
+pub open spec fn complement_graph(p: Seq<Node>, k: int) -> bool {
+    &&& 0 <= k && k+13 <= p.len()
+    &&& literal(p[k],15,9,1)
+    &&& literal(p[k+1],15,9,8)
+    &&& pair(p[k+2],26,k,k+1)
+    &&& literal(p[k+3],15,18,2)
+    &&& literal(p[k+4],15,18,16)
+    &&& pair(p[k+5],26,k+3,k+4)
+    &&& literal(p[k+6],15,36,4)
+    &&& literal(p[k+7],15,36,32)
+    &&& pair(p[k+8],26,k+6,k+7)
+    &&& pair(p[k+9],21,k+2,k+5)
+    &&& pair(p[k+10],21,k+9,k+8)
+    &&& literal(p[k+11],19,0,0)
+    &&& pair(p[k+12],21,k+10,k+11)
+}
+
+pub proof fn complement_rows(p: Seq<Node>, d: Seq<Goal>, k: int, w: u64)
+    requires established(p,d), complement_graph(p,k), w < 64,
+    ensures
+        member(d,k+10,w) == (w/8 + w%8 == 7),
+        member(d,k+12,w) == (w == 21 || w == 42),
+{
+    board_step(p,d,k+0,w);
+    board_step(p,d,k+1,w);
+    board_step(p,d,k+2,w);
+    board_step(p,d,k+3,w);
+    board_step(p,d,k+4,w);
+    board_step(p,d,k+5,w);
+    board_step(p,d,k+6,w);
+    board_step(p,d,k+7,w);
+    board_step(p,d,k+8,w);
+    board_step(p,d,k+9,w);
+    board_step(p,d,k+10,w);
+    binary_blocks(d[k+11],w);
+    board_step(p,d,k+12,w);
+    assert(((w & 9 == 1 || w & 9 == 8) &&
+        (w & 18 == 2 || w & 18 == 16) &&
+        (w & 36 == 4 || w & 36 == 32)) == (w/8 + w%8 == 7))
+        by(bit_vector) requires w<64;
+}
+
+// Row 74 takes the forward branch. The extended example uses 79 and
+// 80 for the reverse branch, still pointing at the undirected row 72.
+pub proof fn directed_rows(p: Seq<Node>, d: Seq<Goal>, k: int, j: int, w: u64)
+    requires
+        established(p,d), complement_graph(p,k), w < 64,
+        k+13 <= j, j+1 < p.len(),
+        literal(p[j],15,32,32) || literal(p[j],15,32,0),
+        pair(p[j+1],21,k+12,j),
+    ensures
+        member(d,j+1,w) == (member(d,k+12,w) &&
+            (if p[j].y == 32 { w/8 > w%8 } else { w/8 < w%8 })),
+        member(d,j+1,w) == (if p[j].y == 32 { w == 42 } else { w == 21 }),
+{
+    complement_rows(p,d,k,w);
+    board_step(p,d,j,w);
+    board_step(p,d,j+1,w);
+    assert(w/8 + w%8 == 7 ==> ((w & 32 == 32) == (w/8 > w%8))
+        && ((w & 32 == 0) == (w/8 < w%8))) by(bit_vector) requires w<64;
+    assert((w == 21 || w == 42) ==>
+        ((w & 32 == 32) == (w == 42)) && ((w & 32 == 0) == (w == 21))) by(bit_vector);
+}
 }
 
 // A reference is always looked up in the checked prefix of the caller's goals.
@@ -757,6 +916,7 @@ fn rule(g: &Goal, refs: u64) -> bool {
                 (goals@[i as int].x ^ p@[7+6*i]) != goals@[i as int].out,
             _ => true,
         },
+        result.is_ok() ==> established(program@,goals@),
         result.is_ok() ==> 0<program.len()<=4096 &&
         goals.len()==program.len() && p.len()==2+6*program.len() &&
         p@[0]==CLOSED && p@[1]==program.len(),
