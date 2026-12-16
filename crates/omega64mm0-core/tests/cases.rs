@@ -246,6 +246,262 @@ fn closed_fixture(nodes: &[Node], goals: &[Goal]) -> Vec<u64> {
     p
 }
 
+fn first_change(good: &[u64], bad: &[u64]) -> usize {
+    let bytes = |w: u64| w.to_le_bytes();
+    good.iter()
+        .copied()
+        .flat_map(bytes)
+        .zip(bad.iter().copied().flat_map(bytes))
+        .position(|(a, b)| a != b)
+        .unwrap_or(8 * good.len().min(bad.len()))
+}
+
+#[test]
+fn unique_native_mutations() {
+    use std::collections::BTreeSet;
+    let mut seen = BTreeSet::new();
+    let mut totals = [0usize; 6];
+    for seed in 0u64..64 {
+        let add = |x, y, refs| Node {
+            op: 22,
+            refs,
+            x,
+            y,
+            z: 0,
+        };
+        let sum = |x, y| Goal {
+            op: 22,
+            x,
+            y,
+            z: 0,
+            out: x + y,
+        };
+        let nodes = [
+            add(seed, 0, 0),
+            add(64, 0, 0),
+            add(0, seed, 0),
+            add(0, 1, 3),
+        ];
+        let goals = [sum(seed, 0), sum(64, 0), sum(0, seed), sum(seed, 64)];
+        let good = closed_fixture(&nodes, &goals);
+        assert_eq!(check_closed(&nodes, &goals, &good), Ok(()));
+        let mut reject = |family: usize,
+                          graph: &[Node],
+                          target: &[Goal],
+                          proof: Vec<u64>,
+                          offset: usize,
+                          reason: Failure| {
+            assert_eq!(first_change(&good, &proof), offset);
+            assert_eq!(
+                check_closed(graph, target, &proof),
+                Err(reason),
+                "seed {seed}, family {family}, first byte {offset}, words {proof:?}"
+            );
+            assert!(seen.insert(proof), "duplicate certificate");
+            totals[family] += 1;
+        };
+        for bit in 0..64 {
+            let flip = 1u64 << bit;
+            let mut operand = good.clone();
+            operand[4] ^= flip;
+            reject(0, &nodes, &goals, operand, 32 + bit / 8, Failure::Graph(0));
+
+            // Resolve against the changed caller graph to exercise lookup itself.
+            let mut forward = nodes;
+            forward[3].x = 3 + bit as u64;
+            reject(
+                1,
+                &forward,
+                &goals,
+                closed_fixture(&forward, &goals),
+                176,
+                Failure::Premise(3),
+            );
+
+            // Matching wrong answer and XOR mask must get as far as addition.
+            let mut forged = goals;
+            forged[3].out ^= flip;
+            reject(
+                2,
+                &nodes,
+                &forged,
+                closed_fixture(&nodes, &forged),
+                200 + bit / 8,
+                Failure::Rule(3),
+            );
+
+            let mut witness = good.clone();
+            witness[25] ^= flip | flip.rotate_left(1);
+            reject(
+                3,
+                &nodes,
+                &goals,
+                witness,
+                200 + if bit == 63 { 0 } else { bit / 8 },
+                Failure::Conclusion(3),
+            );
+        }
+        // Both replacements are valid proofs for their own source and target.
+        let mut rewire = nodes;
+        rewire[3].x = 2;
+        let cert = closed_fixture(&rewire, &goals);
+        assert_eq!(check_closed(&rewire, &goals, &cert), Ok(()));
+        reject(4, &nodes, &goals, cert, 176, Failure::Graph(3));
+        let mut replace = nodes;
+        let mut other = goals;
+        replace[3].op = 24;
+        other[3].op = 24;
+        other[3].out = seed.wrapping_sub(64);
+        let cert = closed_fixture(&replace, &other);
+        assert_eq!(check_closed(&replace, &other, &cert), Ok(()));
+        reject(5, &nodes, &goals, cert, 160, Failure::Graph(3));
+    }
+    assert_eq!(totals, [4096, 4096, 4096, 4096, 64, 64]);
+    assert_eq!(seen.len(), 16512);
+}
+
+#[test]
+fn exact_prefix_and_capacity_boundaries() {
+    let mut graph = Vec::new();
+    let mut goals = Vec::new();
+    for i in 0..4097u64 {
+        graph.push(Node {
+            op: 22,
+            refs: u64::from(i > 0),
+            x: i.saturating_sub(1),
+            y: 1,
+            z: 0,
+        });
+        goals.push(Goal {
+            op: 22,
+            x: i,
+            y: 1,
+            z: 0,
+            out: i + 1,
+        });
+    }
+    let valid = closed_fixture(&graph[..4096], &goals[..4096]);
+    assert_eq!(check_closed(&graph[..4096], &goals[..4096], &valid), Ok(()));
+    let over = closed_fixture(&graph, &goals);
+    assert_eq!(first_change(&valid, &over), 8);
+    assert_eq!(check_closed(&graph, &goals, &over), Err(Failure::Limit));
+    let short = closed_fixture(&graph[..4], &goals[..4]);
+    assert_eq!(check_closed(&graph[..4], &goals[..4], &short), Ok(()));
+    for cut in 0..short.len() {
+        assert_eq!(first_change(&short, &short[..cut]), 8 * cut);
+        assert_eq!(
+            check_closed(&graph[..4], &goals[..4], &short[..cut]),
+            Err(Failure::Shape)
+        );
+    }
+    // Four correct conditional bit rewrites are still the wrong proof language.
+    let mut projection = vec![MAGIC, 4];
+    for g in &goals[..4] {
+        projection.extend([g.op, g.x, g.y, g.z, g.x ^ g.out]);
+    }
+    assert!(verify(&goals[..4], &projection));
+    assert_eq!(
+        check_closed(&graph[..4], &goals[..4], &projection),
+        Err(Failure::Shape)
+    );
+}
+
+#[test]
+fn coherent_weaker_set_is_not_the_same_theorem() {
+    let fixture = |m, t| {
+        let plane = (0..64)
+            .filter(|&i| i & m == t)
+            .map(|i| 1u64 << i)
+            .sum::<u64>();
+        let legal = 0x73700370737;
+        let live = plane & legal;
+        let nodes = [
+            Node {
+                op: 15,
+                refs: 0,
+                x: m,
+                y: t,
+                z: 0,
+            },
+            Node {
+                op: 19,
+                refs: 0,
+                x: 0,
+                y: 0,
+                z: 0,
+            },
+            Node {
+                op: 21,
+                refs: 3,
+                x: 0,
+                y: 1,
+                z: 0,
+            },
+            Node {
+                op: 29,
+                refs: 1,
+                x: 2,
+                y: 42,
+                z: 0,
+            },
+        ];
+        let goals = [
+            Goal {
+                op: 15,
+                x: m,
+                y: t,
+                z: 0,
+                out: plane,
+            },
+            Goal {
+                op: 19,
+                x: 0,
+                y: 0,
+                z: 0,
+                out: legal,
+            },
+            Goal {
+                op: 21,
+                x: plane,
+                y: legal,
+                z: 0,
+                out: live,
+            },
+            Goal {
+                op: 29,
+                x: live,
+                y: 42,
+                z: 0,
+                out: 1,
+            },
+        ];
+        let proof = closed_fixture(&nodes, &goals);
+        assert_eq!(check_closed(&nodes, &goals, &proof), Ok(()));
+        (nodes, goals, proof)
+    };
+    let (graph, exact, good) = fixture(63u64, 42u64);
+    let (weaker, weak, other) = fixture(61, 40);
+    assert_eq!(
+        (exact[2].out, weak[2].out),
+        (1 << 42, (1 << 40) | (1 << 42))
+    );
+    assert_eq!(first_change(&good, &other), 32);
+    assert_eq!(check_closed(&graph, &exact, &other), Err(Failure::Graph(0)));
+    assert_eq!(
+        check_closed(&weaker, &exact, &other),
+        Err(Failure::Premise(0))
+    );
+    let mut omitted = weak;
+    omitted[2].out = exact[2].out;
+    omitted[3].x = omitted[2].out;
+    let forged = closed_fixture(&weaker, &omitted);
+    assert_eq!(first_change(&other, &forged), 157);
+    assert_eq!(
+        check_closed(&weaker, &omitted, &forged),
+        Err(Failure::Rule(2))
+    );
+}
+
 // omega64mmX 43c9d12, rows 49..74, rebased by 49. Operands of meet/or are ordinals.
 #[test]
 fn two_closed_derivations_of_the_singleton() {
