@@ -90,9 +90,9 @@ coordinates 和 inverse_cell 给出双向置换。8r+c 的主对角换址后恰�
 |---|---|---|
 | 1、2、3、5、16、18、20、28、29 | lower 选择输入位，转置用 transpose0 到 transpose63，坐标用 xor，动态距离附 link | 已验 arity 和引用绑定，接线对全域的保真仍待证 |
 | 4、6、17 | tally 从输入位、union 与成对零位构造计数 | first_live 与 increment 覆盖活跃区和翻转边界，计数器翻译待证 |
-| 7、8 | lanes 用 sum、carry、borrow 和 union 组合六通道 | valid_lane_inputs 验输入域，整体选通翻译待证 |
+| 7、8 | 每个引用先用 link 核对前行的全部 64 位，lanes 对绑定实参用 sum、carry、borrow 和 union 组合六通道 | valid_lane_inputs 验输入域，整体选通翻译待证 |
 | 9 至 14、23、30、31、33 | Trace 选取移位乘积、试减恢复、CRT、时钟或有符号步骤，arithmetic 用 add 和 sub 四选一定义 | word 和 position 验证每个整字与每列编号，跨步调度、符号及结果选取待证 |
-| 15、19、21、25 至 27 | lower 用 same、noPair、meet、union 和 xor 逐点筛选 | 引用绑定已验，两路 42 的独立数学定理见上文，接线保真待证 |
+| 15、19、21、25 至 27 | lower 用 same、noPair、meet、union 和 xor 逐点筛选。无引用输入且输出无人引用的二元逐位运算直接在行定理中选表 | 引用绑定已验，两路 42 的独立数学定理见上文，接线保真待证 |
 | 22、24、32 | lower 使用异或传播与逐位选择 | 原生模等式已验，逐位接线和 MM1 中间步骤的生成仍待证 |
 
 [整字契约](crates/omega64mm0-core/src/conversion.rs) 把两输入与结果按位异或，得到每列的输入进借位。最低位为零，后续各位等于前一列输出的标志。最高位的输出标志给出相差的 2^64 倍数。任意合法列选择结果位乘二加输出标志的位置，超出 63 返回空。该证明覆盖生产 Trace::push 和 Target::arithmetic 调用的计算，格式化、内存和跨步骤组合仍在边界外。

@@ -158,7 +158,7 @@ impl Trace {
 }
 
 impl Target {
-    // verus-boundary a7d833b30b4fd64f7360089f6e86d6fb6f37aeb4d1110588181b0a898f45c904 Formats reference and column obligations. The verified core supplies each column selector and argument index.
+    // verus-boundary 04587fc9da81f95f8ec847da7b6da59afad31280914fb90643f5291d36ea4c8c Formats reference and column obligations. The verified core supplies each column selector and argument index.
     fn arithmetic(
         &mut self,
         i: usize,
@@ -183,7 +183,7 @@ impl Target {
                 checks.push((format!("link{i}s{slot}r{src}"), p));
             }
         }
-        if matches!(n.op, 15 | 28 | 29) {
+        if matches!(n.op, 7 | 8 | 15 | 28 | 29) {
             return Ok(());
         }
         let mut trace = Trace::default();
@@ -257,8 +257,8 @@ impl Target {
     }
 
     // The last borrow of any lane suppresses all six writes together.
-    // verus-boundary c57ed19a139ba953df772175b85b1851e03c5b1ec62fbf82d77963083f4be969 Rebuilds MM0 lane wiring from bound source nodes. The separate Verus check establishes the input domain only.
-    fn lanes(&mut self, i: usize, n: Node) {
+    // verus-boundary 2c1eeafc0abd8fa8c7a0ba350515cdd0d47fefa3a1c78c3e4037d022858f58ea Rebuilds MM0 lane wiring from bound source nodes. The separate Verus check establishes the input domain only.
+    fn lanes(&mut self, i: usize, g: &Goal) {
         let triple = |op: &str, x: &str, y: &str, c: &str| {
             choose(
                 x,
@@ -266,49 +266,49 @@ impl Target {
                 &table(&format!("{op}1"), y, c),
             )
         };
-        let input = |w| wire(n.x, n.refs & 1 != 0, w);
+        let input = |w| bit(g.x, w).to_owned();
         let mut miss = String::from("low");
         let mut values: Vec<_> = (0..64).map(input).collect();
         for lane in 0..6 {
             let mask = 511u64 << (10 * lane);
-            let sub = n.refs & 4 != 0 || n.z & mask != 0;
-            let add = n.refs & 2 != 0 || n.y & mask != 0;
+            let sub = g.z & mask != 0;
+            let add = g.y & mask != 0;
             let mut borrow = String::from("low");
             let mut carry = String::from("low");
             for j in 0..9 {
                 let w = 10 * lane + j;
                 let x = input(w);
-                let d = wire(n.z, n.refs & 4 != 0, w);
-                if n.op == 7 {
-                    let a = wire(n.y, n.refs & 2 != 0, w);
+                let d = bit(g.z, w);
+                if g.op == 7 {
+                    let a = bit(g.y, w);
                     let diff = if sub {
-                        self.gate(format!("d{i}w{w}"), triple("sum", &x, &d, &borrow))
+                        self.gate(format!("d{i}w{w}"), triple("sum", &x, d, &borrow))
                     } else {
                         x.clone()
                     };
                     values[w] = if add {
-                        self.gate(format!("s{i}w{w}"), triple("sum", &diff, &a, &carry))
+                        self.gate(format!("s{i}w{w}"), triple("sum", &diff, a, &carry))
                     } else {
                         diff.clone()
                     };
                     if add && j < 8 {
-                        carry = self.gate(format!("c{i}w{w}"), triple("carry", &diff, &a, &carry));
+                        carry = self.gate(format!("c{i}w{w}"), triple("carry", &diff, a, &carry));
                     }
                 }
                 if sub {
                     // When d and the incoming borrow agree, x cannot change the outgoing borrow.
-                    let out = match d.as_str() {
-                        "low" => choose(
+                    let out = if d == "low" {
+                        choose(
                             &borrow,
                             "( borrow000 f t )",
                             &choose(&x, "( borrow001 f t )", "( borrow101 f t )"),
-                        ),
-                        "high" => choose(
+                        )
+                    } else {
+                        choose(
                             &borrow,
                             &choose(&x, "( borrow010 f t )", "( borrow110 f t )"),
                             "( borrow111 f t )",
-                        ),
-                        _ => triple("borrow", &x, &d, &borrow),
+                        )
                     };
                     borrow = self.gate(format!("b{i}w{w}"), out);
                 }
@@ -318,7 +318,7 @@ impl Target {
             }
         }
         for (w, next) in values.iter().enumerate() {
-            let body = match n.op {
+            let body = match g.op {
                 8 if w == 0 => choose(&miss, "t", "f"),
                 8 => choose("low", "f", "t"),
                 _ if next == &input(w) => choose(next, "f", "t"),
@@ -328,7 +328,7 @@ impl Target {
         }
     }
 
-    // verus-boundary fa2929ec84265bb320eeb0aaf1799e8e366e23611e13ba3527bef2c92f6085ba Reconstructs wiring per instruction and checks operand domains after reference binding. MM0 translation is outside the Verus core.
+    // verus-boundary 1ce04611343731feac86db59d5fb7661b3b3e00552789683feca27ae442f5a7a Reconstructs wiring per instruction and checks operand domains after reference binding. MM0 translation is outside the Verus core.
     fn lower(&mut self, i: usize, node: Node, g: &Goal) -> Result<(), String> {
         let Node { op, refs, x, y, z } = node;
         let invalid = || format!("invalid selector operands at row {i}");
@@ -336,7 +336,7 @@ impl Target {
             if !omega64mm0_core::valid_lane_inputs(g.x, g.y, g.z) {
                 return Err(invalid());
             }
-            self.lanes(i, node);
+            self.lanes(i, g);
             return if self.text.len() > MAX {
                 Err("resource limit: selector definitions".into())
             } else {
@@ -467,7 +467,7 @@ impl Target {
         Ok(())
     }
 
-    // verus-boundary f34751c7898d5400885e867f050c2ef4221bff00af2396328ef682f6f319f213 Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
+    // verus-boundary 6ff697f7826d8ab11559a1e0396b6856ce83c01a5411ccaa5a602b5ef98d5eac Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
     pub fn new(graph: &[Node], goals: &[Goal]) -> Result<Self, String> {
         if graph.is_empty() || graph.len() != goals.len() || graph.len() > 4096 {
             return Err("invalid selector row count".into());
@@ -521,15 +521,38 @@ impl Target {
         }
         let mut checks = Vec::new();
         let mut used = 0;
+        // Only terminal literal pairs can omit the 64 intermediate names.
+        let mut direct = vec![None; graph.len()];
+        let mut referenced = vec![false; graph.len()];
+        for n in graph {
+            for (slot, src) in [n.x, n.y, n.z].into_iter().enumerate() {
+                if n.refs >> slot & 1 != 0 {
+                    *referenced
+                        .get_mut(src as usize)
+                        .ok_or("invalid selector edge")? = true;
+                }
+            }
+        }
         for (i, &node) in graph.iter().enumerate() {
             if !omega64mm0_core::binds(goals, i, &node) {
                 return Err(format!("selector graph mismatch at row {i}"));
             }
             let g = goals[i];
+            if !referenced[i] && node.refs == 0 && node.z == 0 {
+                direct[i] = match node.op {
+                    21 | 25 => Some("meet"),
+                    26 => Some("union"),
+                    27 => Some("xor"),
+                    _ => None,
+                };
+                if direct[i].is_some() {
+                    continue;
+                }
+            }
             if matches!(node.op, 9..=14 | 23 | 30 | 31 | 33) {
                 target.arithmetic(i, node, [g.x, g.y, g.z], &mut checks, &mut used)?;
             } else {
-                if (node.op == 15 && node.refs != 0)
+                if (matches!(node.op, 7 | 8 | 15) && node.refs != 0)
                     || (matches!(node.op, 28 | 29) && node.refs & 2 != 0)
                 {
                     target.arithmetic(i, node, [g.x, g.y, g.z], &mut checks, &mut used)?;
@@ -559,7 +582,11 @@ impl Target {
                 } else {
                     "bad ok"
                 };
-                write!(goal, " ( r{i}w{w} {args} )").unwrap();
+                if let Some(table) = direct[i] {
+                    write!(goal, " ( {table}{}{} {args} )", x >> w & 1, y >> w & 1).unwrap();
+                } else {
+                    write!(goal, " ( r{i}w{w} {args} )").unwrap();
+                }
             }
             goal.push_str(" )");
             writeln!(
@@ -770,6 +797,24 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn terminal_table_and_linked_lane_obligations() {
+        let p = program("meet 3 6 0\nstep $0 0 1\nhit $1 $0 $1\nxor 3 6 0").unwrap();
+        let mut g = goals("meet 3 6 0 2\nstep 2 0 1 1\nhit 1 2 1 1\nxor 3 6 0 5").unwrap();
+        let t = Target::new(&p, &g).unwrap();
+        assert_eq!(t.rows.len(), 8);
+        for (i, src) in [0, 1, 0, 1].iter().enumerate() {
+            assert_eq!(t.rows[i], t.rows[4 + src]);
+        }
+        assert!(t.rows[7].starts_with("( board ( xor10 bad ok ) ( xor11 ok bad ) ( xor01 bad ok )"));
+        g[3].out ^= 1;
+        let wrong = Target::new(&p, &g).unwrap();
+        assert_eq!(t.bodies, wrong.bodies);
+        assert_ne!(t.rows[7], wrong.rows[7]);
+        g[2].y = 0;
+        assert!(Target::new(&p, &g).is_err());
+    }
+
     #[test]
     fn equal_values_and_rewired_edges() {
         let gs = goals("plane 63 0 0 1\nmeet 1 1 0 1").unwrap();
