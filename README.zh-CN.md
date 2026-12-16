@@ -1,5 +1,7 @@
 # Omega64mm0 原生证明内核
 
+修改内核前请先读[冻结与授权规则](FREEZE.md)。原型尚未冻结。冻结后的旧版永久只读，未经明确授权不得改动内核。获授权的变更须另发新版，重新完成 [K5 验收](https://github.com/the-omega-institute/omega64mm0/issues/10)。
+
 [English](README.md) · [操作码表](spec/catalog.json) · [MM0 定义](spec/genesis.mm0)
 
 运行 `sh verify.sh` 构建并测试。核验一次观测用

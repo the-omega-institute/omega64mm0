@@ -2,6 +2,12 @@
 
 [中文](README.zh-CN.md) · [Wire numbers](spec/catalog.json) · [MM0 vocabulary](spec/genesis.mm0)
 
+Read the [kernel freeze policy](FREEZE.md) before changing the checker.
+The prototype has no release status. Once frozen, a version stays immutable.
+Only an explicitly authorized successor may change the kernel and it must
+pass a new freeze review. [K5](https://github.com/the-omega-institute/omega64mm0/issues/10)
+tracks the release evidence.
+
 A new no_std Octarcon-64 checker. Build and test with `sh verify.sh`. Run
 `target/release/omega64mm0-cli expected.goal program.mm0 program.o64p`.
 Use the independent goals supplied by [omega64mmX](https://github.com/the-omega-institute/omega64mmX).
