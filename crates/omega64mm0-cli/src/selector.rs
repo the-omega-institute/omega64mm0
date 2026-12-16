@@ -724,6 +724,50 @@ mod tests {
     }
 
     #[test]
+    fn fixed_filters_select_the_expected_cells() {
+        let t = Target::new(
+            &program("no11 0 0 0").unwrap(),
+            &goals("no11 0 0 0 7932808202039").unwrap(),
+        )
+        .unwrap();
+        // Interpret the actual two-argument definitions. Each filter
+        // complements a primitive by exchanging its two arguments.
+        let mut keep = [false; 25];
+        keep[0] = true;
+        for (id, live) in keep.iter_mut().enumerate().skip(17) {
+            let terms: Vec<_> = t.bodies[id - 3].split_ascii_whitespace().collect();
+            let ["(", inner, "t", "f", ")"] = terms[..] else {
+                panic!("expected complemented selector at {id}");
+            };
+            let primitive = t.names.iter().position(|name| name == inner).unwrap();
+            *live = match t.bodies[primitive - 3].as_str() {
+                "( low f t )" => true,
+                "( high f t )" => false,
+                _ => panic!("not a primitive selector"),
+            };
+            assert_eq!(*live, matches!(id, 17 | 20..=23));
+        }
+        let accepts = |ids: [u8; 6]| ids.iter().all(|&id| keep[id as usize]);
+        for w in 0..64 {
+            assert_eq!(
+                accepts(filter_terms(19, 0, 0, w).unwrap()),
+                w & (w >> 1) == 0
+            );
+            for x in 0..64 {
+                for y in 0..64 {
+                    assert_eq!(
+                        filter_terms(15, x, y, w).map(accepts),
+                        (y & !x == 0).then_some(w & x == y)
+                    );
+                }
+            }
+        }
+        for (op, x, y, w) in [(19, 1, 0, 0), (15, 64, 0, 0), (15, 0, 0, 64), (16, 0, 0, 0)] {
+            assert!(filter_terms(op, x, y, w).is_none());
+        }
+    }
+
+    #[test]
     fn full_adder_and_borrow_tables() {
         let t = Target::new(
             &program("step 0 0 0").unwrap(),

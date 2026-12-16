@@ -63,6 +63,8 @@ fn filter_term(op: u64, x: u64, y: u64, w: u64, j: u32) -> u8 {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_some() == (w<64 && ((op==15 && x<64 && y & !x == 0)
         || (op==19 && x==0 && y==0))),
+        r.is_some() ==> forall |j:int| 0<=j<6 ==>
+            (#[trigger] r.unwrap()[j] == 0 || 17<=r.unwrap()[j]<=24),
         r.is_some() && op==15 ==> selected(r.unwrap()) == (w & x == y),
         r.is_some() && op==19 ==> selected(r.unwrap()) == (w%4!=3 && (w/2)%4!=3
             && (w/4)%4!=3 && (w/8)%4!=3 && w/16!=3),
@@ -81,6 +83,10 @@ pub fn filter_terms(op: u64, x: u64, y: u64, w: u64) -> Option<[u8; 6]> {
     ];
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert forall |j:int| 0<=j<6 implies
+            (#[trigger] ids[j] == 0 || 17<=ids[j]<=24) by {
+            assert(j==0 || j==1 || j==2 || j==3 || j==4 || j==5);
+        }
         if op==15 {
             assert((w & x == y) == (
                 (x >> 0 & 1 == 0 || (w >> 0 & 1)==(y >> 0 & 1))
