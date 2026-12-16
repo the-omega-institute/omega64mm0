@@ -1,0 +1,239 @@
+//! Reconstruct a selector specification from caller-owned nodes and goals.
+//! Only the orientation of the final comparison reads the proposed output.
+use omega64mm0_core::{Goal, Node};
+use std::fmt::Write;
+
+pub(super) struct Target {
+    pub names: Vec<String>,
+    pub bodies: Vec<String>,
+    pub rows: Vec<String>,
+    pub hyp: String,
+    pub text: String,
+}
+const MAX: usize = 16 * 1024 * 1024;
+
+// verus-boundary f9feff6307618292bd0daa8e28b1dabbd47c700305bd585b73b452fa2c342e90 Encodes one literal bit as an MM0 selector name.
+fn bit(x: u64, w: usize) -> &'static str {
+    if x >> w & 1 == 1 {
+        "high"
+    } else {
+        "low"
+    }
+}
+
+// verus-boundary 437593cde64abf03e959ce6cba6ce83e521260c49bb13687f29f2de899ed4016 Serializes an input as a literal or a named MM0 reference.
+fn wire(x: u64, edge: bool, w: usize) -> String {
+    if edge {
+        format!("r{x}w{w}")
+    } else {
+        bit(x, w).into()
+    }
+}
+
+// verus-boundary 7d7b74ce8d27156fb75c70a182b60f7ea26272ec8dd128030a01b28243f7deb8 Serializes a binary selector application.
+fn choose(x: &str, a: &str, b: &str) -> String {
+    format!("( {x} {a} {b} )")
+}
+
+// verus-boundary 85b8cb6569a981454b42bee08205d8398b58cb8f579a7a37b1535f4982cd4b46 Expands one symbolic gate into MM0 applications of its four table entries.
+fn table(op: &str, x: &str, y: &str) -> String {
+    format!("( {x} ( {y} ( {op}00 f t ) ( {op}01 f t ) ) ( {y} ( {op}10 f t ) ( {op}11 f t ) ) )")
+}
+
+impl Target {
+    // verus-boundary e86226c7102bfcdb5350afbd90545b1c500c91c1609df96e458d8b2626d1e69f Serializes one MM0 definition and records its textual body.
+    fn gate(&mut self, name: String, body: String) -> String {
+        writeln!(
+            self.text,
+            "def {name} (f t: bit): bit = $ {} $;",
+            &body[2..body.len() - 2]
+        )
+        .unwrap();
+        self.names.push(name.clone());
+        self.bodies.push(body);
+        name
+    }
+
+    // verus-boundary df4b2236b140bc21fa8b454f126968657e21bd483f77d247123bedec8afc19a3 Translates one instruction into selector wiring. Domain restrictions and the translation are outside the core proof.
+    fn lower(&mut self, i: usize, node: Node) -> Result<(), String> {
+        let Node { op, refs, x, y, z } = node;
+        let invalid = || format!("invalid selector operands at row {i}");
+        if z != 0
+            || refs >= 4
+            || (refs & 1 != 0 && x >= i as u64)
+            || (refs & 2 != 0 && y >= i as u64)
+            || (matches!(op, 1..=3) && (y != 0 || refs >= 2))
+            || (op == 15 && (refs != 0 || x >= 64 || y & !x != 0))
+            || (op == 19 && (refs != 0 || x != 0 || y != 0))
+            || (matches!(op, 28 | 29) && (refs >= 2 || y >= 64))
+        {
+            return Err(invalid());
+        }
+        let mut carry = if op == 24 { "high" } else { "low" }.to_owned();
+        let input = |w| wire(x, refs & 1 != 0, w);
+        for w in 0..64 {
+            let a = input(w);
+            let b = wire(y, refs & 2 != 0, w);
+            let body = match op {
+                1 | 2 => {
+                    let keep = (w / 8 == w % 8) == (op == 1);
+                    choose(if keep { &a } else { "low" }, "f", "t")
+                }
+                3 => choose(&input(8 * (w % 8) + w / 8), "f", "t"),
+                15 | 19 => {
+                    let mut p = "high".to_owned();
+                    for j in 0..6 {
+                        let xj = bit(w as u64, j);
+                        let local = if op == 15 && x >> j & 1 == 1 {
+                            table("same", xj, bit(y, j))
+                        } else if op == 19 && j < 5 {
+                            table("noPair", xj, bit(w as u64, j + 1))
+                        } else {
+                            continue;
+                        };
+                        let v = self.gate(format!("test{i}w{w}b{j}"), local);
+                        p = self.gate(format!("all{i}w{w}b{j}"), table("meet", &p, &v));
+                    }
+                    choose(&p, "f", "t")
+                }
+                21 | 25 => table("meet", &a, &b),
+                26 => table("union", &a, &b),
+                27 => table("xor", &a, &b),
+                22 | 24 => {
+                    let y = if op == 24 {
+                        self.gate(format!("inv{i}w{w}"), choose(&b, "t", "f"))
+                    } else {
+                        b
+                    };
+                    let p = self.gate(format!("par{i}w{w}"), table("xor", &a, &y));
+                    let value = table("xor", &p, &carry);
+                    if w < 63 {
+                        carry = self.gate(
+                            format!("carry{i}w{w}"),
+                            format!("( {p} ( {a} f t ) ( {carry} f t ) )"),
+                        );
+                    }
+                    value
+                }
+                28 | 29 => {
+                    let j = if op == 28 {
+                        w.checked_sub(y as usize)
+                    } else {
+                        Some(w + y as usize)
+                    };
+                    let v = j
+                        .filter(|&k| k < 64)
+                        .map(input)
+                        .unwrap_or_else(|| "low".into());
+                    choose(&v, "f", "t")
+                }
+                _ => return Err(format!("unsupported selector opcode {op} at row {i}")),
+            };
+            self.gate(format!("r{i}w{w}"), body);
+        }
+        if self.text.len() > MAX {
+            return Err("resource limit: selector definitions".into());
+        }
+        Ok(())
+    }
+
+    // verus-boundary 4889596a273dfa9249c9f42f8cab23e0e0f17abcc92a8dd26e1bf742148660e7 Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
+    pub fn new(graph: &[Node], goals: &[Goal]) -> Result<Self, String> {
+        if graph.is_empty() || graph.len() != goals.len() || graph.len() > 4096 {
+            return Err("invalid selector row count".into());
+        }
+        let mut target = Self {
+            names: ["ok", "bad", "board", "low", "high"]
+                .map(str::to_owned)
+                .to_vec(),
+            bodies: vec!["f".into(), "t".into()],
+            rows: vec![],
+            hyp: format!("( board{} )", " ok".repeat(64)),
+            text: include_str!("../../../spec/selectors.mm0").into(),
+        };
+        for line in target.text.lines().skip(7) {
+            let (name, body) = line
+                .strip_prefix("def ")
+                .and_then(|s| s.strip_suffix(" $;"))
+                .and_then(|s| s.split_once(" (f t: bit): bit = $ "))
+                .ok_or("invalid MM0 table")?;
+            target.names.push(name.to_owned());
+            target.bodies.push(format!("( {body} )"));
+        }
+        for (i, &node) in graph.iter().enumerate() {
+            if !omega64mm0_core::binds(goals, i, &node) {
+                return Err(format!("selector graph mismatch at row {i}"));
+            }
+            target.lower(i, node)?;
+        }
+        for (i, (node, g)) in graph.iter().zip(goals).enumerate() {
+            let Node { op, refs, x, y, z } = node;
+            let mut goal = String::from("( board");
+            for w in 0..64 {
+                let args = if g.out >> w & 1 == 0 {
+                    "ok bad"
+                } else {
+                    "bad ok"
+                };
+                write!(goal, " ( r{i}w{w} {args} )").unwrap();
+            }
+            goal.push_str(" )");
+            writeln!(
+                target.text,
+                "theorem row{i}op{op}ref{refs}x{x}y{y}z{z}: $ {} $ > $ {} $;",
+                &target.hyp[2..target.hyp.len() - 2],
+                &goal[2..goal.len() - 2]
+            )
+            .unwrap();
+            target.rows.push(goal);
+        }
+        if target.text.len() > MAX {
+            return Err("resource limit: selector specification".into());
+        }
+        Ok(target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{goals, program};
+    #[test]
+    fn result_cannot_change_the_circuit() {
+        let graph = program("plus 0 0 0").unwrap();
+        let a = Target::new(&graph, &goals("plus 0 0 0 0").unwrap()).unwrap();
+        let b = Target::new(&graph, &goals("plus 0 0 0 1").unwrap()).unwrap();
+        assert_eq!(a.hyp, b.hyp);
+        assert_eq!(a.bodies, b.bodies);
+        assert_eq!(a.names, b.names);
+        assert_ne!(a.rows, b.rows);
+        assert!(a.rows[0].contains("( r0w0 ok bad )"));
+        assert!(b.rows[0].contains("( r0w0 bad ok )"));
+        assert!(a.bodies.iter().any(|e| e.contains("xor11")));
+    }
+
+    #[test]
+    fn equal_values_and_rewired_edges() {
+        let gs = goals("plane 63 0 0 1\nmeet 1 1 0 1").unwrap();
+        let edge = program("plane 63 0 0\nmeet $0 $0 0").unwrap();
+        let literal = program("plane 63 0 0\nmeet 1 1 0").unwrap();
+        let original = Target::new(&edge, &gs).unwrap();
+        assert_ne!(original.text, Target::new(&literal, &gs).unwrap().text);
+        assert!(original
+            .bodies
+            .iter()
+            .any(|x| x.contains("r0w63") && x.contains("meet11")));
+        let mut bad = gs;
+        bad[1].x = 0;
+        assert!(Target::new(&edge, &bad).is_err());
+        for (p, g) in [
+            ("no11 1 0 0", "no11 1 0 0 0"),
+            ("plane 1 2 0", "plane 1 2 0 0"),
+            ("meet $0 0 0", "meet 0 0 0 0"),
+            ("shl 0 64 0", "shl 0 64 0 0"),
+            ("step 0 0 0", "step 0 0 0 0"),
+        ] {
+            assert!(Target::new(&program(p).unwrap(), &goals(g).unwrap()).is_err());
+        }
+    }
+}

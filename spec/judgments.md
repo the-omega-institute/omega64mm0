@@ -3,7 +3,8 @@
 This is the K0 contract for a successor to the [prototype](../README.md).
 [Catalog](catalog.json) supplies the opcode numbers and book revision.
 [Genesis](genesis.mm0) supplies the four definitions for the conditional MM0 projection.
-No file grants release status. A consumer pins the exact bytes of these three files
+[Selectors](selectors.mm0) supplies the MM0 computation tables for the subset below.
+No file grants release status. A consumer pins the exact bytes of these four files
 using [the digest list](K0.sha256) from its independently selected commit.
 Any change invalidates the corresponding checker, producer and replay evidence
 until their effective inputs have been checked again.
@@ -63,6 +64,42 @@ the terms exactly when x XOR mask = v. This leaves the original hypothesis open.
 A closed native result requires rules 1 through 5 above for every row, including
 the arithmetic. The standard checker verifies only the stated projection until
 a separate derivation discharges its premise. Count each kind separately.
+
+## MM0 selector computations
+
+The caller fixes source P and expected G separately. The selector reader reconstructs
+the specification from P and G, including a theorem name with ordinal, opcode,
+reference flags and literal or reference slots. It checks resolved input bindings.
+Rebuilding a certificate for an equal value with different wiring cannot change P.
+
+Each of 64 positions is a selector taking arguments f and t. Low chooses f and
+high chooses t. The first input selects a row and the second selects a column
+of an MM0 truth table. For example, meet(x,y) selects meet00, meet01, meet10
+or meet11 in binary order. Plane compares each selected position with same.
+No11 conjoins five noPair results. A node reads earlier selector definitions
+by ordinal. The definitions never read the proposed output. The only hypothesis
+is the same board of 64 ok terms in every theorem. Each goal position applies
+its selector to (ok,bad) for an expected zero or (bad,ok) for an expected one.
+A wrong bit fails the conversion. No axiom or closed board theorem is provided.
+The native closed judgment above remains separately required.
+
+This reader supports 1-3, 15 with literal slots, 19, 21, 22, 24-27 and 28-29
+with literal shift distances. All other cases fail explicitly. Addresses are
+least significant bit first. For addition with propagate p = x XOR y, the
+result bit is p XOR carry. The next carry selects x when p is zero and the
+incoming carry otherwise. Subtraction complements y and starts with carry one.
+The bit 63 carry out is discarded. Pinch, coherence, transpose and shifts use
+fixed wiring, with out of range source positions wired to low.
+
+Use stripped MM0B v1 from mm0-rs compile -W -s. Only public definitions and
+single-hypothesis conversions are allowed. The CLI binds both streams to the
+expected declarations. It limits MM0 to 16 MiB and MMB to 32 MiB. Each proof
+or unification command consumes one unit from 64 times the file byte length.
+Statement and unification workspaces are checked before each command against
+262144 entries. The CLI allocates memory. The Verus contracts cover reference
+bindings and local stack decisions in conversion.rs. Decoding, table and wiring
+translation, allocation, stream dispatch and whole-proof soundness remain
+outside those contracts.
 
 ## Primitive relations
 

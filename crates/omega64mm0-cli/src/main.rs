@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+mod mmb;
+mod selector;
 use omega64mm0_core::{check_closed, verify, Failure, Goal, Node, OPS};
 use std::{env, fs::File, io::Read};
 
@@ -119,14 +121,34 @@ fn check_spec(spec: &[u8], rows: &[Goal]) -> Result<(), String> {
     Ok(())
 }
 
-// verus-boundary 24e59a8f45995a597b8def25fea792a7defa13d4849958eacf6d963ab19f4c02 Reads paths and proof bytes and prints the verified count.
+// verus-boundary 0895eca2237ba5c5d4e481eaf080adf1fd9088d2ae18121721e3db36eff06244 Reads caller paths and dispatches native and MM0 proof inputs.
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().collect();
+    if let [_, mode, source, goal, spec, proof] = args.as_slice() {
+        if mode == "--selectors" {
+            let graph = program(
+                std::str::from_utf8(&read(source, 512 * 1024)?).map_err(|_| "source encoding")?,
+            )?;
+            let rows = goals(
+                std::str::from_utf8(&read(goal, 512 * 1024)?).map_err(|_| "target encoding")?,
+            )?;
+            let target = selector::Target::new(&graph, &rows)?;
+            if target.text.as_bytes() != read(spec, 16 * 1024 * 1024)? {
+                return Err("selector MM0 mismatch".into());
+            }
+            mmb::verify(&target, &read(proof, 32 * 1024 * 1024)?)?;
+            println!(
+                "MMB verified {} selector conversions (fixed board premise)",
+                rows.len()
+            );
+            return Ok(());
+        }
+    }
     let (source,goal,spec,cert)=match &args[..] {
         [_,mode,src,goal,spec,cert] if mode=="--closed" => (Some(src),goal,spec,Some(cert)),
         [_,mode,goal,spec] if mode=="--conditional" => (None,goal,spec,None),
         [_,goal,spec,cert] if !goal.starts_with("--") => (None,goal,spec,Some(cert)),
-        _=>return Err("usage: omega64mm0-cli --closed SOURCE.o64 TARGET.goal SPEC.mm0 PROOF.o64p | --conditional TARGET.goal SPEC.mm0 | TARGET.goal SPEC.mm0 PROOF.o64p".into()),
+        _=>return Err("usage: omega64mm0-cli --selectors SOURCE.o64 TARGET.goal SPEC.mm0 PROOF.mmb | --closed SOURCE.o64 TARGET.goal SPEC.mm0 PROOF.o64p | --conditional TARGET.goal SPEC.mm0 | TARGET.goal SPEC.mm0 PROOF.o64p".into()),
     };
     let rows =
         goals(std::str::from_utf8(&read(goal, 512 * 1024)?).map_err(|_| "target encoding")?)?;

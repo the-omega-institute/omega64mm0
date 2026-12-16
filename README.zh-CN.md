@@ -6,6 +6,12 @@
 
 [English](README.md) · [操作码表](spec/catalog.json) · [MM0 定义](spec/genesis.mm0)
 
+用 `target/release/omega64mm0-cli --selectors SOURCE.o64 TARGET.goal SPEC.mm0 PROOF.mmb`
+验证[选择器子集](spec/judgments.md#mm0-selector-computations)。[五组真值表](spec/selectors.mm0)
+固定在 MM0 中。验证器从程序重建接线，读取标准精简 MMB，核对每个位置的定义展开。
+通过只说明从固定的全 ok 前提可以完成转换。仍须独立检查原生闭合推导。
+尚未覆盖全部 33 条操作，不能据此冻结。
+
 ## K1 原生推导
 
 构建后用 `target/release/omega64mm0-cli --closed SOURCE.o64 TARGET.goal SPEC.mm0 PROOF.o64p` 核验。独立选定源码和目标。源码每行操作名加三个槽，可用十进制、0x 十六进制和 $ 加十进制行号，# 后是注释。目标每行操作名、三个已解析实参和结果，数字为十进制。两文件各限 512 KiB。证明按小端序读取。规范文件须逐字节符合创世定义和全部行的固定展开，容量上限为 1024 + 5200n 字节。

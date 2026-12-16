@@ -1,0 +1,91 @@
+//! Ground MM0 conversion steps. Handles refer to allocations in one declaration.
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Entry {
+    Expr(usize),
+    Proof(usize),
+    Need(usize, usize),
+    Equal(usize, usize),
+}
+use Entry::*;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_some() == (term<prior),
+        r.is_some() ==> r.unwrap()==if term<2{0int}else if term==2{64int}else{2int},
+))]
+pub fn arity(term: usize, prior: usize) -> Option<usize> {
+    if term >= prior {
+        None
+    } else if term < 2 {
+        Some(0)
+    } else if term == 2 {
+        Some(64)
+    } else {
+        Some(2)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match (wanted,saved){
+        (Need(a,b), Equal(x,y)) => a==x && b==y,
+        _=>false,
+    },
+))]
+pub fn discharge(wanted: Entry, saved: Entry) -> bool {
+    match (wanted, saved) {
+        (Need(a, b), Equal(x, y)) => a == x && b == y,
+        _ => false,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match (target,proof) {
+        (Expr(a),Proof(b)) => Some((Proof(a),Need(a,b))),
+        _=>None,
+    },
+))]
+pub fn convert(target: Entry, proof: Entry) -> Option<(Entry, Entry)> {
+    match (target, proof) {
+        (Expr(a), Proof(b)) => Some((Proof(a), Need(a, b))),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match top {
+        Need(a,b)=>if cmd==0x18 && a==b {Some(None)}
+            else if cmd==0x19 {Some(Some(Need(b,a)))}else{None},
+        _=>None,
+    },
+))]
+pub fn reflexive_or_symmetric(cmd: usize, top: Entry) -> Option<Option<Entry>> {
+    match top {
+        Need(a, b) if cmd == 0x18 && a == b => Some(None),
+        Need(a, b) if cmd == 0x19 => Some(Some(Need(b, a))),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == (left!=usize::MAX && left==right && n==m),
+))]
+pub fn congruent_head(left: usize, right: usize, n: usize, m: usize) -> bool {
+    left != usize::MAX && left == right && n == m
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == match top {
+        Expr(x)=> if !theorem && !board && !hyp {Some(x)}else{None},
+        Proof(x)=> if theorem && board && hyp {Some(x)}else{None},
+        _=>None
+    },
+))]
+pub fn finish(top: Entry, theorem: bool, board: bool, hyp: bool) -> Option<usize> {
+    match top {
+        Expr(x) if !theorem && !board && !hyp => Some(x),
+        Proof(x) if theorem && board && hyp => Some(x),
+        _ => None,
+    }
+}

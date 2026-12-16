@@ -373,6 +373,21 @@ fn resolves(goals: &[Goal], i: usize, edge: bool, raw: u64, value: u64) -> bool 
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok == (i<goals.len() && node.op==goals@[i as int].op &&
+        node.refs<8 && inputs(goals@,i as int,*node)),
+))]
+pub fn binds(goals: &[Goal], i: usize, node: &Node) -> bool {
+    if i >= goals.len() || node.refs >= 8 {
+        return false;
+    }
+    let g = &goals[i];
+    node.op == g.op
+        && resolves(goals, i, node.refs & 1 != 0, node.x, g.x)
+        && resolves(goals, i, node.refs & 2 != 0, node.y, g.y)
+        && resolves(goals, i, node.refs & 4 != 0, node.z, g.z)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     ensures ok ==> board(*g),
         ok ==> g.z == 0 && (1<=g.op<=3 || g.op == 15 || g.op == 19),
 ))]
