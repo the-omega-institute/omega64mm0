@@ -185,6 +185,18 @@ fn ticks(g: &Goal) -> bool {
     left == 0
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(p =>
+    ensures p==a*b,
+))]
+fn wide(a: u64, b: u64) -> u128 {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(0<=a*b<=0xffffffffffffffffffffffffffffffff) by(nonlinear_arith)
+            requires 0<=a<=0xffffffffffffffff, 0<=b<=0xffffffffffffffff;
+    }
+    a as u128 * b as u128
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     requires g.op==11 || g.op==12 || g.op==30 || g.op==31,
     ensures ok ==> g.y>0 && (g.op>=30 || g.x>0),
@@ -195,7 +207,7 @@ fn divide(g: &Goal) -> bool {
         return false;
     }
     let (q, r) = if g.op == 11 || g.op == 30 {
-        let p = g.out as u128 * g.y as u128;
+        let p = wide(g.out, g.y);
         if p > g.x as u128 {
             return false;
         }
@@ -211,7 +223,7 @@ fn divide(g: &Goal) -> bool {
     } else {
         r < g.y
     };
-    canonical && g.x >= r && q as u128 * g.y as u128 == (g.x - r) as u128
+    canonical && g.x >= r && wide(q, g.y) == (g.x - r) as u128
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(t =>
@@ -240,15 +252,16 @@ fn component(g: &Goal) -> bool {
     }
     let mut i = 0u64;
     let mut total = 0i64;
+    let k = g.z;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant i<=4, -1073741824*i<=total<=1073741824*i,
         decreases 4-i,
     ))]
     while i < 4 {
-        let j = i ^ g.z;
+        let j = i ^ k;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert((i ^ g.z) < 4) by(bit_vector) requires i<4, g.z<4;
+            assert((i ^ k) < 4) by(bit_vector) requires i<4, k<4;
         }
         let v = term(g.x, g.y, i, j);
         let negative =
@@ -305,7 +318,7 @@ fn rule(g: &Goal, refs: u64) -> bool {
         20 => shadow(g),
         21 | 25 => v == x & y,
         22 => v as u128 == (x as u128 + y as u128) % 0x10000000000000000,
-        23 => v as u128 == (x as u128 * y as u128) % 0x10000000000000000,
+        23 => v as u128 == wide(x, y) % 0x10000000000000000,
         24 => (v as u128 + y as u128) % 0x10000000000000000 == x as u128,
         26 => v == x | y,
         27 => (v ^ x) == y,
