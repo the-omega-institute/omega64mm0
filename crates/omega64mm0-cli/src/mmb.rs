@@ -301,7 +301,7 @@ impl State {
 
 // The stripped profile lays out terms, then theorems, in declaration order.
 // No hidden axioms, local declarations, detached tables or debug sections.
-// verus-boundary cafe63d02fc7e34954cf3d234f7c5423058cb1f75234845c0d934ccb87f9b010 Binds declarations and dispatches proof commands and normal-form checks. Arena construction and the table of prior projections remain external.
+// verus-boundary 0a3c6a2fd58ee02502851577952d5ad0a41794e13bf8c6960f41c0ddeb78fc53 Binds MMB declarations to the expected text and dispatches proof checks and independent normalization. Decoding and arena construction remain external.
 pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
     let mut header = Cursor(bytes);
     let nt = target.names.len();
@@ -386,12 +386,12 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
             )?;
         } else {
             st.matches(e, &target.bodies[i - 3], &target.names, arity > 2)?;
-            let projection = conversion::reduce(&st.arena, &projections, arity, e, &mut fuel)
-                .map_err(|err| match err {
+            conversion::declare(&st.arena, &mut projections, i, arity, e, &mut fuel).map_err(
+                |err| match err {
                     ReductionError::Limit => LIMIT,
                     _ => "invalid MM0 projection",
-                })?;
-            projections.push(projection);
+                },
+            )?;
             defs.push(Cursor(&u.0[..len]));
         }
         data += len;
@@ -454,6 +454,95 @@ mod tests {
             State::default().run(Cursor(&[0x52, 64, 0]), &defs, false, &mut 3),
             Err("MMB stale reference")
         );
+    }
+
+    #[test]
+    fn normal_forms_are_independent_of_conversion_premises() {
+        // A reflexive conversion can also start from a board of bad bits.
+        // The fixed-hypothesis match and the ground check both reject it.
+        let mut proof = vec![0x51, 1];
+        proof.extend([0x12; 63]);
+        proof.extend([0x50, 2, 0x16]);
+        proof.extend([0x12; 64]);
+        proof.extend([0x50, 2, 0x52, 1, 0x17, 0x1a]);
+        proof.extend([0x18; 64]);
+        proof.push(0);
+        let mut st = State::default();
+        let e = st
+            .run(Cursor(&proof), &[Cursor(&[]); 3], true, &mut 1000)
+            .unwrap();
+        assert_eq!(
+            conversion::close_board(&st.arena, &[VAR; 3], e, &mut 64),
+            Err(ReductionError::BadBit(0))
+        );
+        let names = ["ok", "bad", "board"].map(str::to_string);
+        let premise = format!("( board{} )", " ok".repeat(64));
+        assert_eq!(
+            st.matches(st.hyp.unwrap(), &premise, &names, false),
+            Err(MATCH)
+        );
+    }
+
+    #[test]
+    fn declaration_order_and_ground_normalization() {
+        use conversion::{close_board, declare, reduce};
+        use ReductionError::*;
+        let mut defs = vec![VAR; 3];
+        let mut body = vec![
+            App {
+                id: VAR,
+                args: vec![],
+            },
+            App {
+                id: VAR,
+                args: vec![],
+            },
+        ];
+        let mut fuel = 4;
+        assert_eq!(declare(&body, &mut defs, 3, 2, 0, &mut fuel), Ok(()));
+        body.push(App {
+            id: 3,
+            args: vec![1, 0],
+        });
+        assert_eq!(declare(&body, &mut defs, 4, 2, 2, &mut fuel), Ok(()));
+        assert_eq!(defs, [VAR, VAR, VAR, 0, 1]);
+        for (id, n) in [(4, 2), (6, 2), (5, 0), (5, 4)] {
+            assert_eq!(declare(&body, &mut defs, id, n, 2, &mut fuel), Err(Invalid));
+        }
+        assert_eq!(declare(&body, &mut defs, 5, 2, 2, &mut fuel), Err(Limit));
+        assert_eq!(defs.len(), 5);
+        assert_eq!(reduce(&body, &defs, 0, 0, &mut 1), Err(Invalid));
+        let mut a = vec![
+            App {
+                id: 0,
+                args: vec![],
+            },
+            App {
+                id: 1,
+                args: vec![],
+            },
+            App {
+                id: 4,
+                args: vec![1, 0],
+            },
+            App {
+                id: 2,
+                args: vec![2; 64],
+            },
+        ];
+        assert_eq!(close_board(&a, &defs, 3, &mut 128), Ok(()));
+        assert_eq!(close_board(&a, &defs, 3, &mut 127), Err(Limit));
+        for k in 0..64 {
+            a[3].args[k] = 1;
+            assert_eq!(close_board(&a, &defs, 3, &mut 128), Err(BadBit(k)));
+            a[3].args[k] = 2;
+        }
+        for child in [2, 3, usize::MAX] {
+            a[2].args[1] = child;
+            assert_eq!(close_board(&a, &defs, 3, &mut 128), Err(Invalid));
+        }
+        a[3].args.pop();
+        assert_eq!(close_board(&a, &defs, 3, &mut 128), Err(Invalid));
     }
 
     #[test]

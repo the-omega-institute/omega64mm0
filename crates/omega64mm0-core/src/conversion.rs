@@ -114,6 +114,36 @@ pub fn reduce(
     }
 }
 
+// A new definition can only use the already normalized prefix.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        *final(fuel) <= *old(fuel),
+        r.is_err() ==> final(defs)@ == old(defs)@,
+        r.is_ok() ==> term==old(defs).len() && term>=3 && vars>0 &&
+            final(defs)@ == old(defs)@.push(final(defs)@[term as int]) &&
+            final(defs)@[term as int]<vars &&
+            normal(arena@,old(defs)@,vars,root as int)==Some(final(defs)@[term as int]),
+))]
+pub fn declare(
+    arena: &[App],
+    defs: &mut alloc::vec::Vec<usize>,
+    term: usize,
+    vars: usize,
+    root: usize,
+    fuel: &mut usize,
+) -> Result<(), ReductionError> {
+    if term < 3 || term != defs.len() || vars == 0 || arity(term, usize::MAX) != Some(vars) {
+        return Err(ReductionError::Invalid);
+    }
+    match reduce(arena, defs, vars, root, fuel) {
+        Err(e) => Err(e),
+        Ok(v) => {
+            defs.push(v);
+            Ok(())
+        }
+    }
+}
+
 // Check the 64 independent bit equalities of the actual conclusion.
 // No reference to the source hypothesis is available to this function.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
