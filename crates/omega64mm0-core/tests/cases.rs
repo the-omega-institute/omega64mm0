@@ -1,895 +1,818 @@
-use omega64mm0_core::{check_closed, eval, verify, Failure, Goal, Node, CLOSED, MAGIC};
-
-fn literal(op: u64, x: u64, y: u64, z: u64, out: u64) -> Result<(), Failure> {
-    let graph = [Node {
-        op,
-        refs: 0,
-        x,
-        y,
-        z,
-    }];
-    let goals = [Goal { op, x, y, z, out }];
-    check_closed(&graph, &goals, &closed_fixture(&graph, &goals))
+//! MM0B v1, stripped public selector profile. Each statement has a fresh heap.
+//! Expression IDs are allocation identities, including in Ref and Refl.
+type Check<T> = Result<T, &'static str>;
+use omega64mm0_core::conversion;
+use omega64mm0_core::conversion::ReductionError;
+use omega64mm0_core::conversion::VAR;
+use omega64mm0_core::conversion::{App, Entry::*};
+use omega64mm0_core::machine::State;
+use omega64mm0_core::reader::Cursor;
+use omega64mm0_core::reader::{BOUNDS, CODE};
+use omega64mm0_core::unify::MATCH;
+use omega64mm0_core::unify::{unify, LIMIT};
+trait Statement {
+    fn apply(&mut self, t: usize, prior: usize) -> Check<()>;
+    fn run(
+        &mut self,
+        p: Cursor,
+        defs: &[Cursor],
+        thm: bool,
+        fuel: &mut usize,
+        work: &mut [usize],
+    ) -> Check<usize>;
+    fn matches(&self, e: usize, text: &str, names: &[String], wide: bool) -> Check<()>;
 }
 
-#[test]
-fn complete_word_columns_and_flags() {
-    use omega64mm0_core::conversion::word;
-    for n in 0..=64 {
-        let mask = ((1u128 << n) - 1) as u64;
-        for (x, y) in [
-            (mask, 1),
-            (0, mask),
-            (mask, mask),
-            (mask, !mask),
-            (1 << 63, mask),
-        ] {
-            for sub in [false, true] {
-                let trace = word(x, y, sub);
-                let (v, top) = if sub {
-                    x.overflowing_sub(y)
-                } else {
-                    x.overflowing_add(y)
-                };
-                assert_eq!((trace.value, trace.overflow), (v, top));
-                let mut flag = 0;
-                for j in 0..64 {
-                    let a = x >> j & 1;
-                    let b = y >> j & 1;
-                    let suffix = (a << 2) | (b << 1) | flag;
-                    flag = if sub {
-                        u64::from(a < b + flag)
-                    } else {
-                        (a + b + flag) / 2
-                    };
-                    assert_eq!(
-                        trace.position(j),
-                        Some((suffix as u8, ((v >> j & 1) * 2 + flag) as usize))
-                    );
-                }
-                assert_eq!(trace.position(64), None);
-                assert_eq!(trace.position(u32::MAX), None);
-            }
-        }
+impl Statement for State {
+    fn apply(&mut self, t: usize, prior: usize) -> Check<()> {
+        let n = conversion::arity(t, prior).ok_or("MMB forward reference")?;
+        self.application(t, prior, vec![0; n], false)
+    }
+    fn run(
+        &mut self,
+        p: Cursor,
+        defs: &[Cursor],
+        thm: bool,
+        fuel: &mut usize,
+        work: &mut [usize],
+    ) -> Check<usize> {
+        self.execute(p, defs, thm, fuel, work)
+    }
+
+    fn matches(&self, e: usize, text: &str, names: &[String], wide: bool) -> Check<()> {
+        omega64mm0_core::text::matches(
+            &self.arena,
+            e,
+            Cursor(text.as_bytes()),
+            &views(names),
+            if wide { 64 } else { 2 },
+            &mut [0; 128],
+        )
     }
 }
 
+fn views(strings: &[String]) -> Vec<Cursor<'_>> {
+    strings.iter().map(|s| Cursor(s.as_bytes())).collect()
+}
 #[test]
-fn every_closed_rule_requires_its_own_conclusion() {
-    let max = u64::MAX;
-    let examples = [
-        (3, 0, 0, 1),
-        (3, 0, 0, 2),
-        (128, 0, 0, 1 << 56),
-        (max, 0, 0, 64),
-        (0, 1, 0, (1 << 63) + 1),
-        (1, 0, 0, 29),
-        (1, 0, 1, 0),
-        (0, 0, 1, 0),
-        (1, 1, 0, 1),
-        (1, 1, 0, 1),
-        (64, 8, 0, 7),
-        (64, 8, 0, 8),
-        (1, 3, 0, 55),
-        (55, 34, 0, 8),
-        (63, 2, 0, 4),
-        (2, 7, 0, 42),
-        (42, 0, 0, 2),
-        (42, 0, 0, 47),
-        (0, 0, 0, 0x73700370737),
-        (13, 0, 0, 8),
-        (3, 6, 0, 2),
-        (max, 1, 0, 0),
-        (1 << 63, 2, 0, 0),
-        (0, 1, 0, max),
-        (3, 6, 0, 2),
-        (3, 6, 0, 7),
-        (3, 6, 0, 5),
-        (1, 63, 0, 1 << 63),
-        (max, 63, 0, 1),
-        (0, 1, 0, 0),
-        (64, 8, 0, 0),
-        (1, 0, 0, max),
-        (1, 1, 0, max),
-    ];
-    for (i, (x, y, z, v)) in examples.into_iter().enumerate() {
-        let op = i as u64 + 1;
-        assert_eq!(literal(op, x, y, z, v), Ok(()), "op {op}");
-        for bit in 0..64 {
-            assert_eq!(
-                literal(op, x, y, z, v ^ (1 << bit)),
-                Err(Failure::Rule(0)),
-                "op {op} bit {bit}"
-            );
-        }
-    }
-    for (op, x, y, z) in [
-        (5, 0, 64, 0),
-        (7, 511, 1, 0),
-        (8, 511, 1, 0),
-        (8, 0, 1 << 60, 1),
-        (10, 0, 0, 4),
-        (11, 0, 1, 0),
-        (12, 1, 0, 0),
-        (13, 3, 0, 0),
-        (14, 1, 0, 0),
-        (15, 1, 2, 0),
-        (16, 8, 0, 0),
-        (17, 64, 0, 0),
-        (18, 64, 0, 0),
-        (19, 1, 0, 0),
-        (28, 1, 64, 0),
-        (29, 0, 64, 0),
-        (30, 1, 0, 0),
-        (31, 1, 0, 0),
-        (33, 0, 0, 4),
-        (34, 0, 0, 0),
+fn command_boundaries_and_failed_reads() {
+    for (data, value) in [
+        (&[0x12][..], 0usize),
+        (&[0x52, 1], 1),
+        (&[0x52, 255], 255),
+        (&[0x92, 0, 1], 256),
+        (&[0x92, 255, 255], 65535),
+        (&[0xd2, 0, 0, 1, 0], 65536),
+        (&[0xd2, 0x78, 0x56, 0x34, 0x12], 0x12345678),
+        (&[0xd2, 255, 255, 255, 255], 0xffffffff),
     ] {
-        assert_eq!(literal(op, x, y, z, 0), Err(Failure::Rule(0)), "op {op}");
+        let mut stream = data.to_vec();
+        stream.push(0x16);
+        let mut cur = Cursor(&stream);
+        assert_eq!(cur.command(), Ok((0x12, value)));
+        assert_eq!(cur.0, [0x16]);
+        for n in 0..data.len() {
+            let mut cur = Cursor(&data[..n]);
+            assert_eq!(cur.command(), Err(BOUNDS));
+            assert_eq!(cur.0, &data[..n]);
+        }
+    }
+    for bytes in [&[0x52, 0][..], &[0x92, 255, 0], &[0xd2, 255, 255, 0, 0]] {
+        let mut cur = Cursor(bytes);
+        assert_eq!(cur.command(), Err(CODE));
+        assert_eq!(cur.0, bytes);
     }
 }
 
 #[test]
-fn signed_components_and_euclidean_endpoints() {
-    let min = 0x8000800080008000;
-    assert_eq!(literal(9, min, min, 0, 1 << 32), Ok(()));
-    for (k, v) in [u64::MAX - 5, 6, 0, u64::MAX - 5].into_iter().enumerate() {
-        assert_eq!(
-            literal(10, 0x20001fffe0003, 0x10002ffff, k as u64, v),
-            Ok(())
-        );
+fn statement_length_includes_the_header() {
+    for bytes in [&[0x46, 1][..], &[0x46, 4, 0], &[0xc6, 255, 255, 255, 255]] {
+        let mut cur = Cursor(bytes);
+        assert_eq!(cur.statement(6).err(), Some(BOUNDS));
+        assert_eq!(cur.0, bytes);
     }
-    for (a, b) in [
-        (1, 1),
-        (63, 8),
-        (64, 8),
-        (u64::MAX, 1),
-        (u64::MAX, u64::MAX),
-    ] {
-        for (op, v) in [
-            (11, (a - 1) / b),
-            (12, (a - 1) % b + 1),
-            (30, a / b),
-            (31, a % b),
-        ] {
-            assert_eq!(literal(op, a, b, 0, v), Ok(()));
-        }
-    }
-    assert_eq!(literal(8, 511, 1, 1024, 0), Ok(()));
-    assert_eq!(literal(8, 511, 1, 0, 1), Err(Failure::Rule(0)));
-    assert_eq!(literal(8, 0, 0, 0, 1), Ok(()));
-    assert_eq!(literal(14, 0, 9, 0, 1), Ok(()));
-    // (F3,F2)=(2,1) ends in one division. Every recurrence adds one.
-    let (mut a, mut b) = (2u64, 1u64);
-    for n in 1..=91 {
-        assert_eq!(literal(14, a, b, 0, n), Ok(()));
-        assert_eq!(literal(14, b, a, 0, n + 1), Ok(()));
-        if n < 91 {
-            (a, b) = (a + b, a);
-        }
-    }
-    assert_eq!((a, b), (12200160415121876738, 7540113804746346429));
-    assert_eq!(literal(14, a, b, 0, 92), Err(Failure::Rule(0)));
+    let bytes = [0x46, 4, 0x16, 0, 0x45, 2];
+    let mut cur = Cursor(&bytes);
+    assert_eq!(cur.statement(5).err(), Some("unexpected MMB declaration"));
+    assert_eq!(cur.0, bytes);
+    assert_eq!(cur.statement(6).unwrap().0, [0x16, 0]);
+    assert!(cur.statement(5).unwrap().0.is_empty());
+    assert!(cur.0.is_empty());
 }
 
 #[test]
-fn closed_geometry() {
-    let mut diagonal = 0u64;
-    let mut mapped = 0u64;
-    let mut shells = [0; 4];
-    for r in 0..8u64 {
-        for c in 0..8u64 {
-            let q = r ^ c;
-            let addr = 8 * q + r;
-            let single = 1 << (8 * r + c);
-            let keep = if r == c { single } else { 0 };
-            let count = format!("{q:b}").matches('1').count();
-            shells[count] += 1;
-            assert_eq!(literal(1, single, 0, 0, keep), Ok(()));
-            assert_eq!(literal(2, single, 0, 0, single - keep), Ok(()));
-            assert_eq!(literal(16, r, c, 0, addr), Ok(()));
-            assert_eq!(literal(18, addr, 0, 0, 8 * q + c), Ok(()));
-            assert_eq!(literal(17, addr, 0, 0, count as u64), Ok(()));
-            if keep != 0 {
-                diagonal |= single;
-                mapped |= 1 << addr;
-            }
-        }
-    }
-    assert_eq!((diagonal, mapped), (0x8040201008040201, 0xff));
-    assert_eq!(shells, [8, 24, 24, 8]);
-    for mask in 0..64u64 {
-        for target in 0..64u64 {
-            let mut board = 0;
-            for i in 0..64u64 {
-                if i & mask == target {
-                    board |= 1 << i;
-                }
-            }
-            // Inconsistent assignments are outside the domain, not empty answers.
-            let valid = board != 0;
-            assert_eq!(literal(15, mask, target, 0, board).is_ok(), valid);
-        }
-    }
-}
-
-#[test]
-fn closed_lanes_clock_and_residues() {
-    for shift in (0..60).step_by(10) {
-        let u = 1u64 << shift;
-        for e in 0..512 {
-            for d in [0, 1, 255, 511] {
-                let next = if e < d { e } else { e - d };
-                assert_eq!(literal(7, e * u, 0, d * u, next * u), Ok(()));
-                assert_eq!(literal(8, e * u, 0, d * u, (e >= d) as u64), Ok(()));
-            }
-        }
-        assert_eq!(literal(7, 511 * u, u, 0, 0), Err(Failure::Rule(0)));
-        assert_eq!(literal(8, 511 * u, u, 0, 1), Err(Failure::Rule(0)));
-        assert_eq!(literal(7, 512 * u, 0, 0, 512 * u), Err(Failure::Rule(0)));
-    }
-    for n in 0..60 {
-        assert_eq!(literal(13, n % 3, n % 4, n % 5, n), Ok(()));
-        assert_eq!(
-            literal(13, n % 3, n % 4, n % 5, n + 60),
-            Err(Failure::Rule(0))
-        );
-    }
-    for x in 1..=64 {
-        for y in 1..=64 {
-            for (op, v) in [
-                (11, (x - 1) / y),
-                (12, (x - 1) % y + 1),
-                (30, x / y),
-                (31, x % y),
-            ] {
-                assert_eq!(literal(op, x, y, 0, v), Ok(()));
-            }
-            let (mut a, mut b, mut n) = (x, y, 0);
-            while b > 0 {
-                (a, b) = (b, a - (a / b) * b);
-                n += 1;
-            }
-            assert_eq!(literal(14, x, y, 0, n), Ok(()));
-            assert_eq!(literal(14, x, y, 0, n - 1), Err(Failure::Rule(0)));
-        }
-    }
-}
-
-#[test]
-fn closed_history_and_word_limits() {
-    let m = 0x8000800080008000;
-    let dot = 4u128 * 32768 * 32768;
-    assert_eq!(literal(9, m, m, 0, dot as u64), Ok(()));
-    assert_eq!(dot * dot, 1u128 << 64);
-    assert_eq!(literal(23, dot as u64, dot as u64, 0, 0), Ok(()));
-    for (x, count) in [(0, 30), (1 << 54, 29)] {
-        assert_eq!(literal(5, x, 21, 0, (1 << 63) + 21), Ok(()));
-        assert_eq!(literal(6, x, 0, 0, count), Ok(()));
-    }
-    for bit in 0..64 {
-        let x = 1 << bit;
-        let v = match bit {
-            0..=53 => (1 << 63) | (x << 6),
-            54..=59 => 1 << 63,
-            _ => x ^ (1 << 63),
-        };
-        assert_eq!(literal(5, x, 0, 0, v), Ok(()));
-        let keep = bit < 60 && bit % 6 >= 3;
-        assert_eq!(literal(20, x, 0, 0, if keep { x } else { 0 }), Ok(()));
-    }
-}
-
-fn closed_fixture(nodes: &[Node], goals: &[Goal]) -> Vec<u64> {
-    let mut p = vec![CLOSED, nodes.len() as u64];
-    for (n, g) in nodes.iter().zip(goals) {
-        p.extend([n.op, n.refs, n.x, n.y, n.z, g.x ^ g.out]);
-    }
-    p
-}
-
-fn first_change(good: &[u64], bad: &[u64]) -> usize {
-    let bytes = |w: u64| w.to_le_bytes();
-    good.iter()
-        .copied()
-        .flat_map(bytes)
-        .zip(bad.iter().copied().flat_map(bytes))
-        .position(|(a, b)| a != b)
-        .unwrap_or(8 * good.len().min(bad.len()))
-}
-
-#[test]
-fn unique_native_mutations() {
-    use std::collections::BTreeSet;
-    let mut seen = BTreeSet::new();
-    let mut totals = [0usize; 6];
-    for seed in 0u64..64 {
-        let add = |x, y, refs| Node {
-            op: 22,
-            refs,
-            x,
-            y,
-            z: 0,
-        };
-        let sum = |x, y| Goal {
-            op: 22,
-            x,
-            y,
-            z: 0,
-            out: x + y,
-        };
-        let nodes = [
-            add(seed, 0, 0),
-            add(64, 0, 0),
-            add(0, seed, 0),
-            add(0, 1, 3),
-        ];
-        let goals = [sum(seed, 0), sum(64, 0), sum(0, seed), sum(seed, 64)];
-        let good = closed_fixture(&nodes, &goals);
-        assert_eq!(check_closed(&nodes, &goals, &good), Ok(()));
-        let mut reject = |family: usize,
-                          graph: &[Node],
-                          target: &[Goal],
-                          proof: Vec<u64>,
-                          offset: usize,
-                          reason: Failure| {
-            assert_eq!(first_change(&good, &proof), offset);
-            assert_eq!(
-                check_closed(graph, target, &proof),
-                Err(reason),
-                "seed {seed}, family {family}, first byte {offset}, words {proof:?}"
-            );
-            assert!(seen.insert(proof), "duplicate certificate");
-            totals[family] += 1;
-        };
-        for bit in 0..64 {
-            let flip = 1u64 << bit;
-            let mut operand = good.clone();
-            operand[4] ^= flip;
-            reject(0, &nodes, &goals, operand, 32 + bit / 8, Failure::Graph(0));
-
-            // Resolve against the changed caller graph to exercise lookup itself.
-            let mut forward = nodes;
-            forward[3].x = 3 + bit as u64;
-            reject(
-                1,
-                &forward,
-                &goals,
-                closed_fixture(&forward, &goals),
-                176,
-                Failure::Premise(3),
-            );
-
-            // Matching wrong answer and XOR mask must get as far as addition.
-            let mut forged = goals;
-            forged[3].out ^= flip;
-            reject(
-                2,
-                &nodes,
-                &forged,
-                closed_fixture(&nodes, &forged),
-                200 + bit / 8,
-                Failure::Rule(3),
-            );
-
-            let mut witness = good.clone();
-            witness[25] ^= flip | flip.rotate_left(1);
-            reject(
-                3,
-                &nodes,
-                &goals,
-                witness,
-                200 + if bit == 63 { 0 } else { bit / 8 },
-                Failure::Conclusion(3),
-            );
-        }
-        // Both replacements are valid proofs for their own source and target.
-        let mut rewire = nodes;
-        rewire[3].x = 2;
-        let cert = closed_fixture(&rewire, &goals);
-        assert_eq!(check_closed(&rewire, &goals, &cert), Ok(()));
-        reject(4, &nodes, &goals, cert, 176, Failure::Graph(3));
-        let mut replace = nodes;
-        let mut other = goals;
-        replace[3].op = 24;
-        other[3].op = 24;
-        other[3].out = seed.wrapping_sub(64);
-        let cert = closed_fixture(&replace, &other);
-        assert_eq!(check_closed(&replace, &other, &cert), Ok(()));
-        reject(5, &nodes, &goals, cert, 160, Failure::Graph(3));
-    }
-    assert_eq!(totals, [4096, 4096, 4096, 4096, 64, 64]);
-    assert_eq!(seen.len(), 16512);
-}
-
-#[test]
-fn exact_prefix_and_capacity_boundaries() {
-    let mut graph = Vec::new();
-    let mut goals = Vec::new();
-    for i in 0..4097u64 {
-        graph.push(Node {
-            op: 22,
-            refs: u64::from(i > 0),
-            x: i.saturating_sub(1),
-            y: 1,
-            z: 0,
-        });
-        goals.push(Goal {
-            op: 22,
-            x: i,
-            y: 1,
-            z: 0,
-            out: i + 1,
-        });
-    }
-    let valid = closed_fixture(&graph[..4096], &goals[..4096]);
-    assert_eq!(check_closed(&graph[..4096], &goals[..4096], &valid), Ok(()));
-    let over = closed_fixture(&graph, &goals);
-    assert_eq!(first_change(&valid, &over), 8);
-    assert_eq!(check_closed(&graph, &goals, &over), Err(Failure::Limit));
-    let short = closed_fixture(&graph[..4], &goals[..4]);
-    assert_eq!(check_closed(&graph[..4], &goals[..4], &short), Ok(()));
-    for cut in 0..short.len() {
-        assert_eq!(first_change(&short, &short[..cut]), 8 * cut);
-        assert_eq!(
-            check_closed(&graph[..4], &goals[..4], &short[..cut]),
-            Err(Failure::Shape)
-        );
-    }
-    // Four correct conditional bit rewrites are still the wrong proof language.
-    let mut projection = vec![MAGIC, 4];
-    for g in &goals[..4] {
-        projection.extend([g.op, g.x, g.y, g.z, g.x ^ g.out]);
-    }
-    assert!(verify(&goals[..4], &projection));
+fn identity_and_order_matter() {
+    assert!(conversion::discharge(Need(2, 3), Equal(2, 3)));
+    assert!(!conversion::discharge(Need(2, 3), Equal(3, 2)));
+    assert!(!conversion::discharge(Need(2, 3), Need(2, 3)));
     assert_eq!(
-        check_closed(&graph[..4], &goals[..4], &projection),
-        Err(Failure::Shape)
+        conversion::convert(Expr(1), Proof(0)),
+        Some((Proof(1), Need(1, 0)))
+    );
+    assert_eq!(conversion::convert(Expr(1), Expr(0)), None);
+    assert_eq!(conversion::finish(Proof(1), true, true, false), None);
+    assert_eq!(conversion::finish(Need(1, 1), true, true, true), None);
+    assert!(!conversion::congruent_head(3, 4, 2, 2));
+    assert!(!conversion::congruent_head(3, 3, 1, 2));
+}
+
+#[test]
+fn projection_signature_and_variable() {
+    for (term, width) in [
+        (24, 2),
+        (25, 64),
+        (88, 64),
+        (89, 2),
+        (112, 2),
+        (113, 4),
+        (128, 4),
+        (129, 2),
+    ] {
+        assert_eq!(conversion::arity(term, term), None);
+        assert_eq!(conversion::arity(term, term + 1), Some(width));
+    }
+    let defs = [Cursor(&[]); 25];
+    let mut st = State::default();
+    let e = st
+        .run(Cursor(&[0x52, 63, 0]), &defs, false, &mut 3, &mut [0; 80])
+        .unwrap();
+    assert!(st.matches(e, "b63", &[], true).is_ok());
+    assert_eq!(st.matches(e, "b62", &[], true), Err(MATCH));
+    assert_eq!(
+        State::default().run(Cursor(&[0x52, 64, 0]), &defs, false, &mut 3, &mut [0; 80]),
+        Err("MMB stale reference")
     );
 }
 
 #[test]
-fn coherent_weaker_set_is_not_the_same_theorem() {
-    let fixture = |m, t| {
-        let plane = (0..64)
-            .filter(|&i| i & m == t)
-            .map(|i| 1u64 << i)
-            .sum::<u64>();
-        let legal = 0x73700370737;
-        let live = plane & legal;
-        let nodes = [
-            Node {
-                op: 15,
-                refs: 0,
-                x: m,
-                y: t,
-                z: 0,
-            },
-            Node {
-                op: 19,
-                refs: 0,
-                x: 0,
-                y: 0,
-                z: 0,
-            },
-            Node {
-                op: 21,
-                refs: 3,
-                x: 0,
-                y: 1,
-                z: 0,
-            },
-            Node {
-                op: 29,
-                refs: 1,
-                x: 2,
-                y: 42,
-                z: 0,
-            },
-        ];
-        let goals = [
-            Goal {
-                op: 15,
-                x: m,
-                y: t,
-                z: 0,
-                out: plane,
-            },
-            Goal {
-                op: 19,
-                x: 0,
-                y: 0,
-                z: 0,
-                out: legal,
-            },
-            Goal {
-                op: 21,
-                x: plane,
-                y: legal,
-                z: 0,
-                out: live,
-            },
-            Goal {
-                op: 29,
-                x: live,
-                y: 42,
-                z: 0,
-                out: 1,
-            },
-        ];
-        let proof = closed_fixture(&nodes, &goals);
-        assert_eq!(check_closed(&nodes, &goals, &proof), Ok(()));
-        (nodes, goals, proof)
+fn prefix_text_must_match_order_and_every_byte() {
+    let names = ["ok", "bad", "board", "low", "lower"].map(str::to_string);
+    let mut st = State::default();
+    st.begin(5, false).unwrap();
+    st.stack.extend([Expr(0), Expr(1)]);
+    st.apply(3, 5).unwrap();
+    st.stack.extend([Expr(1), Expr(0)]);
+    st.apply(4, 5).unwrap();
+    st.apply(3, 5).unwrap();
+    let valid = "( low ( low f t ) ( lower t f ) )";
+    assert_eq!(st.matches(4, valid, &names, false), Ok(()));
+    for changed in [
+        valid.replace("lower", "low"),
+        valid.replace("f t", "t f"),
+        valid.replace("t f", "t  f"),
+        valid.replace("f t", "f\tt"),
+        format!("{valid} t"),
+        format!("{valid} "),
+        valid[..valid.len() - 2].into(),
+    ] {
+        assert_eq!(
+            st.matches(4, &changed, &names, false),
+            Err(MATCH),
+            "{changed:?}"
+        );
+    }
+}
+
+#[test]
+fn normal_forms_are_independent_of_conversion_premises() {
+    // A reflexive conversion can also start from a board of bad bits.
+    // The fixed-hypothesis match and the ground check both reject it.
+    let mut proof = vec![0x51, 1];
+    proof.extend([0x12; 63]);
+    proof.extend([0x50, 2, 0x16]);
+    proof.extend([0x12; 64]);
+    proof.extend([0x50, 2, 0x52, 1, 0x17, 0x1a]);
+    proof.extend([0x18; 64]);
+    proof.push(0);
+    let mut st = State::default();
+    let e = st
+        .run(
+            Cursor(&proof),
+            &[Cursor(&[]); 3],
+            true,
+            &mut 1000,
+            &mut [0; 80],
+        )
+        .unwrap();
+    assert_eq!(
+        conversion::close_board(&st.arena, &[VAR; 3], e, &mut 64),
+        Err(ReductionError::BadBit(0))
+    );
+    let names = ["ok", "bad", "board"].map(str::to_string);
+    let premise = format!("( board{} )", " ok".repeat(64));
+    assert_eq!(
+        st.matches(st.hyp.unwrap(), &premise, &names, false),
+        Err(MATCH)
+    );
+}
+
+#[test]
+fn declaration_order_and_ground_normalization() {
+    use conversion::{close_board, declare, reduce};
+    use ReductionError::*;
+    let mut defs = [VAR; 6];
+    let mut body = vec![
+        App {
+            id: VAR,
+            args: vec![],
+        },
+        App {
+            id: VAR,
+            args: vec![],
+        },
+    ];
+    let mut fuel = 4;
+    assert_eq!(declare(&body, &mut defs[..4], 3, 2, 0, &mut fuel), Ok(()));
+    body.push(App {
+        id: 3,
+        args: vec![1, 0],
+    });
+    assert_eq!(declare(&body, &mut defs[..5], 4, 2, 2, &mut fuel), Ok(()));
+    assert_eq!(defs, [VAR, VAR, VAR, 0, 1, VAR]);
+    assert_eq!(
+        declare(&body, &mut defs[..5], 4, 2, 0, &mut fuel),
+        Err(Invalid)
+    );
+    for (id, n) in [(4, 2), (6, 2), (5, 0), (5, 4)] {
+        assert_eq!(declare(&body, &mut defs, id, n, 2, &mut fuel), Err(Invalid));
+    }
+    assert_eq!(declare(&body, &mut defs, 5, 2, 2, &mut fuel), Err(Limit));
+    assert_eq!(defs, [VAR, VAR, VAR, 0, 1, VAR]);
+    assert_eq!(reduce(&body, &defs, 0, 0, &mut 1), Err(Invalid));
+    let mut a = vec![
+        App {
+            id: 0,
+            args: vec![],
+        },
+        App {
+            id: 1,
+            args: vec![],
+        },
+        App {
+            id: 4,
+            args: vec![1, 0],
+        },
+        App {
+            id: 2,
+            args: vec![2; 64],
+        },
+    ];
+    assert_eq!(close_board(&a, &defs, 3, &mut 128), Ok(()));
+    assert_eq!(close_board(&a, &defs, 3, &mut 127), Err(Limit));
+    for k in 0..64 {
+        a[3].args[k] = 1;
+        assert_eq!(close_board(&a, &defs, 3, &mut 128), Err(BadBit(k)));
+        a[3].args[k] = 2;
+    }
+    for child in [2, 3, usize::MAX] {
+        a[2].args[1] = child;
+        assert_eq!(close_board(&a, &defs, 3, &mut 128), Err(Invalid));
+    }
+    a[3].args.pop();
+    assert_eq!(close_board(&a, &defs, 3, &mut 128), Err(Invalid));
+}
+
+#[test]
+fn declarations_cannot_inherit_a_failed_heap() {
+    let mut st = State::default();
+    let defs = [Cursor(&[]); 3];
+    let mut work = [0; 80];
+    let mut fuel = 1000;
+    // Store a proof for the hypothesis, then truncate the stream.
+    let mut prefix = vec![0x11];
+    prefix.extend([0x12; 63]);
+    prefix.extend([0x50, 2, 0x16]);
+    assert!(st
+        .run(Cursor(&prefix), &defs, true, &mut fuel, &mut work)
+        .is_err());
+    let reference = Cursor(&[0x52, 1, 0]);
+    assert!(st
+        .run(reference, &defs, true, &mut fuel, &mut work)
+        .is_err());
+    assert_eq!(
+        State::default().run(reference, &defs, true, &mut fuel, &mut work),
+        Err("MMB stale reference")
+    );
+}
+
+#[test]
+fn one_hypothesis_and_a_conversion() {
+    // Allocate ok once. Both board applications use the same allocation.
+    let defs = [Cursor(&[]); 3];
+    let mut proof = vec![0x11];
+    proof.extend([0x12; 63]);
+    proof.extend([0x50, 2, 0x16]);
+    proof.extend([0x12; 64]);
+    proof.extend([0x50, 2, 0x52, 1, 0x17, 0x1a]);
+    let first = proof.len();
+    proof.extend([0x18; 64]);
+    proof.push(0);
+    let check = |p: &[u8]| State::default().run(Cursor(p), &defs, true, &mut 1000, &mut [0; 80]);
+    assert_eq!(check(&proof), Ok(2));
+    for n in 0..proof.len() {
+        assert!(check(&proof[..n]).is_err())
+    }
+    for (i, op) in [
+        (0, 0x10),
+        (1, 0x20),
+        (66, 0x18),
+        (first, 0x19),
+        (first, 0x20),
+        (first + 63, 0),
+    ] {
+        let mut bad = proof.clone();
+        assert_ne!(bad[i], op);
+        bad[i] = op;
+        assert!(check(&bad).is_err(), "{i} {op}");
+    }
+    let mut second = proof.clone();
+    second.insert(first - 4, 0x16);
+    assert_eq!(check(&second), Err(CODE));
+    proof.push(0);
+    assert!(check(&proof).is_err());
+}
+
+#[test]
+fn congruence_checks_child_zero_first() {
+    let mut st = State::default();
+    for t in [0, 1, 3, 1, 0, 3] {
+        st.apply(t, 4).unwrap();
+    }
+    st.stack = vec![Proof(6), Need(2, 5)];
+    let mut p = Cursor(&[0x1a, 0x19]);
+    let mut fuel = 1;
+    assert_eq!(
+        st.step(&mut p, &[Cursor(&[]); 4], true, &mut fuel, &mut [],),
+        Ok(None)
+    );
+    assert_eq!(st.stack, [Proof(6), Need(1, 4), Need(0, 3)]);
+    assert_eq!(p.0, [0x19]);
+    assert_eq!(fuel, 0);
+}
+
+#[test]
+fn unfolding_requires_the_whole_definition() {
+    let check = |body: &[u8]| {
+        let mut st = State::default();
+        for t in [0, 1, 3] {
+            st.apply(t, 4).unwrap();
+        }
+        st.stack = vec![Need(2, 0), Expr(0)];
+        let mut defs = [Cursor(&[]); 4];
+        defs[3] = Cursor(body);
+        st.step(&mut Cursor(&[0x1b]), &defs, true, &mut 4, &mut [0; 8])?;
+        Ok::<_, &'static str>(st.stack)
     };
-    let (graph, exact, good) = fixture(63u64, 42u64);
-    let (weaker, weak, other) = fixture(61, 40);
-    assert_eq!(
-        (exact[2].out, weak[2].out),
-        (1 << 42, (1 << 40) | (1 << 42))
-    );
-    assert_eq!(first_change(&good, &other), 32);
-    assert_eq!(check_closed(&graph, &exact, &other), Err(Failure::Graph(0)));
-    assert_eq!(
-        check_closed(&weaker, &exact, &other),
-        Err(Failure::Premise(0))
-    );
-    let mut omitted = weak;
-    omitted[2].out = exact[2].out;
-    omitted[3].x = omitted[2].out;
-    let forged = closed_fixture(&weaker, &omitted);
-    assert_eq!(first_change(&other, &forged), 157);
-    assert_eq!(
-        check_closed(&weaker, &omitted, &forged),
-        Err(Failure::Rule(2))
-    );
-}
-
-// omega64mmX 43c9d12, rows 49..74, rebased by 49. Operands of meet/or are ordinals.
-#[test]
-fn two_closed_derivations_of_the_singleton() {
-    let rows: [(u64, u64, u64, u64); 26] = [
-        (15, 1, 0, 6148914691236517205),
-        (15, 2, 2, 14757395258967641292),
-        (15, 4, 0, 1085102592571150095),
-        (15, 8, 8, 18374966859414961920),
-        (15, 16, 0, 281470681808895),
-        (15, 32, 32, 18446744069414584320),
-        (21, 0, 2, 361700864190383365),
-        (21, 6, 4, 5519032976645),
-        (21, 1, 3, 14699973487531969536),
-        (21, 8, 5, 14699973484109365248),
-        (21, 7, 9, 1 << 42),
-        (15, 9, 1, 47851476196393130),
-        (15, 9, 8, 6124988953138320640),
-        (26, 11, 12, 6172840429334713770),
-        (15, 18, 2, 225176545447116),
-        (15, 18, 16, 3689292520605548544),
-        (26, 14, 15, 3689517697150995660),
-        (15, 36, 4, 4042322160),
-        (15, 36, 32, 1085102592318504960),
-        (26, 17, 18, 1085102596360827120),
-        (21, 13, 16, 1234624599046636680),
-        (21, 20, 19, 72624976668147840),
-        (19, 0, 0, 0x73700370737),
-        (21, 21, 22, (1 << 21) | (1 << 42)),
-        (15, 32, 32, 18446744069414584320),
-        (21, 23, 24, 1 << 42),
-    ];
-    let mut nodes = vec![];
-    let mut goals = vec![];
-    for (op, x, y, out) in rows {
-        let paired = op == 21 || op == 26;
-        let resolve = |u: u64| if paired { rows[u as usize].3 } else { u };
-        nodes.push(Node {
-            op,
-            refs: if paired { 3 } else { 0 },
-            x,
-            y,
-            z: 0,
-        });
-        goals.push(Goal {
-            op,
-            x: resolve(x),
-            y: resolve(y),
-            z: 0,
-            out,
-        });
-    }
-    let mut proof = closed_fixture(&nodes, &goals);
-    assert_eq!(check_closed(&nodes, &goals, &proof), Ok(()));
-    proof[2 + 6 * 25 + 3] = 5;
-    assert_eq!(
-        check_closed(&nodes, &goals, &proof),
-        Err(Failure::Graph(25))
-    );
-    goals[23].out = 1 << 42;
-    let weakened = closed_fixture(&nodes, &goals);
-    assert_eq!(
-        check_closed(&nodes, &goals, &weakened),
-        Err(Failure::Rule(23))
-    );
+    assert_eq!(check(&[0x32, 0]), Ok(vec![Need(0, 0)]));
+    assert_eq!(check(&[0x32, 0, 0]), Err(MATCH));
+    assert_eq!(check(&[0x72, 1, 0]), Err(MATCH));
 }
 
 #[test]
-fn ground_proof_requires_the_original_graph() {
-    let nodes = [
-        Node {
-            op: 22,
-            refs: 0,
-            x: 127,
-            y: 1,
-            z: 0,
-        },
-        Node {
-            op: 3,
-            refs: 1,
-            x: 0,
-            y: 0,
-            z: 0,
-        },
-        Node {
-            op: 7,
-            refs: 1,
-            x: 1,
-            y: 0,
-            z: 1,
-        },
-    ];
-    let goals = [
-        Goal {
-            op: 22,
-            x: 127,
-            y: 1,
-            z: 0,
-            out: 128,
-        },
-        Goal {
-            op: 3,
-            x: 128,
-            y: 0,
-            z: 0,
-            out: 1 << 56,
-        },
-        Goal {
-            op: 7,
-            x: 1 << 56,
-            y: 0,
-            z: 1,
-            out: 1 << 56,
-        },
-    ];
-    let p = closed_fixture(&nodes, &goals);
-    let check = |w: &[u64]| check_closed(&nodes, &goals, w);
-    assert_eq!(check(&p), Ok(()));
-    for k in 0..p.len() {
-        assert_eq!(check(&p[..k]), Err(Failure::Shape));
-        for bit in 0..64 {
-            let mut bad = p.clone();
-            bad[k] ^= 1 << bit;
-            assert!(check(&bad).is_err(), "word {k} bit {bit}");
-        }
+fn only_completed_conversions_can_be_reused() {
+    let mut st = State::default();
+    st.apply(0, 3).unwrap();
+    st.stack = vec![Need(0, 0)];
+    let step =
+        |s: &mut State, op| s.step(&mut Cursor(&[op]), &[Cursor(&[]); 3], true, &mut 1, &mut []);
+    assert_eq!(step(&mut st, 0x1f), Err(CODE));
+    assert!(st.heap.is_empty());
+    for op in [0x1c, 0x18, 0x1e] {
+        assert_eq!(step(&mut st, op), Ok(None));
     }
-    assert_eq!(check(&[p.as_slice(), &[0]].concat()), Err(Failure::Shape));
-    assert_eq!(check_closed(&[], &[], &[CLOSED, 0]), Err(Failure::Shape));
-    assert_eq!(check(&vec![0; 2 + 6 * 4096 + 1]), Err(Failure::Limit));
-    let mut literal = nodes;
-    literal[1].refs = 0;
-    literal[1].x = 128;
-    let changed = closed_fixture(&literal, &goals);
-    assert_eq!(check(&changed), Err(Failure::Graph(1)));
-    assert_eq!(check_closed(&literal, &goals, &changed), Ok(()));
-    for index in [1, 2, u64::MAX] {
-        let mut cycle = nodes;
-        cycle[1].x = index;
-        assert_eq!(
-            check_closed(&cycle, &goals, &closed_fixture(&cycle, &goals)),
-            Err(Failure::Premise(1))
+    assert_eq!(st.heap, [Equal(0, 0)]);
+    st.stack.push(Need(0, 0));
+    assert_eq!(step(&mut st, 0x12), Ok(None));
+    assert!(st.stack.is_empty());
+    st.stack.push(Need(0, 1));
+    assert_eq!(step(&mut st, 0x12), Err(MATCH));
+}
+
+#[test]
+fn application_commits_only_a_complete_ordered_suffix() {
+    let mut st = State::default();
+    st.apply(0, 3).unwrap();
+    st.apply(1, 3).unwrap();
+    let before = st.stack.clone();
+    assert_eq!(st.apply(113, 114), Err("MMB stack underflow"));
+    assert_eq!(st.stack, before);
+    assert_eq!(st.arena.len(), 2);
+    st.stack.insert(0, Need(0, 1));
+    st.apply(3, 4).unwrap();
+    assert_eq!(st.stack, [Need(0, 1), Expr(2)]);
+    assert_eq!(st.arena[2].args, [0, 1]);
+    st.stack.extend([Expr(0); 64]);
+    st.apply(2, 3).unwrap();
+    assert_eq!(st.arena[3].args, [0; 64]);
+    let original = st.stack.clone();
+    assert_eq!(st.apply(3, 4), Err("expected bit"));
+    assert_eq!(st.stack, original);
+    assert_eq!(st.arena.len(), 4);
+}
+
+#[test]
+fn unification_preserves_identity_and_closes_the_hypothesis() {
+    let mut st = State::default();
+    for t in [0, 0, 3] {
+        st.apply(t, 4).unwrap();
+    }
+    // Children 0 and 1 are different allocations of the same constant.
+    let check = |bytes: &[u8], h, fuel: &mut usize| {
+        unify(&st.arena, Cursor(bytes), &[], 2, h, fuel, &mut [0; 8])
+    };
+    let valid = [0x70, 3, 0x31, 0x30, 0x36, 0x32, 0, 0xff];
+    let mut fuel = 6;
+    assert_eq!(check(&valid, Some(0), &mut fuel), Ok(7));
+    assert_eq!(fuel, 0);
+    assert_eq!(check(&valid, Some(0), &mut 5), Err(LIMIT));
+    assert_eq!(check(&valid, Some(1), &mut 6), Err(MATCH));
+    assert_eq!(check(&valid, None, &mut 6), Err(MATCH));
+    assert_eq!(check(&[0x70, 3, 0x31, 0x32, 0], None, &mut 4), Err(MATCH));
+    assert_eq!(check(&[0x70, 3, 0x30, 0x30, 0], Some(0), &mut 4), Err(CODE));
+    for n in 0..7 {
+        assert!(check(&valid[..n], Some(0), &mut 6).is_err());
+    }
+}
+
+#[test]
+fn workspace_is_bounded_and_local_to_one_unifier() {
+    let mut st = State::default();
+    for t in [0, 1, 3] {
+        st.apply(t, 4).unwrap();
+    }
+    let mut work = [usize::MAX; 3];
+    let check = |bytes: &[u8], work: &mut [usize]| {
+        unify(&st.arena, Cursor(bytes), &[], 2, None, &mut 4, work)
+    };
+    // Save the application, then match its children in order.
+    let good = [0x71, 3, 0x30, 0x70, 1, 0];
+    assert_eq!(check(&good, &mut work[..2]), Err(LIMIT));
+    assert_eq!(check(&good, &mut work), Ok(good.len()));
+    assert_eq!(work[0], 2);
+    assert_eq!(check(&[0x32, 0], &mut work), Err(MATCH));
+    assert_eq!(check(&[0x71, 3, 0x70, 1, 0x30, 0], &mut work), Err(MATCH));
+    assert_eq!(check(&good, &mut work), Ok(good.len()));
+}
+
+#[test]
+fn declaration_binding_preserves_the_parameter_order() {
+    let check = |params: &[usize], decl: &[u8], mut fuel| {
+        let mut projections = [VAR; 4];
+        let r = State::default().bind(
+            Cursor(&[0x12, 0]),
+            Cursor(decl),
+            &[Cursor(&[]); 3],
+            false,
+            params,
+            &mut projections,
+            &mut fuel,
+            &mut [0; 8],
         );
-    }
-    let mut forged = goals;
-    forged[1].out = 128;
+        (r, projections[3])
+    };
+    assert_eq!(check(&[0, 1], &[0x32, 0, 0xff], 5), (Ok((0, 2)), 0));
+    assert_eq!(check(&[1, 0], &[0x72, 1, 0], 5), (Err(CODE), VAR));
+    assert_eq!(check(&[0, 1], &[0x72, 1, 0], 5), (Err(MATCH), VAR));
+    assert_eq!(check(&[0, 1], &[0x32, 0], 4), (Err(LIMIT), VAR));
+}
+
+#[test]
+fn binding_checks_the_same_root_even_for_reflexive_proofs() {
+    let check = |bad, params: &[usize], mut fuel| {
+        let mut stmt = if bad { vec![0x51, 1] } else { vec![0x11] };
+        stmt.extend([0x12; 63]);
+        stmt.extend([0x50, 2, 0x16, 0x52, 1, 0]);
+        // Save the conclusion and match the hypothesis by allocation.
+        let mut decl = vec![0x71, 2];
+        for _ in 0..64 {
+            if bad {
+                decl.extend([0x70, 1]);
+            } else {
+                decl.push(0x30);
+            }
+        }
+        decl.extend([0x36, 0x32, 0]);
+        State::default().bind(
+            Cursor(&stmt),
+            Cursor(&decl),
+            &[Cursor(&[]); 3],
+            true,
+            params,
+            &mut [VAR; 3],
+            &mut fuel,
+            &mut [0; 80],
+        )
+    };
+    // 68 proof commands, 68 unification commands and 64 leaf visits.
+    assert_eq!(check(false, &[], 200), Ok((1, 69)));
+    assert_eq!(check(false, &[], 199), Err(LIMIT));
+    assert_eq!(check(false, &[0], 200), Err(CODE));
+    assert_eq!(check(true, &[], 200), Err("MM0 normal form contains bad"));
+}
+
+#[test]
+fn budget_precedes_decoding_even_for_term_applications() {
+    let check = |bytes: &[u8], mut fuel| {
+        State::default().run(
+            Cursor(bytes),
+            &[Cursor(&[]); 3],
+            false,
+            &mut fuel,
+            &mut [0; 80],
+        )
+    };
+    // A tag promising an operand but missing its byte.
+    assert_eq!(check(&[0x50], 0), Err(LIMIT));
+    assert_eq!(check(&[0x50], 1), Err(BOUNDS));
+    assert_eq!(check(&[0x12, 0x50], 1), Err(LIMIT));
+    assert_eq!(check(&[0x12, 0x50], 2), Err(BOUNDS));
+}
+
+#[test]
+fn ordered_definitions_and_unification() {
+    let defs = [Cursor(&[]); 3];
+    let mut s = State::default();
+    let low = Cursor(&[0x12, 0]);
+    assert_eq!(s.run(low, &defs, false, &mut 0, &mut [0; 80]), Err(LIMIT));
+    let mut s = State::default();
+    let e = s.run(low, &defs, false, &mut 2, &mut [0; 80]).unwrap();
     assert_eq!(
-        check_closed(&nodes, &forged, &closed_fixture(&nodes, &forged)),
-        Err(Failure::Rule(1))
-    );
-    assert_eq!(
-        check_closed(
-            &nodes[1..],
-            &goals[1..],
-            &closed_fixture(&nodes[1..], &goals[1..])
+        unify(
+            &s.arena,
+            Cursor(&[0x32, 0]),
+            &[0, 1],
+            e,
+            None,
+            &mut 2,
+            &mut [0; 8]
         ),
-        Err(Failure::Premise(0))
+        Ok(2)
     );
     assert_eq!(
-        check(&[MAGIC, 1, 3, 128, 0, 0, 128 ^ (1 << 56)]),
-        Err(Failure::Shape)
+        unify(
+            &s.arena,
+            Cursor(&[0x72, 1, 0]),
+            &[0, 1],
+            e,
+            None,
+            &mut 2,
+            &mut [0; 8]
+        ),
+        Err(MATCH)
     );
+    for p in [
+        &[0x52, 2, 0][..],
+        &[0x50, 3, 0],
+        &[0x12, 0x16, 0],
+        &[0x20, 0],
+    ] {
+        assert!(State::default()
+            .run(Cursor(p), &defs, false, &mut 10, &mut [0; 80])
+            .is_err());
+    }
+    assert!(Cursor(&[0x46, 1]).statement(6).is_err());
+    assert!(Cursor(&[0xd0, 3, 0]).command().is_err());
+}
+
+use omega64mm0_core::{verify_strict, GENESIS};
+const TARGET: &str = include_str!("../../../tests/smoke.mm0");
+const SCRIPT: &str = include_str!("../../../tests/smoke.mm1");
+// Independent test encoder for a 64-column meet proof. This fixture has no
+// program input. It constructs both the prefix unifier and stack proof.
+struct Terms {
+    names: Vec<String>,
+    bodies: Vec<String>,
+}
+fn fixture() -> (String, Vec<u8>, usize, usize, usize) {
+    let genesis = std::str::from_utf8(GENESIS).unwrap();
+    let mut names = vec!["ok".into(), "bad".into(), "board".into()];
+    let mut bodies = Vec::new();
+    for def in genesis.lines().skip(5) {
+        names.push(def.split_ascii_whitespace().nth(1).unwrap().into());
+        let body = def
+            .split(" $ ")
+            .nth(1)
+            .unwrap()
+            .strip_suffix(" $;")
+            .unwrap();
+        bodies.push(if body.contains(' ') {
+            format!("( {body} )")
+        } else {
+            body.into()
+        });
+    }
+    let target = Terms { names, bodies };
+    let spec = format!(
+        "{genesis}theorem example: $ board{} $ > $ board{} $;\n",
+        " ok".repeat(64),
+        " ( meet00 ok bad )".repeat(64)
+    );
+    let mut b = b"MM0B\x01\x02\0\0".to_vec();
+    for word in [6u32, 1, 48, 728, 938, 0, 0, 0, 4, 0] {
+        b.extend(word.to_le_bytes());
+    }
+    for (arity, res, off) in [
+        (0u16, 1u16, 96u32),
+        (0, 1, 104),
+        (64, 0, 112),
+        (2, 129, 632),
+        (2, 129, 664),
+        (2, 129, 696),
+    ] {
+        b.extend(arity.to_le_bytes());
+        b.extend(res.to_le_bytes());
+        b.extend(off.to_le_bytes());
+    }
+    b.extend((1u64 << 56).to_le_bytes().repeat(66));
+    b.extend([0; 8]);
+    for code in [
+        [0x32, 0, 0, 0, 0],
+        [0x72, 1, 0, 0, 0],
+        [0x70, 3, 0x32, 0x72, 1],
+    ] {
+        b.extend((1u64 << 56).to_le_bytes().repeat(3));
+        b.extend(code);
+        b.extend([0; 3]);
+    }
+    b.extend(0u32.to_le_bytes());
+    b.extend(736u32.to_le_bytes());
+    b.extend([0x70, 2, 0x71, 5, 0x31, 0x71, 1]);
+    b.extend([0x32; 63]);
+    b.extend([0x36, 0x70, 2]);
+    b.extend([0x72, 1].repeat(64));
+    b.push(0);
+    b.extend([
+        0x44, 2, 0x44, 2, 0x45, 2, 0x45, 2, 0x45, 2, 0x45, 4, 0x12, 0,
+    ]);
+    b.extend([0x45, 5, 0x52, 1, 0, 0x45, 8, 0x12, 0x52, 1, 0x50, 3, 0]);
+    b.extend([0x86, 0x5b, 1, 0x11]);
+    b.extend([0x12; 63]);
+    b.extend([0x50, 2, 0x16, 0x12, 0x51, 1, 0x51, 5]);
+    b.extend([0x52, 3].repeat(63));
+    b.extend([
+        0x51, 2, 0x52, 1, 0x17, 0x1a, 0x1c, 0x12, 0x52, 2, 0x51, 3, 0x1b, 0x1c, 0x12, 0x1b, 0x18,
+        0x1e, 0x1e,
+    ]);
+    b.extend([0x52, 7].repeat(63));
+    b.extend([0; 6]);
+
+    let (bytes, th, pr, st) = complete_meet(&target, &b);
+    (spec, bytes, th, pr, st)
+}
+
+// Extend the six-term fixture with the rest of the fixed declarations.
+// Each body is encoded once in prefix order and once in stack order.
+fn complete_meet(target: &Terms, short: &[u8]) -> (Vec<u8>, usize, usize, usize) {
+    fn cmd(dst: &mut Vec<u8>, op: u8, n: u8) {
+        if n == 0 {
+            dst.push(op);
+        } else {
+            dst.extend([op + 64, n]);
+        }
+    }
+    fn expression<'a>(
+        t: &Terms,
+        it: &mut impl Iterator<Item = &'a str>,
+        prefix: &mut Vec<u8>,
+        stack: &mut Vec<u8>,
+    ) {
+        let token = it.next().unwrap();
+        if token == "(" {
+            let name = it.next().unwrap();
+            let id = t.names.iter().position(|s| s == name).unwrap() as u8;
+            cmd(prefix, 0x30, id);
+            expression(t, it, prefix, stack);
+            expression(t, it, prefix, stack);
+            assert_eq!(it.next(), Some(")"));
+            cmd(stack, 0x10, id);
+        } else {
+            let idx = match token {
+                "f" => 0,
+                "t" => 1,
+                _ => token.strip_prefix('b').unwrap().parse().unwrap(),
+            };
+            cmd(prefix, 0x32, idx);
+            cmd(stack, 0x12, idx);
+        }
+    }
+    let mut b = short[..96].to_vec();
+    let mut proofs = short[938..965].to_vec();
+    let nt = target.names.len();
+    b[8..12].copy_from_slice(&(nt as u32).to_le_bytes());
+    for at in (52..96).step_by(8) {
+        let offset = u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        b[at..at + 4].copy_from_slice(&(offset + (nt as u32 - 6) * 8).to_le_bytes());
+    }
+    b.resize(48 + 8 * nt, 0);
+    b.extend(&short[96..728]);
+    for id in 6..nt {
+        let n = match id {
+            25..=88 => 64,
+            113..=128 => 4,
+            _ => 2,
+        };
+        let at = 48 + 8 * id;
+        let off = b.len() as u32;
+        b[at] = n as u8;
+        b[at + 2] = 129;
+        b[at + 4..at + 8].copy_from_slice(&off.to_le_bytes());
+        b.extend((1u64 << 56).to_le_bytes().repeat(n + 1));
+        let mut tokens = target.bodies[id - 3].split_ascii_whitespace();
+        let mut stack = Vec::new();
+        expression(target, &mut tokens, &mut b, &mut stack);
+        assert_eq!(tokens.next(), None);
+        b.push(0);
+        b.resize(b.len().next_multiple_of(8), 0);
+        proofs.extend([0x45, (stack.len() + 3) as u8]);
+        proofs.extend(stack);
+        proofs.push(0);
+    }
+    let theorem = b.len();
+    b[20..24].copy_from_slice(&(theorem as u32).to_le_bytes());
+    b.extend(0u32.to_le_bytes());
+    b.extend((theorem as u32 + 8).to_le_bytes());
+    b.extend(&short[736..938]);
+    let proof = b.len();
+    b[24..28].copy_from_slice(&(proof as u32).to_le_bytes());
+    b.extend(proofs);
+    let statement = b.len();
+    b.extend(&short[965..]);
+    (b, theorem, proof, statement)
 }
 
 #[test]
-fn closed_relations_check_all_points_and_lanes() {
-    let accepts = |op, x, y, z, out| {
-        let n = [Node {
-            op,
-            refs: 0,
-            x,
-            y,
-            z,
-        }];
-        let g = [Goal { op, x, y, z, out }];
-        check_closed(&n, &g, &closed_fixture(&n, &g)).is_ok()
-    };
-    assert!(accepts(22, 0, 0, 0, 0));
-    assert!(!accepts(22, 0, 0, 0, 1));
-    assert!(accepts(22, u64::MAX, 1, 0, 0));
-    assert!(!accepts(22, 1, 1, 1, 2));
-    assert!(!accepts(0, 0, 0, 0, 0));
-    assert!(!accepts(15, 0, 1, 0, 0));
-    assert!(accepts(7, 511, 1, 1024, 511));
-    assert!(!accepts(7, 511, 1, 0, 511));
-    assert!(!accepts(7, 0, 512 << 50, 1, 0));
-    assert!(accepts(
-        7,
-        0x5000000000000402,
-        0x4000000100000,
-        0x401,
-        0x5004000000100001
-    ));
-    let legal = 0x73700370737;
-    let mut complement = 0;
-    for q in 0..8 {
-        complement |= 1 << (8 * q + 7 - q);
+fn fixed_prefix_and_complete_consumption() {
+    let (target, b, theorem, proof, statement) = fixture();
+    let verify = |bytes: &[u8]| verify_strict(GENESIS, target.as_bytes(), bytes);
+    assert_eq!(verify(&b), Ok(1));
+    assert_eq!(
+        verify_strict(&GENESIS[1..], target.as_bytes(), &b),
+        Err("GENESIS_MISMATCH")
+    );
+    assert!(verify_strict(GENESIS, GENESIS, &b).is_err());
+    let mut empty = b[..theorem].to_vec();
+    empty[12..16].copy_from_slice(&0u32.to_le_bytes());
+    empty[24..28].copy_from_slice(&(theorem as u32).to_le_bytes());
+    empty.extend_from_slice(&b[proof..statement]);
+    empty.extend([0; 5]);
+    assert!(verify(&empty).is_err());
+    let mut saved = b.clone();
+    saved[theorem + 79] = 0x71;
+    assert_eq!(verify(&saved), Ok(1));
+    for i in 0..b.len() {
+        let mut corrupt = b.clone();
+        corrupt[i] ^= 0x80;
+        assert!(verify(&corrupt).is_err(), "byte {i}");
+        assert!(verify(&b[..i]).is_err(), "length {i}");
     }
-    let pair = (1 << 42) | (1 << 21);
-    assert!(accepts(15, 21, 0, 0, 5519032976645));
-    assert!(accepts(15, 42, 42, 0, 14699973484109365248));
-    assert!(accepts(21, 5519032976645, 14699973484109365248, 0, 1 << 42));
-    assert!(accepts(26, 1 << 21, 1 << 42, 0, pair));
-    assert!(accepts(19, 0, 0, 0, legal));
-    assert!(accepts(21, complement, legal, 0, pair));
-    assert!(accepts(21, pair, 0xffffffff00000000, 0, 1 << 42));
-    for i in 0..64 {
-        assert!(accepts(3, 1 << i, 0, 0, 1 << (8 * (i % 8) + i / 8)));
-        assert!(!accepts(19, 0, 0, 0, legal ^ (1 << i)));
-        assert!(!accepts(
-            21,
-            pair,
-            0xffffffff00000000,
-            0,
-            (1 << 42) ^ (1 << i)
+    let mut over = b;
+    over.push(0);
+    assert!(verify(&over).is_err());
+}
+
+#[test]
+fn changed_target_cannot_reuse_a_proof() {
+    let (target, bytes, ..) = fixture();
+    for (from, to) in [
+        ("def low", "def foo"),
+        ("f _t", "_t f"),
+        ("f _t", "f t"),
+        ("bit = $", "prop = $"),
+        ("meet00 ok bad", "meet01 ok bad"),
+        ("meet00 ok bad", "meet00 bad ok"),
+        ("board ok", "board bad"),
+        ("example:", "low:"),
+        ("example:", "abc_witness:"),
+        ("example:", "abc_sound:"),
+        ("theorem example", "axiom example"),
+        ("theorem example", "def example"),
+        ("ok ok ok $ >", "ok ok $ >"),
+    ] {
+        let changed = target.replacen(from, to, 1);
+        assert_ne!(changed, target);
+        assert!(
+            verify_strict(GENESIS, changed.as_bytes(), &bytes).is_err(),
+            "{from} => {to}"
+        );
+    }
+    for tail in ["axiom hidden: $ ok $;\n", "\n", "-- trailing\n"] {
+        assert!(verify_strict(GENESIS, format!("{target}{tail}").as_bytes(), &bytes).is_err());
+    }
+}
+
+#[test]
+fn script_and_target_agree_on_the_two_conversions() {
+    let mut script = String::from(std::str::from_utf8(GENESIS).unwrap());
+    for line in TARGET.strip_prefix(&script).unwrap().lines() {
+        let (name, body) = line
+            .strip_prefix("theorem ")
+            .unwrap()
+            .split_once(": ")
+            .unwrap();
+        let (premise, conclusion) = body.strip_suffix(';').unwrap().split_once(" > ").unwrap();
+        script.push_str(&format!(
+            "pub theorem {name} (h: {premise}): {conclusion} = 'h;\n"
         ));
     }
-}
-
-#[test]
-fn board_permutation_and_shells() {
-    let mut shells = [0; 4];
-    for i in 0..64 {
-        let (r, c) = (i / 8, i % 8);
-        assert_eq!(eval(3, 1 << i, 0, 0), Some(1 << (8 * c + r)));
-        let s = eval(16, r, c, 0).unwrap();
-        let t = eval(16, c, r, 0).unwrap();
-        assert_eq!(eval(18, s, 0, 0), Some(t));
-        assert_eq!(eval(18, t, 0, 0), Some(s));
-        assert_eq!(s < 8, r == c);
-        shells[eval(17, s, 0, 0).unwrap() as usize] += 1;
-    }
-    assert_eq!(shells, [8, 24, 24, 8]);
-    assert_eq!(eval(1, !0, 0, 0), Some(0x8040201008040201));
-    assert_eq!(eval(4, !0, 0, 0), Some(64));
-    assert_eq!(eval(20, 13, 0, 0), Some(8));
-}
-
-#[test]
-fn zoom_history() {
-    let k = 0x3018555555555555;
-    assert_eq!(eval(6, k, 0, 0), Some(4));
-    assert_eq!(eval(5, k, 21, 0), Some(0xb615555555555555));
-    assert_eq!(eval(5, 0xb615555555555555, 21, 0), Some(0x3555555555555555));
-    assert_eq!(eval(5, k, 64, 0), None);
-}
-
-#[test]
-fn swar_guards() {
-    let p = 0x5000000000000402;
-    let n = 0x4000000100000;
-    let t = 0x5004000000100001;
-    assert_eq!(eval(7, p, n, 0x401), Some(t));
-    assert_eq!(eval(7, t, n, 0x401), Some(t));
-    assert_eq!(eval(8, t, n, 0x401), Some(0));
-    for lane in 0..6 {
-        let unit = 1 << (10 * lane);
-        for x in 0..512 {
-            for y in [0, 1, 255, 511] {
-                assert_eq!(eval(8, x * unit, 0, y * unit), Some((x >= y) as u64));
-            }
-        }
-        assert_eq!(eval(7, 511 * unit, unit, 0), None);
-        assert_eq!(eval(7, 512 * unit, 0, 0), None);
-    }
-    assert_eq!(eval(7, 0, 1 << 60, 0), None);
-}
-
-#[test]
-fn signed_wide_products() {
-    let (a, b) = (0x00020001fffe0003, 0x000000010002ffff);
-    let got = [0, 1, 2, 3].map(|i| eval(10, a, b, i).unwrap() as i64);
-    assert_eq!(got, [-6, 6, 0, -6]);
-    assert_eq!(got.iter().map(|n| n * n).sum::<i64>(), 108);
-    let m = 0x8000800080008000;
-    assert_eq!(eval(9, m, m, 0), Some(1 << 32));
-    assert_eq!(eval(33, 0x1000100000000, 0x1000000010000, 3), Some(1));
-    assert_eq!(eval(33, 0x1000000010000, 0x1000100000000, 3), Some(!0));
-}
-
-#[test]
-fn two_divisions_and_clock() {
-    assert_eq!(eval(11, 64, 8, 0), Some(7));
-    assert_eq!(eval(12, 64, 8, 0), Some(8));
-    assert_eq!(eval(30, 64, 8, 0), Some(8));
-    assert_eq!(eval(31, 64, 8, 0), Some(0));
-    for n in 0..60 {
-        assert_eq!(eval(13, n % 3, n % 4, n % 5), Some(n));
-    }
-    assert_eq!(eval(14, 55, 34, 0), Some(8));
-    assert_eq!(eval(14, 64, 8, 0), Some(1));
-    for (op, x, y, z) in [
-        (0, 0, 0, 0),
-        (11, 0, 1, 0),
-        (12, 1, 0, 0),
-        (13, 3, 0, 0),
-        (14, 1, 0, 0),
-        (15, 64, 0, 0),
-        (17, 64, 0, 0),
-        (28, 1, 64, 0),
-        (1, 1, 1, 0),
-    ] {
-        assert_eq!(eval(op, x, y, z), None);
-    }
-}
-
-#[test]
-fn independent_routes_to_now() {
-    let planes = |m, v| eval(15, m, v, 0).unwrap();
-    assert_eq!(planes(21, 0) & planes(42, 42), 1 << 42);
-    assert_eq!(planes(7, 2) & planes(56, 40), 1 << 42);
-    let legal = eval(19, 0, 0, 0).unwrap();
-    assert_eq!(legal.count_ones(), 21);
-    assert_eq!(63 - legal.leading_zeros(), 42);
-}
-
-#[test]
-fn exact_proof() {
-    let g = Goal {
-        op: 3,
-        x: 128,
-        y: 0,
-        z: 0,
-        out: 1 << 56,
-    };
-    assert_eq!(
-        include_str!("../../../tests/example.goal"),
-        format!("transpose {} 0 0 {}\n", g.x, g.out)
-    );
-    let p = [MAGIC, 1, 3, 128, 0, 0, 128 ^ (1 << 56)];
-    assert!(verify(&[g], &p));
-    for i in 0..p.len() {
-        for k in 0..64 {
-            let mut bad = p;
-            bad[i] ^= 1 << k;
-            assert!(!verify(&[g], &bad));
-        }
-        assert!(!verify(&[g], &p[..i]));
-    }
-    assert!(!verify(&[], &[MAGIC, 0]));
-    assert!(!verify(&[g], &[&p[..], &[0]].concat()));
-    let mut forged = p;
-    forged[6] ^= 1;
-    assert!(!verify(
-        &[Goal {
-            out: g.out ^ 1,
-            ..g
-        }],
-        &forged
-    ));
+    assert_eq!(script, SCRIPT);
 }

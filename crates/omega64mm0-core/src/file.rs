@@ -4,13 +4,11 @@ extern crate alloc;
 use crate::conversion::{self, VAR};
 #[cfg(verus_keep_ghost)]
 use crate::conversion::{App, Definition};
-use crate::machine::{ArgumentStorage, State};
+use crate::machine::State;
 use crate::reader::{Cursor, BOUNDS, CODE};
 use crate::text::Expected;
 #[cfg(verus_keep_ghost)]
-use crate::{derivation, machine, reader};
-use crate::{input, Goal, Node};
-use alloc::string::String;
+use crate::{machine, reader};
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -276,35 +274,6 @@ fn advance(b: Block, used: usize, last: bool) -> Check<Block> {
     Ok(t)
 }
 
-// The host supplies storage only. All proof and text decisions are made here.
-pub trait Host: ArgumentStorage {
-    fn state(&self, stmt: Cursor) -> State;
-}
-
-/// The renderer supplies candidate views, never the graph or the goals.
-pub struct Tables<'a> {
-    pub source: Cursor<'a>,
-    pub names: Vec<Cursor<'a>>,
-    pub bodies: Vec<Cursor<'a>>,
-    pub rows: Vec<Cursor<'a>>,
-    pub aux: &'a [crate::text::Aux],
-    pub hyp: Cursor<'a>,
-    pub order: Vec<usize>,
-}
-
-pub trait Renderer: Host + Sized {
-    fn render(graph: &[Node], goals: &[Goal]) -> Result<Self, String>;
-    fn tables(&self) -> Tables<'_>;
-}
-
-#[derive(Debug)]
-pub enum Reject {
-    Source(input::Error),
-    Goal(input::Error),
-    Render(String),
-    Check(&'static str),
-}
-
 struct Scan<'a, 't> {
     target: Expected<'t>,
     file: Layout<'a>,
@@ -419,7 +388,6 @@ spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:usize,e:us
     &&& machine::formed(a,t.names@.len() as int,0)
     &&& crate::text::spells(a,t.names@,0,t.hyp.0@,seq![h])
     &&& crate::text::spells(a,t.names@,0,t.rows@[k].0@,seq![e])
-    &&& crate::witness::wired(t,k,a,e as int)
     &&& h<a.len() && a[h as int].id==2 && a[h as int].args@.len()==64
     &&& e<a.len() && a[e as int].id==2 && a[e as int].args@.len()==64
     &&& forall |w:int| 0<=w<64 ==> ({
@@ -565,36 +533,9 @@ proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition
     }
 }
 
-// Follow the actual declaration stream to the theorem for source row i.
-proof fn output(s:Scan,j:usize,nt:usize,total:usize,i:usize)
-    requires checks(s,j,nt,total), crate::text::source(s.target),
-        i<s.target.graph@.len(), nt==s.target.names@.len(), nt>=3,
-        j<=nt+s.target.aux@.len()+i<total,
-    ensures crate::witness::judgment(s.target,i as int),
-    decreases total-j,
-{
-    let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
-        #[trigger] row(s,t,j,nt,total,n,u,used) && checks(t,(j+1) as usize,nt,total);
-    if j<nt+s.target.aux@.len()+i {
-        output(t,(j+1) as usize,nt,total,i);
-    } else {
-        assert(evidence(s,j,true,n,u,used,t.proj@));
-        let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
-            params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,true,
-                params,slots(s.proj@,true),t.proj@,e,used)
-                && crate::text::corresponds(s.target,j,true,st,e,n);
-        crate::text::output_meaning(s.target,i,j,st,e,n);
-    }
-}
-
-pub open spec fn judgments(t:Expected)->bool {
-    forall |i:usize| i<t.graph@.len() ==> #[trigger] crate::witness::judgment(t,i as int)
-}
-
 proof fn sound(b:Seq<u8>,target:Expected)
     requires accepted(b,target),
-    ensures expanded(target), judgments(target), crate::derivation::boards(target.graph@,target.goals@),
-        crate::derivation::established(target.graph@,target.goals@),
+    ensures expanded(target),
 {
     let nt=target.names@.len() as usize;
     let nh=target.rows@.len() as usize;
@@ -602,22 +543,6 @@ proof fn sound(b:Seq<u8>,target:Expected)
     let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
         && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,(nt+nh) as usize);
     expand_definitions(s,0,nt,(nt+nh) as usize,Seq::empty());
-    assert forall |i:usize| i<target.graph@.len() implies
-        #[trigger] crate::witness::judgment(target,i as int) by {
-        crate::text::output_index(target,i);
-        output(s,0,nt,(nt+nh) as usize,i);
-    }
-    crate::text::nonempty(target);
-    assert(crate::witness::judgment(target,0));
-    assert(target.graph.len()==target.graph@.len());
-    assert forall |j:int| 0<=j<target.graph@.len() implies ({
-        let n=#[trigger] target.graph@[j];
-        &&& n.op==target.goals@[j].op && crate::derivation::inputs(target.goals@,j,n)
-            && crate::derivation::arity(target.goals@[j],n.refs)
-        &&& crate::derivation::meaning(target.goals@[j])
-    }) by {
-        assert(crate::witness::judgment(target,(j as usize) as int));
-    }
 }
 
 proof fn link(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize)
@@ -637,12 +562,11 @@ impl<'a, 't> Scan<'a, 't> {
             r.is_ok() ==> i<total &&
               (checks(*final(self),(i+1) as usize,nt,total) ==> checks(*old(self),i,nt,total)),
     ))]
-    fn next<H: Host>(
+    fn next(
         &mut self,
         i: usize,
         nt: usize,
         total: usize,
-        host: &H,
         fuel: &mut usize,
         work: &mut [usize],
     ) -> Check<()> {
@@ -667,7 +591,12 @@ impl<'a, 't> Scan<'a, 't> {
             }
             0
         } else {
-            let mut st = host.state(stmt);
+            let mut st = State {
+                arena: Vec::new(),
+                stack: Vec::new(),
+                heap: Vec::new(),
+                hyp: None,
+            };
             let mut indices = [0usize; 64];
             let mut j = 0;
             #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -688,7 +617,6 @@ impl<'a, 't> Scan<'a, 't> {
                 &mut self.proj,
                 fuel,
                 work,
-                host,
             )?;
             self.target.compare(i, thm, &st, e, n, work)?;
             #[cfg(verus_keep_ghost)]
@@ -746,34 +674,24 @@ impl<'a, 't> Scan<'a, 't> {
     }
 }
 
-/// The order buffer initially holds term IDs sorted by name. It is checked
-/// before this function clears it and uses it for definition projections.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> accepted(bytes@,target) && judgments(target) && expanded(target)
+    ensures r.is_ok() ==> accepted(bytes@,target) && expanded(target)
         && crate::text::fixed(target)
-        && crate::board::generated(target)
         && crate::text::unique_names(target.names@)
-        && crate::derivation::boards(target.graph@,target.goals@)
-        && crate::derivation::established(target.graph@,target.goals@),
+        && crate::text::unique_names(target.labels@),
 ))]
-pub fn verify<'a, H: Host>(
-    bytes: &'a [u8],
-    target: Expected,
-    host: &H,
-    defs: Vec<Cursor<'a>>,
-    mut order: Vec<usize>,
-    work: &mut [usize],
-) -> Check<()> {
+pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) -> Check<()> {
     let nt = target.names.len();
     let nh = target.rows.len();
     if nt < 3 || target.bodies.len() != nt - 3 {
         return Err(crate::unify::MATCH);
     }
     let file = open(bytes, nt, nh)?;
-    target.check_source(&order)?;
+    let defs = Vec::new();
+    let mut order = target.check_source()?;
     // Reuse the checked permutation's allocation for the fresh projection table.
     order.clear();
-    if !defs.is_empty() || nt > usize::MAX - nh {
+    if nt > usize::MAX - nh {
         return Err(CODE);
     }
     let total = nt + nh;
@@ -792,165 +710,11 @@ pub fn verify<'a, H: Host>(
         decreases total-i,
     ))]
     while i < total {
-        scan.next(i, nt, total, host, &mut fuel, work)?;
+        scan.next(i, nt, total, &mut fuel, work)?;
         i += 1;
     }
     scan.finish(nt)?;
     #[cfg(verus_keep_ghost)]
     proof! {sound(bytes@,target);}
     Ok(())
-}
-
-#[cfg(verus_keep_ghost)]
-verus! {
-pub closed spec fn verified(t:Expected,spec:Seq<u8>,proof:Seq<u8>,counts:(usize,usize))->bool {
-    &&& t.source.0@==spec && spec.len()<=16777216 && proof.len()<=33554432
-    &&& t.rows@.len()==counts.0 && t.graph@.len()==counts.1
-    &&& 0<counts.1==t.goals@.len()<=4096 && counts.0==counts.1+t.aux@.len()
-    &&& accepted(proof,t) && judgments(t) && expanded(t)
-    &&& crate::text::fixed(t) && crate::board::generated(t)
-    &&& crate::text::unique_names(t.names@)
-    &&& crate::derivation::boards(t.graph@,t.goals@)
-    &&& crate::derivation::established(t.graph@,t.goals@)
-}
-
-pub closed spec fn rendered(graph:Seq<Node>,goals:Seq<Goal>,spec:Seq<u8>,proof:Seq<u8>,counts:(usize,usize))->bool {
-    exists |t:Expected| #[trigger] verified(t,spec,proof,counts)
-        && t.graph@==graph && t.goals@==goals
-}
-
-pub closed spec fn request(src:Seq<u8>,goal:Seq<u8>,spec:Seq<u8>,proof:Seq<u8>,counts:(usize,usize))->bool {
-    exists |t:Expected| #[trigger] verified(t,spec,proof,counts)
-        && input::source(src,t.graph@) && input::target(goal,t.goals@)
-}
-
-// The caller may parse independently. Neither the renderer's tables nor
-// the existential witness inside request need to be supplied by the caller.
-pub proof fn request_rows(src:Seq<u8>,goal:Seq<u8>,spec:Seq<u8>,proof:Seq<u8>,
-    counts:(usize,usize),p:Seq<Node>,d:Seq<Goal>)
-    requires request(src,goal,spec,proof,counts),input::source(src,p),input::target(goal,d),
-    ensures rendered(p,d,spec,proof,counts),derivation::established(p,d),
-        derivation::boards(p,d),p.len()==d.len()==counts.1,counts.1<=counts.0,
-{
-    let t=choose |t:Expected| #[trigger] verified(t,spec,proof,counts)
-        && input::source(src,t.graph@) && input::target(goal,t.goals@);
-    input::unique(src,goal,p,d,t.graph@,t.goals@);
-}
-
-// Each implication is independent. Only the source wiring selects a route.
-pub proof fn section_38_25(src:Seq<u8>,goal:Seq<u8>,spec:Seq<u8>,proof:Seq<u8>,
-    counts:(usize,usize),p:Seq<Node>,d:Seq<Goal>,k:int,j:int,w:u64)
-    requires request(src,goal,spec,proof,counts),input::source(src,p),input::target(goal,d),
-    ensures
-        derivation::interleaved_graph(p,k) ==> ({
-            &&& d[k+10].out==1u64<<42
-            &&& w<64 ==> (derivation::member(d,k+10,w)==(w%4==2 && w/4%4==2 && w/16==2))
-            &&& w<64 ==> (derivation::member(d,k+10,w)==(w==42))
-        }),
-        derivation::complement_graph(p,k) ==> ({
-            &&& d[k+12].out==((1u64<<21)|(1u64<<42))
-            &&& w<64 ==> (derivation::member(d,k+10,w)==(w/8+w%8==7))
-            &&& w<64 ==> (derivation::member(d,k+12,w)==(w/8+w%8==7 && w & (w>>1)==0))
-            &&& w<64 ==> (derivation::member(d,k+12,w)==(w==21 || w==42))
-        }),
-        derivation::directed_graph(p,k,j) ==> ({
-            let forward=p[j].y==32;
-            &&& d[j+1].out==(if forward {1u64<<42} else {1u64<<21})
-            &&& w<64 ==> (derivation::member(d,j+1,w)==(w/8+w%8==7 && w & (w>>1)==0
-                && (if forward {w/8>w%8} else {w/8<w%8})))
-            &&& w<64 ==> (derivation::member(d,j+1,w)==(if forward {w==42} else {w==21}))
-        }),
-        derivation::shifted_graph(p,k) ==> d[k+6].out==1 &&
-            d[k+5].out==(if p[k+1].x==42 {1u64<<42} else {(1u64<<40)|(1u64<<42)}),
-{
-    request_rows(src,goal,spec,proof,counts,p,d);
-    if derivation::interleaved_graph(p,k) {
-        derivation::interleaved_mask(p,d,k);
-        if w<64 {derivation::interleaved_rows(p,d,k,w);}
-    }
-    if derivation::complement_graph(p,k) {
-        derivation::complement_mask(p,d,k);
-        if w<64 {derivation::complement_rows(p,d,k,w);}
-    }
-    if derivation::directed_graph(p,k,j) {
-        derivation::directed_mask(p,d,k,j);
-        if w<64 {derivation::directed_rows(p,d,k,j,w);}
-    }
-    if derivation::shifted_graph(p,k) {derivation::shifted_counterexample(p,d,k);}
-}
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> rendered(graph@,goals@,spec@,bytes@,r.unwrap()),
-))]
-pub fn verify_rendered<H: Renderer>(
-    graph: &[Node],
-    goals: &[Goal],
-    spec: &[u8],
-    bytes: &[u8],
-    host: &H,
-    work: &mut [usize],
-) -> Check<(usize, usize)> {
-    if spec.len() > 16777216 || bytes.len() > 33554432 {
-        return Err("resource limit: selector file");
-    }
-    let tables = host.tables();
-    let mut submitted = Cursor(spec);
-    if spec.len() != tables.source.0.len()
-        || crate::text::eat(&mut submitted, tables.source.0).is_err()
-    {
-        return Err("selector MM0 mismatch");
-    }
-    let t = Expected {
-        source: Cursor(spec),
-        names: &tables.names,
-        bodies: &tables.bodies,
-        rows: &tables.rows,
-        graph,
-        goals,
-        aux: tables.aux,
-        hyp: tables.hyp,
-    };
-    let defs = Vec::with_capacity(tables.names.len());
-    verify(bytes, t, host, defs, tables.order, work)?;
-    let counts = (tables.rows.len(), graph.len());
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(ext_equal(spec@,tables.source.0@));
-        crate::text::nonempty(t);
-        crate::board::counts(t);
-        assert(verified(t,spec@,bytes@,counts));
-        assert(rendered(graph@,goals@,spec@,bytes@,counts));
-    }
-    Ok(counts)
-}
-
-/// Check all four caller buffers in a single invocation. Reconstruct only
-/// after parsing. Use the submitted specification for the proof scan.
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> request(src@,goal@,spec@,bytes@,r.unwrap()),
-))]
-pub fn verify_request<H: Renderer>(
-    src: &[u8],
-    goal: &[u8],
-    spec: &[u8],
-    bytes: &[u8],
-    work: &mut [usize],
-) -> Result<(usize, usize), Reject> {
-    let graph = match input::program(src) {
-        Ok(g) => g,
-        Err(e) => return Err(Reject::Source(e)),
-    };
-    let goals = match input::goals(goal) {
-        Ok(g) => g,
-        Err(e) => return Err(Reject::Goal(e)),
-    };
-    let host = match H::render(&graph, &goals) {
-        Ok(h) => h,
-        Err(e) => return Err(Reject::Render(e)),
-    };
-    match verify_rendered(&graph, &goals, spec, bytes, &host, work) {
-        Ok(counts) => Ok(counts),
-        Err(e) => Err(Reject::Check(e)),
-    }
 }

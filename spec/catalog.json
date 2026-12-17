@@ -8,7 +8,7 @@
     "38.24",
     "38.25"
   ],
-  "profile": "Octarcon-64 conditional MM0 v1",
+  "profile": "Omega64 program obligations for the MM0 successor",
   "opcodes": {
     "pinch": 1,
     "coherence": 2,
