@@ -1064,7 +1064,7 @@ fn output(t: Expected, i: usize, a: &[App], root: usize) -> Check<()> {
         return Err(MATCH);
     }
     let g = t.goals[i];
-    if matches!(g.op, 1..=3 | 5 | 15 | 16 | 18..=22 | 24..=29 | 32) {
+    if matches!(g.op, 1..=6 | 15..=22 | 24..=29 | 32) {
         return crate::board::verify(t, i, a, root);
     }
     if !matches!(g.op, 9..=14 | 23 | 30 | 31 | 33) {

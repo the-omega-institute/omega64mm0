@@ -211,11 +211,11 @@ input (0,0,1) into 35 with residues (2,3,0).
 These results require neither check_closed nor a native rule verdict.
 The MM0 conversions retain their board hypothesis. The file theorem
 does not establish the CLI parser, the origin of the name table, the
-meaning of count, eyes, shell, step and hit or general MM0 soundness.
+meaning of step and hit or general MM0 soundness.
 
 ### Board judgments
 
-For 1 through 3, 5, 15, 16, 18 through 22, 24 through 29 and 32
+For 1 through 6, 15 through 22, 24 through 29 and 32
 check all 64 applications of the
 output theorem. For a named result check its row and column, its
 definition body and both arguments, then compare the selected bit to
@@ -285,9 +285,15 @@ toggles bit w. When n plus the remaining length is below s, the selector is
 low. Start at (0,0) with no exchange. Emit reachable states in ascending w,
 descending j and ascending n, omitting the constant low cases. The names
 ct<i>n<serial> use the row and the zero-based declaration order in that row.
-Verus checks the first nonconstant residue and the increment with its
-crossing flag. The state encoding, name traversal and whole translation
-remain outside those contracts.
+The checker binds each arm to a strictly earlier definition or low.
+It checks the original pin or both inputs of each eyes union and its
+negation. For each live width the accepted tree starts at (0,0).
+By induction on the remaining input, the selected arm computes the
+parity of floor((n + remaining matches) / s). Crossing s adds one
+to the quotient. A pruned state has quotient zero. Above the last
+live width only low is valid. The checker independently compares the
+whole output with K0 digits on the resolved input. These statements
+use the supplied typed graph and the fixed interpretation of the gates.
 
 Use stripped MM0B v1 from mm0-rs compile -W -s. Only public definitions and
 single-hypothesis conversions are allowed. The CLI binds both streams to the

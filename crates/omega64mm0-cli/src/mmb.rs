@@ -165,6 +165,12 @@ mod tests {
             ("coherence $0 0 0", 0, 63, "low", "r0w63"),
             ("transpose $0 0 0", 1, 63, "transpose63", "transpose62"),
             ("transpose $0 0 0", 1, 56, "r0w63", "r0w62"),
+            ("count $0 0 0", 1, 0, "ct1n63", "ct1n62"),
+            ("count 18446744073709551615 0 0", 64, 7, "low", "high"),
+            ("eyes $0 0 0", 29, 0, "ct1n29", "ct1n28"),
+            ("eyes 17293822569102704640 0 0", 30, 5, "low", "high"),
+            ("shell $0 0 0", 0, 0, "ct1n2", "ct1n1"),
+            ("shell 63 0 0", 3, 2, "low", "high"),
             ("zoom $0 63 0", (1u64 << 63) + 127, 6, "r0w0", "high"),
             ("zoom $0 63 0", (1u64 << 63) + 127, 63, "r0w63", "r0w62"),
             ("cell $0 2 0", 25, 3, "r0w0", "high"),
@@ -265,6 +271,32 @@ mod tests {
                 assert_eq!(t.bodies[k], "b7");
                 altered[k] = Cursor(b"b6");
                 assert_eq!(check(&altered), Err(MATCH));
+            }
+            if col == 0 && matches!(graph[1].op, 4 | 6 | 17) {
+                let (from, to) = match graph[1].op {
+                    4 => ("r0w63", "r0w62"),
+                    6 => ("zero1d29", "zero1d28"),
+                    _ => ("r0w5", "r0w4"),
+                };
+                for (name, old, new) in [
+                    ("ct1n0", from, to),
+                    ("ct1n0", "t f", "f t"),
+                    ("ct1n1", "ct1n0", "low"),
+                    ("nz1d29", "r0w59", "r0w60"),
+                    ("zero1d29", "nz1d29", "nz1d28"),
+                ] {
+                    if graph[1].op != 6 && !name.starts_with("ct") {
+                        continue;
+                    }
+                    let k = t.names.iter().position(|s| s == name).unwrap() - 3;
+                    let changed = t.bodies[k].replacen(old, new, 1);
+                    assert_ne!(changed, t.bodies[k]);
+                    let mut altered = bodies.clone();
+                    altered[k] = Cursor(changed.as_bytes());
+                    if check(&altered) != Err(MATCH) {
+                        accepted.push(name);
+                    }
+                }
             }
             if col == 63 && matches!(graph[1].op, 22 | 24 | 32) {
                 for (name, from, to) in [

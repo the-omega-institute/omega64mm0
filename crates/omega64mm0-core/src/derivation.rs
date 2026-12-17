@@ -807,7 +807,7 @@ pub fn valid_lane_inputs(x: u64, y: u64, z: u64) -> bool {
     requires n<=64, base>=2, target<base,
     ensures r<=n, r==digits(original, base, n as int, target),
 ))]
-fn occurrences(original: u64, base: u64, n: u64, target: u64) -> u64 {
+pub(crate) fn occurrences(original: u64, base: u64, n: u64, target: u64) -> u64 {
     let mut w = original;
     let mut count = 0;
     let mut i = 0;

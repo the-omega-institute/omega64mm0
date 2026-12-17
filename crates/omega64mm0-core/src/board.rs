@@ -15,7 +15,7 @@ type Check<T> = Result<T, &'static str>;
 #[cfg(verus_keep_ghost)]
 verus! {
 pub open spec fn covered(op:u64)->bool {
-    mapped(op) || sum(op) || op==3 || op==15 || op==19 || op==21 || 25<=op<=29
+    mapped(op) || sum(op) || counted(op) || op==3 || op==15 || op==19 || op==21 || 25<=op<=29
 }
 
 spec fn pin(x:u64,edge:bool,w:u64)->Seq<u8> {
@@ -199,6 +199,7 @@ spec fn shifted(n:Node,g:Goal,w:u64)->Seq<u8> {
 
 spec fn cell(g:Goal,w:u64)->bool {
     if sum(g.op) {sum_cell(g,w)}
+    else if counted(g.op) {w==0 ==> k0::meaning(g)}
     else if mapped(g.op) {mapped_cell(g,w)}
     else if g.op==3 || g.op==15 || g.op==19 {
         (g.op==15 ==> g.x<64 && g.y & !g.x==0) && k0::at(g,w)
@@ -299,6 +300,7 @@ spec fn bit(t:Expected,i:usize,a:Seq<App>,j:int,w:u64)->bool {
         &&& 3<=id<t.bodies@.len()+3
         &&& witness::wire(t.names@[id as int].0@,i as u64,w)
         &&& if sum(g.op) {sum_gates(t,i,w,id as int)}
+            else if counted(g.op) {counter_gates(t,i,g,w,id as int)}
             else if mapped(g.op) {b==mapping(n,g.op,w)}
             else if g.op==3 {transpose_table(t,w) && b==transpose_body(n,w)}
             else if g.op==15 || g.op==19 {filtered(b,g,w)}
@@ -372,6 +374,7 @@ fn column(t: Expected, i: usize, a: &[App], j: usize, w: u64) -> Check<()> {
         match g.op {
             1 | 2 | 5 | 16 | 18 | 20 => map_bit(body, n, g, w)?,
             3 => transpose(t, body, n, g, w)?,
+            4 | 6 | 17 => counter(t, i, g, w, id)?,
             15 | 19 => predicate(body, g, w)?,
             22 | 24 | 32 => {
                 if g.op != n.op {
@@ -459,6 +462,8 @@ pub(crate) proof fn meaning(t:Expected,i:usize,a:Seq<App>,root:int)
         }
     } else if sum(op) {
         residue(g);
+    } else if counted(op) {
+        assert(k0::meaning(g));
     } else if mapped(op) {
         coordinates(t,i,a,root);
     } else {
@@ -800,6 +805,9 @@ enum Signal {
     Inverse(usize, u64),
     Parity(usize, u64),
     Carry(usize, u64),
+    Nonzero(usize, u64),
+    Zero(usize, u64),
+    Count(usize, u64),
 }
 
 #[cfg(verus_keep_ghost)]
@@ -814,6 +822,9 @@ spec fn name(s:Signal)->Seq<u8> {
         Signal::Inverse(i,w)=>indexed(seq![105u8,110u8,118u8],i,w),
         Signal::Parity(i,w)=>indexed(seq![112u8,97u8,114u8],i,w),
         Signal::Carry(i,w)=>indexed(seq![99u8,97u8,114u8,114u8,121u8],i,w),
+        Signal::Nonzero(i,j)=>seq![110u8,122u8]+text::decimal(i as u64)+seq![100u8]+text::decimal(j),
+        Signal::Zero(i,j)=>seq![122u8,101u8,114u8,111u8]+text::decimal(i as u64)+seq![100u8]+text::decimal(j),
+        Signal::Count(i,j)=>seq![99u8,116u8]+text::decimal(i as u64)+seq![110u8]+text::decimal(j),
     }
 }
 
@@ -826,31 +837,32 @@ spec fn valid(s:Signal)->bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> old(b).0@==tag@+text::decimal(row as u64)+seq![sep]+text::decimal(w)+final(b).0@,
+))]
+fn indexed_name(b: &mut Cursor, tag: &[u8], row: usize, sep: u8, w: u64) -> Check<()> {
+    eat(b, tag)?;
+    number(b, row as u64)?;
+    eat(b, &[sep])?;
+    number(b, w)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(b).0@,tag@+text::decimal(row as u64)+seq![sep]+text::decimal(w)+b.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires named(s),
     ensures r.is_ok() ==> old(b).0@==name(s)+final(b).0@,
 ))]
 fn identifier(b: &mut Cursor, s: Signal) -> Check<()> {
-    let (row, w) = match s {
-        Signal::Inverse(i, w) => {
-            eat(b, &[b'i', b'n', b'v'])?;
-            (i, w)
-        }
-        Signal::Parity(i, w) => {
-            eat(b, &[b'p', b'a', b'r'])?;
-            (i, w)
-        }
-        Signal::Carry(i, w) => {
-            eat(b, &[b'c', b'a', b'r', b'r', b'y'])?;
-            (i, w)
-        }
-        Signal::Pin(_, _, _) => return Err(MATCH),
-    };
-    number(b, row as u64)?;
-    eat(b, &[b'w'])?;
-    number(b, w)?;
-    #[cfg(verus_keep_ghost)]
-    proof! {assert(ext_equal(old(b).0@,name(s)+b.0@));}
-    Ok(())
+    match s {
+        Signal::Inverse(i, w) => indexed_name(b, &[b'i', b'n', b'v'], i, b'w', w),
+        Signal::Parity(i, w) => indexed_name(b, &[b'p', b'a', b'r'], i, b'w', w),
+        Signal::Carry(i, w) => indexed_name(b, &[b'c', b'a', b'r', b'r', b'y'], i, b'w', w),
+        Signal::Nonzero(i, j) => indexed_name(b, &[b'n', b'z'], i, b'd', j),
+        Signal::Zero(i, j) => indexed_name(b, &[b'z', b'e', b'r', b'o'], i, b'd', j),
+        Signal::Count(i, j) => indexed_name(b, &[b'c', b't'], i, b'n', j),
+        Signal::Pin(_, _, _) => Err(MATCH),
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1077,4 +1089,482 @@ fn add(t: Expected, i: usize, g: Goal, w: u64, id: usize) -> Check<()> {
     #[cfg(verus_keep_ghost)]
     proof! {carry(s,w);assert(sum_cell(g,w));}
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct Counter {
+    row: usize,
+    base: usize,
+    len: usize,
+    span: usize,
+    node: Node,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn counted(op:u64)->bool {op==4 || op==6 || op==17}
+
+spec fn length(op:u64)->usize {
+    if op==4 {64} else if op==6 {30} else {3}
+}
+
+spec fn zeros(t:Expected,i:usize,base:int,j:int)->bool {
+    let nz=Signal::Nonzero(i,j as u64);
+    let b=table(duplicate(t.graph@[i as int]),(2*j) as u64,(2*j+1) as u64,9);
+    &&& gate_at(t,base-60+2*j,nz,b)
+    &&& gate_at(t,base-59+2*j,Signal::Zero(i,j as u64),
+        prefix(name(nz))+seq![116u8,32u8,102u8,32u8,41u8])
+}
+
+spec fn sensor(c:Counter,j:int)->Signal {
+    if c.node.op==6 {Signal::Zero(c.row,j as u64)}
+    else {Signal::Pin(c.node.x,c.node.refs&1!=0,(if c.node.op==17 {j+3} else {j}) as u64)}
+}
+
+spec fn signal(i:usize,v:u64)->Signal {
+    if v==0 {Signal::Pin(0,false,0)} else {Signal::Count(i,(v-1) as u64)}
+}
+
+spec fn arm(i:usize,v:u64,flip:bool)->Seq<u8> {
+    let b=name(signal(i,v));
+    if flip {prefix(b)+seq![116u8,32u8,102u8,32u8,41u8]} else {leaf(b)}
+}
+
+spec fn transition(t:Expected,c:Counter,j:int,n:int,v:u64,a:u64,b:u64)->bool {
+    &&& a<v && b<v
+    &&& gate_at(t,c.base+v-1,signal(c.row,v),
+        pair(name(sensor(c,j)),arm(c.row,a,false),arm(c.row,b,n+1==c.span)))
+}
+
+// v is the one-based gate serial. Zero denotes the constant low.
+spec fn tree(t:Expected,c:Counter,j:int,n:int,v:u64)->bool
+    decreases c.len-j,
+{
+    if j>=c.len || n+c.len-j<c.span {v==0}
+    else {
+        exists |a:u64,b:u64| #[trigger] transition(t,c,j,n,v,a,b)
+            && tree(t,c,j+1,n,a)
+            && tree(t,c,j+1,if n+1==c.span {0} else {n+1},b)
+    }
+}
+
+spec fn counter_gates(t:Expected,i:usize,g:Goal,w:u64,id:int)->bool {
+    let op=g.op;
+    let n=t.graph@[i as int];
+    let body=t.bodies@[id-3].0@;
+    &&& n.op==op
+    &&& if (1u64<<w)>length(op) {body==leaf(pin(0,false,0))}
+        else {exists |c:Counter,v:u64| {
+            &&& c.node==n && c.row==i && c.len==length(op) && c.span==(1u64<<w)
+            &&& c.base+v<=id-w
+            &&& op==6 ==> forall |j:int| 0<=j<30 ==> #[trigger] zeros(t,i,c.base as int,j)
+            &&& #[trigger] tree(t,c,0,0,v)
+            &&& k0::meaning(g) ==> selects(t,c,0,0,v,source(g),set(g.out,w))
+            &&& body==leaf(name(signal(i,v)))
+        }}
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i<t.graph.len(),base>=60,
+    ensures r.is_ok() ==> forall |j:int| 0<=j<30 ==> #[trigger] zeros(t,i,base as int,j),
+))]
+fn zero_pairs(t: Expected, i: usize, base: usize) -> Check<()> {
+    let n = t.graph[i];
+    let mut j = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant j<=30,base>=60,i<t.graph.len(),n==t.graph@[i as int],
+            forall |k:int| 0<=k<j ==> #[trigger] zeros(t,i,base as int,k),
+        decreases 30-j,
+    ))]
+    while j < 30 {
+        let id = base - 60 + 2 * j;
+        let nz = Signal::Nonzero(i, j as u64);
+        let b = definition(t, id, nz)?;
+        let w = (2 * j) as u64;
+        select(
+            b,
+            Signal::Pin(n.x, n.refs & 1 != 0, w),
+            Signal::Pin(n.x, n.refs & 1 != 0, w + 1),
+            9,
+        )?;
+        invert(definition(t, id + 1, Signal::Zero(i, j as u64))?, nz)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let e=n.refs;
+            assert(((if e&1!=0 {3u64}else{0u64})&2!=0)==(e&1!=0)) by(bit_vector);
+            assert(((if e&1!=0 {3u64}else{0u64})&1!=0)==(e&1!=0)) by(bit_vector);
+            assert(zeros(t,i,base as int,j as int));
+        }
+        j += 1;
+    }
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r==signal(i,v),valid(r),
+))]
+fn counter_signal(i: usize, v: u64) -> Signal {
+    if v == 0 {
+        Signal::Pin(0, false, 0)
+    } else {
+        Signal::Count(i, v - 1)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> old(b).0@==arm(i,v,flip)+final(b).0@,
+))]
+fn counter_arm(b: &mut Cursor, i: usize, v: u64, flip: bool) -> Check<()> {
+    start(b, counter_signal(i, v))?;
+    if flip {
+        eat(b, &[b't', b' ', b'f', b' ', b')'])?;
+    } else {
+        eat(b, &[b'f', b' ', b't', b' ', b')'])?;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(b).0@,arm(i,v,flip)+b.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0<c.span<=64, j<c.len<=64, c.node.op==6 || c.node.op==4 || (c.node.op==17 && c.len==3),
+        n<c.span,n<=j,n+c.len-j>=c.span,
+        tree(t,c,j+1,n as int,a), tree(t,c,j+1,if n+1==c.span {0} else {n+1},b),
+    ensures r.is_ok() ==> tree(t,c,j as int,n as int,v),
+))]
+fn verify_transition(
+    t: Expected,
+    c: Counter,
+    j: usize,
+    n: usize,
+    v: u64,
+    a: u64,
+    b: u64,
+) -> Check<()> {
+    if v <= a || v <= b || v > usize::MAX as u64 || c.base > usize::MAX - v as usize {
+        return Err(MATCH);
+    }
+    let bit = if c.node.op == 6 {
+        Signal::Zero(c.row, j as u64)
+    } else {
+        Signal::Pin(
+            c.node.x,
+            c.node.refs & 1 != 0,
+            (if c.node.op == 17 { j + 3 } else { j }) as u64,
+        )
+    };
+    let body = definition(t, c.base + v as usize - 1, counter_signal(c.row, v))?;
+    let mut p = body;
+    start(&mut p, bit)?;
+    counter_arm(&mut p, c.row, a, false)?;
+    eat(&mut p, &[b' '])?;
+    counter_arm(&mut p, c.row, b, n + 1 == c.span)?;
+    eat(&mut p, &[b' ', b')'])?;
+    if !p.0.is_empty() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(body.0@,pair(name(sensor(c,j as int)),arm(c.row,a,false),arm(c.row,b,n+1==c.span))));
+        assert(transition(t,c,j as int,n as int,v,a,b));
+        assert(tree(t,c,j as int,n as int,v));
+    }
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn row(t:Expected,c:Counter,j:int,r:Seq<u64>,end:int)->bool {
+    forall |n:int| 0<=n<end && n<=j && n<c.span ==> tree(t,c,j,n,#[trigger] r[n])
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0<c.span<=64, j<c.len<=64, c.node.op==6 || c.node.op==4 || (c.node.op==17 && c.len==3),
+        row(t,c,j+1,next@,c.span as int),
+    ensures r.is_ok() ==> row(t,c,j as int,r.unwrap().0@,c.span as int),
+))]
+fn layer(
+    t: Expected,
+    c: Counter,
+    j: usize,
+    next: &[u64; 64],
+    first: u64,
+) -> Check<([u64; 64], u64)> {
+    let mut out = [0u64; 64];
+    let mut serial = first;
+    let mut n = crate::conversion::first_live(c.span, c.len - j);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall |k:int| 0<=k<n && k<=j && k<c.span implies tree(t,c,j as int,k,#[trigger] out@[k]) by {
+            assert(out@[k]==0);
+        }
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 0<c.span<=64, j<c.len<=64, c.node.op==6 || c.node.op==4 || (c.node.op==17 && c.len==3),
+            n<=c.span,n+c.len-j>=c.span,row(t,c,j+1,next@,c.span as int),row(t,c,j as int,out@,n as int),
+        decreases c.span-n,
+    ))]
+    while n < c.span && n <= j {
+        let (idx, _) = crate::conversion::increment(n, c.span);
+        if serial == u64::MAX {
+            return Err(MATCH);
+        }
+        serial += 1;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(tree(t,c,j+1,n as int,next@[n as int]));
+            assert(tree(t,c,j+1,idx as int,next@[idx as int]));
+        }
+        verify_transition(t, c, j, n, serial, next[n], next[idx])?;
+        out[n] = serial;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall |k:int| 0<=k<n+1 && k<=j && k<c.span implies tree(t,c,j as int,k,#[trigger] out@[k]) by {
+                if k==n {assert(out@[k]==serial);}
+            }
+        }
+        n += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(row(t,c,j as int,out@,c.span as int));}
+    Ok((out, serial))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 0<c.span<=64, 0<c.len<=64, c.node.op==6 || c.node.op==4 || (c.node.op==17 && c.len==3),
+    ensures r.is_ok() ==> tree(t,c,0,0,r.unwrap()),
+))]
+fn walk_counter(t: Expected, c: Counter, first: u64) -> Check<u64> {
+    let mut next = [0u64; 64];
+    let mut j = c.len;
+    let mut serial = first;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert forall |k:int| 0<=k<c.span && k<=j implies tree(t,c,j as int,k,#[trigger] next@[k]) by {
+            assert(next@[k]==0);
+        }
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 0<c.span<=64, j<=c.len<=64, c.node.op==6 || c.node.op==4 || (c.node.op==17 && c.len==3),
+            row(t,c,j as int,next@,c.span as int),
+        decreases j,
+    ))]
+    while j > 0 {
+        j -= 1;
+        let (out, last) = layer(t, c, j, &next, serial)?;
+        next = out;
+        serial = last;
+    }
+    Ok(next[0])
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires counted(g.op),
+    ensures r.is_ok() ==> k0::meaning(g),
+))]
+fn count_result(g: Goal) -> Check<()> {
+    use crate::derivation::occurrences;
+    let value = match g.op {
+        4 => occurrences(g.x, 2, 64, 1),
+        6 => occurrences(g.x, 4, 30, 0),
+        _ if g.x < 64 => occurrences(g.x / 8, 2, 3, 1),
+        _ => return Err(MATCH),
+    };
+    if value != g.out {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {reveal(k0::meaning);}
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn segments(len:int,s:int,limit:int)->int
+    decreases 2*len-s,
+{
+    if s<1 || s>len || s>=limit {0}
+    else {s*(len+1-s)+segments(len,s*2,limit)}
+}
+}
+
+// For each residue n < s the live rows range from n through len-s+n.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires len<=64,
+    ensures r.0==segments(len as int,1,65),r.1==segments(len as int,1,span as int),
+        r.1<=r.0,
+))]
+fn positions(len: usize, span: usize) -> (usize, u64) {
+    let mut s = 1usize;
+    let mut total = 0usize;
+    let mut first = 0u64;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 1<=s<=128, len<=64, first<=total<=s*4096,
+            total+segments(len as int,s as int,65)==segments(len as int,1,65),
+            first+segments(len as int,s as int,span as int)==segments(len as int,1,span as int),
+        decreases 128-s,
+    ))]
+    while s <= len {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(0<=s*(len+1-s)<=4096) by(nonlinear_arith) requires 1<=s<=len<=64;
+            if s>=span {assert(segments(len as int,s*2,span as int)==0);}
+        }
+        let size = s * (len + 1 - s);
+        if s < span {
+            first += size as u64;
+        }
+        total += size;
+        s *= 2;
+    }
+    (total, first)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i<t.graph.len(),counted(g.op),w<64,3<=id<t.bodies.len()+3,
+    ensures r.is_ok() ==> counter_gates(t,i,g,w,id as int) && cell(g,w),
+))]
+fn counter(t: Expected, i: usize, g: Goal, w: u64, id: usize) -> Check<()> {
+    let node = t.graph[i];
+    if node.op != g.op {
+        return Err(MATCH);
+    }
+    if w == 0 {
+        count_result(g)?;
+    }
+    let len = match g.op {
+        4 => 64,
+        6 => 30,
+        _ => 3usize,
+    };
+    let span = 1u64 << w;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(span>0) by(bit_vector) requires w<64,span==1u64<<w;}
+    let v = if span > len as u64 {
+        0
+    } else {
+        let (total, first) = positions(len, span as usize);
+        if id < w as usize || id - (w as usize) < total {
+            return Err(MATCH);
+        }
+        let base = id - w as usize - total;
+        if g.op == 6 {
+            if base < 60 {
+                return Err(MATCH);
+            }
+            zero_pairs(t, i, base)?;
+        }
+        let c = Counter {
+            row: i,
+            base,
+            len,
+            span: span as usize,
+            node,
+        };
+        let v = walk_counter(t, c, first)?;
+        if v > total as u64 {
+            return Err(MATCH);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if k0::meaning(g) {counter_root(t,c,v,g,w);}
+            assert(exists |d:Counter| d.node==node && d.row==i && d.len==len && d.span==span &&
+            d.base+v<=id-w && (g.op==6 ==> forall |j:int| 0<=j<30 ==> #[trigger] zeros(t,i,d.base as int,j))
+            && #[trigger] tree(t,d,0,0,v)
+            && (k0::meaning(g) ==> selects(t,d,0,0,v,source(g),set(g.out,w))));
+        }
+        v
+    };
+    let mut body = t.bodies[id - 3];
+    counter_arm(&mut body, i, v, false)?;
+    if !body.0.is_empty() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(t.bodies@[id-3].0@,leaf(name(signal(i,v)))));
+        assert(counter_gates(t,i,g,w,id as int));
+    }
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn radix(op:u64)->u64 {if op==6 {4} else {2}}
+spec fn wanted(op:u64)->u64 {if op==6 {0} else {1}}
+spec fn source(g:Goal)->u64 {if g.op==17 {(g.x/8) as u64} else {g.x}}
+
+// Read the selected arm of the actual transition. Only the crossing arm
+// exchanges the two arguments of its successor.
+spec fn selects(t:Expected,c:Counter,j:int,n:int,v:u64,x:u64,result:bool)->bool
+    decreases c.len-j,
+{
+    if j>=c.len || n+c.len-j<c.span {v==0 && !result}
+    else {
+        let d=radix(c.node.op);
+        let y=(x/d) as u64;
+        exists |a:u64,b:u64| #[trigger] transition(t,c,j,n,v,a,b)
+            && if x%d!=wanted(c.node.op) {selects(t,c,j+1,n,a,y,result)}
+               else if n+1==c.span {selects(t,c,j+1,0,b,y,!result)}
+               else {selects(t,c,j+1,n+1,b,y,result)}
+    }
+}
+
+proof fn digits_bound(x:u64,d:u64,h:int,target:u64)
+    requires h>=0,d>=2,
+    ensures 0<=k0::digits(x,d,h,target)<=h,
+    decreases h,
+{
+    if h>0 {digits_bound((x/d) as u64,d,h-1,target);}
+}
+
+proof fn counter_digit(t:Expected,c:Counter,j:int,n:int,v:u64,x:u64)
+    requires tree(t,c,j,n,v),0<=n<c.span,0<=j<=c.len,
+    ensures selects(t,c,j,n,v,x,
+        ((n+k0::digits(x,radix(c.node.op),c.len-j,wanted(c.node.op)))/(c.span as int))%2==1),
+    decreases c.len-j,
+{
+    let s=c.span as int;
+    let d=radix(c.node.op);
+    let target=wanted(c.node.op);
+    let k=k0::digits(x,d,c.len-j,target);
+    if j==c.len || n+c.len-j<s {
+        digits_bound(x,d,c.len-j,target);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse(n+k,s,0,n+k);
+    } else {
+        let (a,b)=choose |a:u64,b:u64| #[trigger] transition(t,c,j,n,v,a,b)
+            && tree(t,c,j+1,n,a)
+            && tree(t,c,j+1,if n+1==c.span {0} else {n+1},b);
+        let y=(x/d) as u64;
+        let tail=k0::digits(y,d,c.len-j-1,target);
+        if x%d!=target {
+            counter_digit(t,c,j+1,n,a,y);
+        } else if n+1==s {
+            counter_digit(t,c,j+1,0,b,y);
+            vstd::arithmetic::div_mod::lemma_div_plus_one(tail,s);
+            assert((((n+k)/s)%2==1)!=(tail/s%2==1));
+        } else {
+            counter_digit(t,c,j+1,n+1,b,y);
+        }
+        assert(selects(t,c,j,n,v,x,(n+k)/s%2==1));
+    }
+}
+
+proof fn counter_root(t:Expected,c:Counter,v:u64,g:Goal,w:u64)
+    requires tree(t,c,0,0,v),counted(g.op),k0::meaning(g),
+        c.node.op==g.op,c.len==length(g.op),w<64,c.span==(1u64<<w),
+    ensures selects(t,c,0,0,v,source(g),set(g.out,w)),
+{
+    reveal(k0::meaning);
+    let x=source(g);
+    assert(g.out==k0::digits(x,radix(g.op),c.len as int,wanted(g.op)));
+    vstd::bits::lemma_u64_pow2_no_overflow(w as nat);
+    vstd::bits::lemma_u64_shl_is_mul(1,w);
+    vstd::bits::lemma_u64_shr_is_div(g.out,w);
+    counter_digit(t,c,0,0,v,x);
+    let b=g.out>>w;
+    assert(b&1==b%2) by(bit_vector);
+}
 }
