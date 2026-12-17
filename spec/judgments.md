@@ -174,9 +174,22 @@ These checks also apply at bit 63. They supplement the independent
 normalization. For times and all four division operations the core also
 checks the entire ordered arithmetic sequence from bound inputs, including
 zero terms, restorations, quotient updates and both positive adjustments.
-For dot, spin, mulq, crt and tick the full recurrence is still external.
-The selected answer step, its result definitions, and the connection to
-the general mathematical specification still need separate proofs.
+For dot, spin and mulq, consume the signed products in lane order with
+the preceding accumulator. Require the negative weight of multiplier bit
+15 and the signs of the Hamilton table and conjugation. For crt consume
+the three weighted products and the division of their sum by 60. For
+tick require the complete division at each Euclidean iteration and the
+counter addition even on the last iteration. The next operands are the
+previous divisor and the remainder computed independently by modulo.
+
+For these ten operations, ordinary mod and crt use the penultimate step
+(the remainder before updating the quotient). The others use the last
+step. The result checker identifies the boundary in the ordered sequence,
+checks the word and all 64 applications of the actual conclusion against
+the supplied goal, and checks the referenced definition bodies against
+the exact add or sub table suffix with arguments f f t t. These checks
+prove conformance to the expansion rules. An end-to-end derivation of
+the mathematical judgments from those rules remains separate.
 
 ### Fixed wiring
 

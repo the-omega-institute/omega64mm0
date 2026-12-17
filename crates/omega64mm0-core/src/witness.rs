@@ -3,11 +3,25 @@ use crate::conversion::{word, App, Step};
 use crate::reader::Cursor;
 use crate::text::{Aux, Expected};
 use crate::unify::MATCH;
-use crate::{binds, Node};
+use crate::{binds, Goal, Node};
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 type Check<T> = Result<T, &'static str>;
+
+#[derive(Clone, Copy)]
+struct Accum {
+    at: usize,
+    value: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Factor {
+    x: u64,
+    mask: u64,
+    signed: bool,
+    negative: bool,
+}
 
 #[cfg(verus_keep_ghost)]
 verus! {
@@ -41,25 +55,35 @@ spec fn batch(a:Seq<Aux>,i:usize,n:Node,p:int,first:int,end:int)->bool {
     &&& forall |k:int| first<=k<end ==> #[trigger] step_at(a,i,first,k)
 }
 
-// Consume exactly the selected terms, including a zero add for y = 0.
-spec fn product(a:Seq<Aux>,x:u64,y:u64,k:u32,acc:u64,p:int,end:int)->bool
+spec fn unsigned(x:u64,y:u64)->Factor {
+    Factor {x,mask:y,signed:false,negative:false}
+}
+
+// The top bit of a signed multiplier has weight -2^15.
+spec fn product(a:Seq<Aux>,f:Factor,k:u32,acc:u64,p:int,last:Accum)->bool
     decreases 64-k,
 {
-    if k>=64 {p==end}
-    else if (y>>k)&1==1 || (y==0 && k==0) {
-        let term=if y==0 {0u64} else {x<<k};
-        let sum=((acc+term)%0x10000000000000000) as u64;
-        &&& 0<=p<end<=a.len()
-        &&& match a[p] { Aux::Calc(_,_,left,right,sub)=>left==acc && right==term && !sub,_=>false }
-        &&& product(a,x,y,(k+1) as u32,sum,p+1,end)
-    } else {product(a,x,y,(k+1) as u32,acc,p,end)}
+    if k>=64 {p==last.at && acc==last.value}
+    else if (f.mask>>k)&1==1 || (f.mask==0 && k==0) {
+        let term=if f.mask==0 {0u64} else {f.x<<k};
+        let sub=f.negative != (f.signed && k==15);
+        let sum=if sub {acc+0x10000000000000000-term} else {acc+term};
+        &&& 0<=p<last.at<=a.len()
+        &&& operation(a,p,acc,term,sub)
+        &&& product(a,f,(k+1) as u32,(sum%0x10000000000000000) as u64,p+1,last)
+    } else {product(a,f,(k+1) as u32,acc,p,last)}
 }
 
 spec fn group_ok(t:Expected,i:usize,p:int,f:int,end:int)->bool {
     let g=t.goals@[i as int];
     &&& batch(t.aux@,i,t.graph@[i as int],p,f,end)
-    &&& g.op==23 ==> product(t.aux@,g.x,g.y,0,0,f,end)
+    &&& g.op==13 ==> weighted(t.aux@,g,f,end)
+    &&& g.op==14 ==> g.y>0 && ticks(t.aux@,g.x,g.y,0,f,end)
+    &&& g.op==23 ==> (exists |last:Accum| last.at==end &&
+        #[trigger] product(t.aux@,unsigned(g.x,g.y),0,0,f,last))
     &&& (g.op==11 || g.op==12 || g.op==30 || g.op==31) ==> divided(t.aux@,g.op,g.x,g.y,f,end)
+    &&& (g.op==9 || g.op==10 || g.op==33) ==> (g.z<4 && (g.op==9 ==> g.z==0)
+        && lanes(t.aux@,g,0,Accum {at:f as usize,value:0},end))
 }
 
 spec fn row(t:Expected,i:usize,p:int,end:int)->bool {
@@ -146,59 +170,56 @@ fn references(a: &[Aux], i: usize, n: Node, p: usize, calc: bool) -> Check<usize
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires first<=end<=a.len(),
-    ensures r.is_ok() ==> product(a@,x,y,0,0,first as int,end as int),
+    requires start.at<=end<=a.len(),
+    ensures r.is_ok() ==> start.at<=r.unwrap().at<=end &&
+        product(a@,f,0,start.value,start.at as int,r.unwrap()),
 ))]
-fn multiplication(a: &[Aux], x: u64, y: u64, first: usize, end: usize) -> Check<()> {
-    let mut p = first;
-    let mut acc = 0u64;
+fn multiplication(a: &[Aux], f: Factor, start: Accum, end: usize) -> Check<Accum> {
+    let mut p = start.at;
+    let mut acc = start.value;
     let mut k = 0u32;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant k<=64, first<=p<=end<=a.len(),
-            product(a@,x,y,k,acc,p as int,end as int)
-                ==> product(a@,x,y,0,0,first as int,end as int),
+        invariant k<=64, start.at<=p<=end<=a.len(),
+            forall |last:Accum| p<=last.at<=end && #[trigger] product(a@,f,k,acc,p as int,last)
+                ==> product(a@,f,0,start.value,start.at as int,last),
         decreases 64-k,
     ))]
     while k < 64 {
-        if (y >> k) & 1 == 1 || (y == 0 && k == 0) {
-            let term = if y == 0 { 0 } else { x << k };
+        if (f.mask >> k) & 1 == 1 || (f.mask == 0 && k == 0) {
+            let term = if f.mask == 0 { 0 } else { f.x << k };
+            let sub = f.negative != (f.signed && k == 15);
             if p >= end {
                 return Err(MATCH);
             }
-            match a[p] {
-                Aux::Calc(_, _, left, right, false) => {
-                    if left != acc || right != term {
-                        return Err(MATCH);
-                    }
-                }
-                _ => return Err(MATCH),
-            }
-            let next = acc.wrapping_add(term);
+            operation_at(a, p, acc, term, sub)?;
+            let next = word(acc, term, sub).value;
             #[cfg(verus_keep_ghost)]
             proof! {
-                assert(next==(acc+term)%0x10000000000000000);
-                reveal_with_fuel(product,2);
-                assert(product(a@,x,y,(k+1) as u32,next,p+1,end as int)
-                    ==> product(a@,x,y,k,acc,p as int,end as int));
+                assert(next==(if sub {acc+0x10000000000000000-term} else {acc+term})%0x10000000000000000);
+                assert forall |last:Accum| p<last.at<=end && #[trigger] product(a@,f,(k+1) as u32,next,p+1,last)
+                    implies product(a@,f,0,start.value,start.at as int,last) by {
+                    reveal_with_fuel(product,2);
+                    assert(product(a@,f,k,acc,p as int,last));
+                }
             }
             acc = next;
             p += 1;
         } else {
             #[cfg(verus_keep_ghost)]
             proof! {
-                reveal_with_fuel(product,2);
-                assert(product(a@,x,y,(k+1) as u32,acc,p as int,end as int)
-                    ==> product(a@,x,y,k,acc,p as int,end as int));
+                assert forall |last:Accum| p<=last.at<=end && #[trigger] product(a@,f,(k+1) as u32,acc,p as int,last)
+                    implies product(a@,f,0,start.value,start.at as int,last) by {
+                    reveal_with_fuel(product,2);
+                    assert(product(a@,f,k,acc,p as int,last));
+                }
             }
         }
         k += 1;
     }
-    if p != end {
-        return Err(MATCH);
-    }
+    let last = Accum { at: p, value: acc };
     #[cfg(verus_keep_ghost)]
-    proof! {assert(product(a@,x,y,64,acc,p as int,end as int));}
-    Ok(())
+    proof! {assert(product(a@,f,64,acc,p as int,last));}
+    Ok(last)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -240,10 +261,35 @@ fn group(t: Expected, i: usize, p: usize) -> Check<usize> {
     }
     if n.op == 23 {
         let g = t.goals[i];
-        multiplication(a, g.x, g.y, first, at)?;
+        let factor = Factor {
+            x: g.x,
+            mask: g.y,
+            signed: false,
+            negative: false,
+        };
+        let last = multiplication(
+            a,
+            factor,
+            Accum {
+                at: first,
+                value: 0,
+            },
+            at,
+        )?;
+        if last.at != at {
+            return Err(MATCH);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! { assert(product(a@,unsigned(g.x,g.y),0,0,first as int,last)); }
     } else if matches!(n.op, 11 | 12 | 30 | 31) {
         let g = t.goals[i];
         division(a, g.op, g.x, g.y, first, at)?;
+    } else if matches!(n.op, 9 | 10 | 33) {
+        quaternion(a, t.goals[i], first, at)?;
+    } else if n.op == 13 {
+        crt(a, t.goals[i], first, at)?;
+    } else if n.op == 14 {
+        clock(a, t.goals[i], first, at)?;
     }
     #[cfg(verus_keep_ghost)]
     proof! {assert(group_ok(t,i,p as int,first as int,at as int));}
@@ -395,7 +441,7 @@ pub(crate) closed spec fn wired(t:Expected,j:int,a:Seq<App>,root:int)->bool {
                 &&& referenced(t.names@,a,root,src,t.goals@[src as int].out,64)
             }
         }
-    } else {true}
+    } else {result(t,(j-t.aux@.len()) as usize,a,root)}
 }
 }
 
@@ -455,7 +501,7 @@ fn reference(names: &[Cursor], a: &[App], root: usize, src: u64, value: u64) -> 
 ))]
 pub(crate) fn columns(t: Expected, j: usize, a: &[App], root: usize) -> Check<()> {
     if j >= t.aux.len() {
-        return Ok(());
+        return output(t, j - t.aux.len(), a, root);
     }
     match t.aux[j] {
         Aux::Calc(_, _, x, y, sub) => {
@@ -569,17 +615,26 @@ fn operation_at(a: &[Aux], p: usize, x: u64, y: u64, sub: bool) -> Check<()> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(res =>
     requires first<=end<=a.len(),0<steps<=64,
-    ensures res.is_ok() ==> trials(a@,x,0,y,steps as int,first as int,end as int,inc),
+    ensures res.is_ok() ==> first<=res.unwrap().at<=end &&
+        trials(a@,x,0,y,steps as int,first as int,res.unwrap().at as int,inc),
 ))]
-fn divide(a: &[Aux], x: u64, y: u64, steps: u32, first: usize, end: usize, inc: bool) -> Check<()> {
+fn divide(
+    a: &[Aux],
+    x: u64,
+    y: u64,
+    steps: u32,
+    first: usize,
+    end: usize,
+    inc: bool,
+) -> Check<Accum> {
     let mut r = x;
     let mut q = 0u64;
     let mut p = first;
     let mut k = steps;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant p<=end<=a.len(),k<=steps<=64,
-            trials(a@,r,q,y,k as int,p as int,end as int,inc)
-                ==> trials(a@,x,0,y,steps as int,first as int,end as int,inc),
+        invariant first<=p<=end<=a.len(),k<=steps<=64,
+            forall |stop:int| p<=stop<=end && #[trigger] trials(a@,r,q,y,k as int,p as int,stop,inc)
+                ==> trials(a@,x,0,y,steps as int,first as int,stop,inc),
         decreases k,
     ))]
     while k > 0 {
@@ -603,9 +658,12 @@ fn divide(a: &[Aux], x: u64, y: u64, steps: u32, first: usize, end: usize, inc: 
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(sum==(q+digit)%0x10000000000000000);
-            reveal_with_fuel(trials,2);
-            assert(trials(a@,next,sum,y,k-1,add+1,end as int,inc)
-                ==> trials(a@,r,q,y,k as int,p as int,end as int,inc));
+            assert forall |stop:int| add+1<=stop<=end &&
+                #[trigger] trials(a@,next,sum,y,k-1,add+1,stop,inc)
+                implies trials(a@,x,0,y,steps as int,first as int,stop,inc) by {
+                reveal_with_fuel(trials,2);
+                assert(trials(a@,r,q,y,k as int,p as int,stop,inc));
+            }
         }
         p = add + 1;
         k -= 1;
@@ -613,23 +671,23 @@ fn divide(a: &[Aux], x: u64, y: u64, steps: u32, first: usize, end: usize, inc: 
         r = next;
     }
     if inc {
-        if end - p != 1 {
+        if end == p {
             return Err(MATCH);
         }
         operation_at(a, p, r, 1, false)?;
-    } else if p != end {
-        return Err(MATCH);
     }
+    let at = if inc { p + 1 } else { p };
     #[cfg(verus_keep_ghost)]
-    proof! {assert(trials(a@,r,q,y,0,p as int,end as int,inc));}
-    Ok(())
+    proof! {assert(trials(a@,r,q,y,0,p as int,at as int,inc));}
+    Ok(Accum { at, value: r })
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires first<=end<=a.len(),
-    ensures r.is_ok() ==> divided(a@,op,x,y,first as int,end as int),
+    ensures r.is_ok() ==> first<=r.unwrap().at<=end &&
+        divided(a@,op,x,y,first as int,r.unwrap().at as int),
 ))]
-fn division(a: &[Aux], op: u64, x: u64, y: u64, first: usize, end: usize) -> Check<()> {
+fn division_prefix(a: &[Aux], op: u64, x: u64, y: u64, first: usize, end: usize) -> Check<Accum> {
     if y == 0 {
         return Err(MATCH);
     }
@@ -649,4 +707,392 @@ fn division(a: &[Aux], op: u64, x: u64, y: u64, first: usize, end: usize) -> Che
     }
     let steps = if m > n { m - n + 1 } else { 1 };
     divide(a, initial, y, steps, p, end, op == 12)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first<=end<=a.len(),
+    ensures r.is_ok() ==> divided(a@,op,x,y,first as int,end as int),
+))]
+fn division(a: &[Aux], op: u64, x: u64, y: u64, first: usize, end: usize) -> Check<()> {
+    if division_prefix(a, op, x, y, first, end)?.at != end {
+        return Err(MATCH);
+    }
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn component(g:Goal,i:u64)->Factor {
+    let j=i^g.z;
+    let x=(g.x>>((16*(3-i)) as u64)) as i16;
+    let y=(g.y>>((16*(3-j)) as u64)) & 65535;
+    let reverse=i!=0 && j!=0 && (i==j || (i==1 && j==3) || (i==2 && j==1) || (i==3 && j==2));
+    Factor {x:(x as i64) as u64,mask:y,signed:true,negative:reverse!=(g.op!=33 && i!=0)}
+}
+
+spec fn lanes(a:Seq<Aux>,g:Goal,i:u64,start:Accum,end:int)->bool
+    decreases 4-i,
+{
+    if i>=4 {start.at==end}
+    else {
+        exists |next:Accum| start.at<=next.at<=end &&
+            #[trigger] product(a,component(g,i),0,start.value,start.at as int,next)
+            && lanes(a,g,(i+1) as u64,next,end)
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(f =>
+    requires g.z<4,i<4,
+    ensures f==component(g,i),
+))]
+fn lane(g: Goal, i: u64) -> Factor {
+    let z = g.z;
+    let j = i ^ z;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(j<4) by(bit_vector) requires i<4, z<4, j==i^z;}
+    let x = (g.x >> (16 * (3 - i))) as i16;
+    let mask = (g.y >> (16 * (3 - j))) & 65535;
+    let reverse = i != 0
+        && j != 0
+        && (i == j || (i == 1 && j == 3) || (i == 2 && j == 1) || (i == 3 && j == 2));
+    Factor {
+        x: x as i64 as u64,
+        mask,
+        signed: true,
+        negative: reverse != (g.op != 33 && i != 0),
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first<=end<=a.len(),
+    ensures r.is_ok() ==> g.z<4 && (g.op==9 ==> g.z==0) &&
+        lanes(a@,g,0,Accum {at:first,value:0},end as int),
+))]
+fn quaternion(a: &[Aux], g: Goal, first: usize, end: usize) -> Check<()> {
+    if g.z >= 4 || (g.op == 9 && g.z != 0) {
+        return Err(MATCH);
+    }
+    let mut s = Accum {
+        at: first,
+        value: 0,
+    };
+    let mut i = 0u64;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=4, g.z<4, s.at<=end<=a.len(),
+            lanes(a@,g,i,s,end as int) ==> lanes(a@,g,0,Accum {at:first,value:0},end as int),
+        decreases 4-i,
+    ))]
+    while i < 4 {
+        let f = lane(g, i);
+        let next = multiplication(a, f, s, end)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            reveal_with_fuel(lanes,2);
+            if lanes(a@,g,(i+1) as u64,next,end as int) {
+                assert(exists |t:Accum| s.at<=t.at<=end &&
+                    #[trigger] product(a@,component(g,i),0,s.value,s.at as int,t)
+                    && lanes(a@,g,(i+1) as u64,t,end as int));
+                assert(lanes(a@,g,i,s,end as int));
+            }
+        }
+        s = next;
+        i += 1;
+    }
+    if s.at != end {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(lanes(a@,g,i,s,end as int));}
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn weighted(a:Seq<Aux>,g:Goal,first:int,end:int)->bool {
+    &&& g.x<3 && g.y<4 && g.z<5
+    &&& exists |x:Accum,y:Accum,z:Accum|
+        #[trigger] product(a,unsigned(g.x,40),0,0,first,x)
+        && #[trigger] product(a,unsigned(g.y,45),0,x.value,x.at as int,y)
+        && #[trigger] product(a,unsigned(g.z,36),0,y.value,y.at as int,z)
+        && divided(a,31,z.value,60,z.at as int,end)
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first<=end<=a.len(),
+    ensures r.is_ok() ==> weighted(a@,g,first as int,end as int),
+))]
+fn crt(a: &[Aux], g: Goal, first: usize, end: usize) -> Check<()> {
+    if g.x >= 3 || g.y >= 4 || g.z >= 5 {
+        return Err(MATCH);
+    }
+    let zero = Accum {
+        at: first,
+        value: 0,
+    };
+    let x = multiplication(
+        a,
+        Factor {
+            x: g.x,
+            mask: 40,
+            signed: false,
+            negative: false,
+        },
+        zero,
+        end,
+    )?;
+    let y = multiplication(
+        a,
+        Factor {
+            x: g.y,
+            mask: 45,
+            signed: false,
+            negative: false,
+        },
+        x,
+        end,
+    )?;
+    let z = multiplication(
+        a,
+        Factor {
+            x: g.z,
+            mask: 36,
+            signed: false,
+            negative: false,
+        },
+        y,
+        end,
+    )?;
+    division(a, 31, z.value, 60, z.at, end)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(product(a@,unsigned(g.x,40),0,0,first as int,x));
+        assert(product(a@,unsigned(g.y,45),0,x.value,x.at as int,y));
+        assert(product(a@,unsigned(g.z,36),0,y.value,y.at as int,z));
+    }
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn ticks(a:Seq<Aux>,x:u64,y:u64,n:u64,p:int,end:int)->bool
+    decreases y,
+{
+    if y==0 { p==end }
+    else {
+        n<u64::MAX && exists |at:int| p<=at<end && #[trigger] divided(a,31,x,y,p,at)
+            && operation(a,at,n,1,false)
+            && ticks(a,y,x%y,(n+1) as u64,at+1,end)
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first<=end<=a.len(),
+    ensures r.is_ok() ==> g.y>0 && ticks(a@,g.x,g.y,0,first as int,end as int),
+))]
+fn clock(a: &[Aux], g: Goal, first: usize, end: usize) -> Check<()> {
+    let mut x = g.x;
+    let mut y = g.y;
+    let mut p = first;
+    let mut n = 0u64;
+    if y == 0 {
+        return Err(MATCH);
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant first<=p<=end<=a.len(),g.y>0,
+            ticks(a@,x,y,n,p as int,end as int) ==> ticks(a@,g.x,g.y,0,first as int,end as int),
+        decreases y,
+    ))]
+    while y != 0 {
+        let rem = division_prefix(a, 31, x, y, p, end)?;
+        if rem.at >= end || rem.value != x % y || n == u64::MAX {
+            return Err(MATCH);
+        }
+        operation_at(a, rem.at, n, 1, false)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if ticks(a@,y,x%y,(n+1) as u64,rem.at+1,end as int) {
+                reveal_with_fuel(ticks,2);
+                assert(exists |at:int| p<=at<end && #[trigger] divided(a@,31,x,y,p as int,at)
+                    && operation(a@,at,n,1,false)
+                    && ticks(a@,y,x%y,(n+1) as u64,at+1,end as int));
+                assert(ticks(a@,x,y,n,p as int,end as int));
+            }
+        }
+        p = rem.at + 1;
+        n += 1;
+        x = y;
+        y = rem.value;
+    }
+    if p != end {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ticks(a@,x,0,n,p as int,end as int));}
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn owner(x:Aux)->usize {
+    match x {Aux::Link(i,_)=>i,Aux::Calc(i,_,_,_,_)=>i}
+}
+
+spec fn result_step(a:Seq<Aux>,i:usize,op:u64,end:int,s:Step)->bool {
+    let rem=op==13 || op==31;
+    let k=if rem {end-2} else {end-1};
+    &&& 0<=k<end<=a.len()
+    &&& end==a.len() || owner(a[end])>i
+    &&& match a[end-1] { Aux::Calc(r,_,_,_,_)=>r==i, _=>false }
+    &&& owner(a[k])==i && operation(a,k,s.a,s.b,s.sub)
+    &&& crate::conversion::complete(s)
+}
+
+spec fn projection(b:Seq<u8>,sub:bool,d:int)->bool {
+    let sign=if sub {seq![115u8,117u8,98u8]} else {seq![97u8,100u8,100u8]};
+    b==seq![40u8,32u8]+sign+
+        seq![(48+d/4) as u8,(48+d/2%2) as u8,(48+d%2) as u8]
+        +seq![32u8,102u8,32u8,102u8,32u8,116u8,32u8,116u8,32u8,41u8]
+}
+
+spec fn projections(b:Seq<Cursor>,a:Seq<App>,root:int,s:Step,n:int)->bool {
+    &&& board(a,root)
+    &&& forall |k:int| 0<=k<n ==> ({
+        let i=#[trigger] a[root].args@[k];
+        let id=a[i as int].id;
+        let w=k as u32;
+        let d=4*((s.a>>w)&1)+2*((s.b>>w)&1)+((s.incoming>>w)&1);
+        &&& i<root && 3<=id<b.len()+3
+        &&& projection(b[id-3].0@,s.sub,d)
+    })
+}
+
+spec fn result(t:Expected,i:usize,a:Seq<App>,root:int)->bool {
+    &&& i<t.goals@.len()
+    &&& arithmetic(t.goals@[i as int].op) ==> ({
+        let g=t.goals@[i as int];
+        &&& referenced(t.names@,a,root,i as u64,g.out,64)
+        &&& exists |end:int,s:Step| #[trigger] result_step(t.aux@,i,g.op,end,s)
+            && g.out==s.value && projections(t.bodies@,a,root,s,64)
+    })
+}
+}
+
+// A scheduled row's last operation writes the answer, except for
+// ordinary remainders, which precede the last quotient update.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> result_step(a@,i,op,r.unwrap().0 as int,r.unwrap().1),
+))]
+fn answer(a: &[Aux], i: usize, op: u64) -> Check<(usize, Step)> {
+    let mut lo = 0;
+    let mut end = a.len();
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant lo<=end<=a.len(),end==a.len() || owner(a@[end as int])>i,
+        decreases end-lo,
+    ))]
+    while lo < end {
+        let m = lo + (end - lo) / 2;
+        let row = match a[m] {
+            Aux::Calc(r, _, _, _, _) => r,
+            Aux::Link(r, _) => r,
+        };
+        if row <= i {
+            lo = m + 1;
+        } else {
+            end = m;
+        }
+    }
+    let back = if op == 13 || op == 31 { 2 } else { 1 };
+    if end < back {
+        return Err(MATCH);
+    }
+    match a[end - 1] {
+        Aux::Calc(r, _, _, _, _) => {
+            if r != i {
+                return Err(MATCH);
+            }
+        }
+        _ => return Err(MATCH),
+    }
+    if let Aux::Calc(r, _, x, y, sub) = a[end - back] {
+        if r == i {
+            return Ok((end, word(x, y, sub)));
+        }
+    }
+    Err(MATCH)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires d<8,
+    ensures r.is_ok() ==> projection(input.0@,sub,d as int),
+))]
+fn project(input: Cursor, sub: bool, d: u8) -> Check<()> {
+    let mut b = input;
+    crate::text::eat(&mut b, &[b'(', b' '])?;
+    if sub {
+        crate::text::eat(&mut b, &[b's', b'u', b'b'])?;
+    } else {
+        crate::text::eat(&mut b, &[b'a', b'd', b'd'])?;
+    }
+    crate::text::eat(&mut b, &[b'0' + d / 4, b'0' + d / 2 % 2, b'0' + d % 2])?;
+    crate::text::eat(
+        &mut b,
+        &[b' ', b'f', b' ', b'f', b' ', b't', b' ', b't', b' ', b')'],
+    )?;
+    if !b.0.is_empty() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let sign=if sub {seq![115u8,117u8,98u8]} else {seq![97u8,100u8,100u8]};
+        assert(ext_equal(input.0@,seq![40u8,32u8]+sign+
+            seq![(48+d/4) as u8,(48+d/2%2) as u8,(48+d%2) as u8]
+            +seq![32u8,102u8,32u8,102u8,32u8,116u8,32u8,116u8,32u8,41u8]));
+    }
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> result(t,i,a@,root as int),
+))]
+fn output(t: Expected, i: usize, a: &[App], root: usize) -> Check<()> {
+    if i >= t.goals.len() {
+        return Err(MATCH);
+    }
+    let g = t.goals[i];
+    if !matches!(g.op, 9..=14 | 23 | 30 | 31 | 33) {
+        return Ok(());
+    }
+    let (_end, s) = answer(t.aux, i, g.op)?;
+    if g.out != s.value {
+        return Err(MATCH);
+    }
+    reference(t.names, a, root, i as u64, g.out)?;
+    let mut w = 0u32;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant w<=64,crate::conversion::complete(s),
+            projections(t.bodies@,a@,root as int,s,w as int),
+        decreases 64-w,
+    ))]
+    while w < 64 {
+        let h = a[root].args[w as usize];
+        if h >= root {
+            return Err(MATCH);
+        }
+        let id = a[h].id;
+        if id < 3 || id - 3 >= t.bodies.len() {
+            return Err(MATCH);
+        }
+        let (d, _) = s.position(w).ok_or(MATCH)?;
+        project(t.bodies[id - 3], s.sub, d)?;
+        w += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(exists |end:int,st:Step| #[trigger] result_step(t.aux@,i,g.op,end,st)
+            && g.out==st.value && projections(t.bodies@,a@,root as int,st,64));
+    }
+    Ok(())
 }

@@ -34,9 +34,10 @@ The core checks each bit signature and matches output theorem names to
 the supplied program nodes. It checks link names against earlier references
 and recomputes each named arithmetic residue. The [witness checker](crates/omega64mm0-core/src/witness.rs)
 checks both the ordered reference obligations and all 64 actual columns of
-each link and arithmetic conversion. It checks the full schedule for times,
-div, mod, quot and rem. The remaining arithmetic recurrences, choice of
-result and full translation still need proofs.
+each link and arithmetic conversion. It checks the schedule of all ten traced
+operations and binds their selected steps to the actual result applications
+and definition bodies. Deriving the mathematical judgments from those
+expansions and verifying the other translations remain open.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.

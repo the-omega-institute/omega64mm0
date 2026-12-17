@@ -159,6 +159,7 @@ mod tests {
     use super::*;
     #[test]
     fn full_auxiliary_schedule_at_word_and_division_boundaries() {
+        let mut accepted = Vec::new();
         for (source, out) in [
             ("times 7 0 0", 0),
             ("times 3 9223372036854775808 0", 1u64 << 63),
@@ -168,6 +169,11 @@ mod tests {
             ("quot 1 7 0", 0),
             ("rem 12 4 0", 4),
             ("rem 1 18446744073709551615 0", 1),
+            ("dot 32768 32768 0", 1073741824),
+            ("spin 1 1 0", 1),
+            ("mulq 1 1 0", u64::MAX),
+            ("crt 1 3 0", 55),
+            ("tick 55 34 0", 8),
         ] {
             let graph = crate::program(source).unwrap();
             let goals = crate::goals(&format!("{source} {out}")).unwrap();
@@ -197,8 +203,97 @@ mod tests {
             bad.source = Cursor(edited.as_bytes());
             bad.aux = &t.aux[..last];
             bad.rows = &truncated;
-            assert_eq!(bad.check_source(), Err(MATCH), "{source}");
+            if bad.check_source() != Err(MATCH) {
+                accepted.push(source);
+            }
         }
+        assert!(accepted.is_empty(), "{accepted:?}");
+    }
+
+    #[test]
+    fn result_definitions_must_project_the_selected_step() {
+        let mut accepted = vec![];
+        for (source, out) in [
+            ("div 17 5 0", 3),
+            ("mod 17 5 0", 2),
+            ("quot 17 5 0", 3),
+            ("rem 17 5 0", 2),
+            ("times 3 3 0", 9),
+            ("dot 32768 32768 0", 1073741824),
+            ("spin 1 1 0", 1),
+            ("mulq 1 1 0", u64::MAX),
+            ("crt 1 3 0", 55),
+            ("tick 55 34 0", 8),
+        ] {
+            let graph = crate::program(source).unwrap();
+            let goals = crate::goals(&format!("{source} {out}")).unwrap();
+            let t = Target::new(&graph, &goals).unwrap();
+            let names = views(&t.names);
+            let mut bodies = views(&t.bodies);
+            let rows = views(&t.rows);
+            let mut st = State {
+                arena: vec![
+                    App {
+                        id: 0,
+                        args: vec![],
+                    },
+                    App {
+                        id: 1,
+                        args: vec![],
+                    },
+                    App {
+                        id: 2,
+                        args: vec![0; 64],
+                    },
+                ],
+                stack: vec![],
+                heap: vec![],
+                hyp: Some(2),
+            };
+            for w in 0..64 {
+                let id = t
+                    .names
+                    .iter()
+                    .position(|s| s == &format!("r0w{w}"))
+                    .unwrap();
+                let bit = ((out >> w) & 1) as usize;
+                st.arena.push(App {
+                    id,
+                    args: vec![bit, 1 - bit],
+                });
+            }
+            let last = st.arena[66].id - 3;
+            st.arena.push(App {
+                id: 2,
+                args: (3..67).collect(),
+            });
+            let check = |table: &[Cursor]| {
+                let spec = Expected {
+                    source: Cursor(t.text.as_bytes()),
+                    preamble: Cursor(t.text.split_once("def low").unwrap().0.as_bytes()),
+                    names: &names,
+                    bodies: table,
+                    rows: &rows,
+                    graph: &graph,
+                    goals: &goals,
+                    aux: &t.aux,
+                    hyp: Cursor(t.hyp.as_bytes()),
+                };
+                spec.compare(names.len() + t.aux.len(), true, &st, 67, 0, &mut [0; 128])
+            };
+            assert_eq!(check(&bodies), Ok(()), "{source}");
+            // Both operations have the same low digit, independent of the flag.
+            let replacement = t.bodies[last]
+                .replace("add", "tmp")
+                .replace("sub", "add")
+                .replace("tmp", "sub");
+            assert_ne!(replacement, t.bodies[last]);
+            bodies[last] = Cursor(replacement.as_bytes());
+            if check(&bodies) != Err(MATCH) {
+                accepted.push(source);
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:?}");
     }
 
     #[test]
