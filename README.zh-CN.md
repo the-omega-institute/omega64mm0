@@ -111,7 +111,9 @@ matching_suffix 从最高位向最低位证明逐点一致推出整字相等。�
 
 [整字契约](crates/omega64mm0-core/src/conversion.rs) 把两输入与结果按位异或，得到每列的输入进借位。最低位为零，后续各位等于前一列输出的标志。最高位的输出标志给出相差的 2^64 倍数。任意合法列选择结果位乘二加输出标志的位置，超出 63 返回空。该证明覆盖生产 Trace::push 和 Target::arithmetic 调用的计算，格式化、内存和跨步骤组合仍在边界外。
 
-[MMB 读取器](crates/omega64mm0-cli/src/mmb.rs) 复用 arity、discharge、convert、reflexive_or_symmetric、congruent_head 和 finish 的局部契约。对同一批应用节点，declare 逐一定义检查参数编号，substitution 证明任意布尔实参代入后结果等于所选参数。close_board 在空环境中检查全部 64 个结论位。即使把前提和结论同时改为全 bad，自反转换仍成立，独立归约在第 0 位拒绝。归约与原检查共用预算。字节解码、节点构建、堆共享、统一与整条证明的可靠性仍待证。原生闭合证明及标准 C 复验继续独立保留。
+[二进制读取](crates/omega64mm0-core/src/reader.rs)用于声明、证明和统一指令。Verus 核对小端数字、最短编码、声明边界与剩余字节。读取失败时游标保持在本次读取起点。
+
+[MMB 读取器](crates/omega64mm0-cli/src/mmb.rs) 复用 arity、discharge、convert、reflexive_or_symmetric、congruent_head 和 finish 的局部契约。对同一批应用节点，declare 逐一定义检查参数编号，substitution 证明任意布尔实参代入后结果等于所选参数。close_board 在空环境中检查全部 64 个结论位。即使把前提和结论同时改为全 bad，自反转换仍成立，独立归约在第 0 位拒绝。归约与原检查共用预算。文件布局、节点构建、堆共享、统一与整条证明的可靠性仍待证。原生闭合证明及标准 C 复验继续独立保留。
 
 ## K3 原生变异
 

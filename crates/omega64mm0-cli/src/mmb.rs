@@ -4,51 +4,8 @@ use crate::selector::Target;
 
 type Check<T> = Result<T, &'static str>;
 const LIMIT: &str = "resource limit: MM0 proof work";
-const CODE: &str = "invalid MMB command";
-const BOUNDS: &str = "invalid MMB offset";
 const MATCH: &str = "MMB expression mismatch";
-
-#[derive(Clone, Copy)]
-struct Cursor<'a>(&'a [u8]);
-
-impl<'a> Cursor<'a> {
-    // verus-boundary 484187725974532b5a5f73a85b51071d6a07672b9da2a2b3cbaae378d0d12e6d Reads a bounded slice from the MMB byte stream.
-    fn take(&mut self, n: usize) -> Check<&'a [u8]> {
-        let data = self.0.get(..n).ok_or(BOUNDS)?;
-        self.0 = &self.0[n..];
-        Ok(data)
-    }
-
-    // verus-boundary 145493e13ef3825c86f6c5499ebe895658ee0bc6dc902679c3a7fc62ba338645 Decodes a little endian MMB operand.
-    fn number(&mut self, n: usize) -> Check<usize> {
-        let mut buf = [0; 4];
-        buf[..n].copy_from_slice(self.take(n)?);
-        Ok(u32::from_le_bytes(buf) as usize)
-    }
-
-    // verus-boundary c7766f12f517db6de2a6d0b23ea102c458231fa33e70621f350ceb849595750f Splits a variable width MMB opcode and canonical operand.
-    fn command(&mut self) -> Check<(usize, usize)> {
-        let tag = self.number(1)?;
-        let n = [0, 1, 2, 4][tag >> 6];
-        let arg = self.number(n)?;
-        if n > 0 && arg < [0, 1, 256, 0, 65536][n] {
-            return Err(CODE);
-        }
-        Ok((tag & 63, arg))
-    }
-
-    // verus-boundary 6f43b849e6925f979742a39b602d749f0a330c29d5bc1eef8747757863672691 Slices the byte range of the next MMB statement.
-    fn statement(&mut self, expected: usize) -> Check<Cursor<'a>> {
-        let start = self.0.len();
-        let (op, n) = self.command()?;
-        if op != expected {
-            return Err("unexpected MMB declaration");
-        }
-        Ok(Cursor(self.take(
-            n.checked_sub(start - self.0.len()).ok_or(BOUNDS)?,
-        )?))
-    }
-}
+use omega64mm0_core::reader::{Cursor, BOUNDS, CODE};
 
 use omega64mm0_core::conversion::{self, App, Entry, ReductionError, VAR};
 use Entry::*;
@@ -301,7 +258,7 @@ impl State {
 
 // The stripped profile lays out terms, then theorems, in declaration order.
 // No hidden axioms, local declarations, detached tables or debug sections.
-// verus-boundary 8055440838698b81733f3331e9d5c9dc03519d999a4fc7bf7cbf01306048d25d Binds MMB declarations to expected text and dispatches proof checks and independent normalization. Decoding, allocation and arena construction remain external.
+// verus-boundary 8055440838698b81733f3331e9d5c9dc03519d999a4fc7bf7cbf01306048d25d Binds MMB declarations to expected text and dispatches proof checks and independent normalization. File layout, allocation and arena construction remain external.
 pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
     let mut header = Cursor(bytes);
     let nt = target.names.len();
@@ -410,6 +367,52 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn command_boundaries_and_failed_reads() {
+        for (data, value) in [
+            (&[0x12][..], 0usize),
+            (&[0x52, 1], 1),
+            (&[0x52, 255], 255),
+            (&[0x92, 0, 1], 256),
+            (&[0x92, 255, 255], 65535),
+            (&[0xd2, 0, 0, 1, 0], 65536),
+            (&[0xd2, 0x78, 0x56, 0x34, 0x12], 0x12345678),
+            (&[0xd2, 255, 255, 255, 255], 0xffffffff),
+        ] {
+            let mut stream = data.to_vec();
+            stream.push(0x16);
+            let mut cur = Cursor(&stream);
+            assert_eq!(cur.command(), Ok((0x12, value)));
+            assert_eq!(cur.0, [0x16]);
+            for n in 0..data.len() {
+                let mut cur = Cursor(&data[..n]);
+                assert_eq!(cur.command(), Err(BOUNDS));
+                assert_eq!(cur.0, &data[..n]);
+            }
+        }
+        for bytes in [&[0x52, 0][..], &[0x92, 255, 0], &[0xd2, 255, 255, 0, 0]] {
+            let mut cur = Cursor(bytes);
+            assert_eq!(cur.command(), Err(CODE));
+            assert_eq!(cur.0, bytes);
+        }
+    }
+
+    #[test]
+    fn statement_length_includes_the_header() {
+        for bytes in [&[0x46, 1][..], &[0x46, 4, 0], &[0xc6, 255, 255, 255, 255]] {
+            let mut cur = Cursor(bytes);
+            assert_eq!(cur.statement(6).err(), Some(BOUNDS));
+            assert_eq!(cur.0, bytes);
+        }
+        let bytes = [0x46, 4, 0x16, 0, 0x45, 2];
+        let mut cur = Cursor(&bytes);
+        assert_eq!(cur.statement(5).err(), Some("unexpected MMB declaration"));
+        assert_eq!(cur.0, bytes);
+        assert_eq!(cur.statement(6).unwrap().0, [0x16, 0]);
+        assert!(cur.statement(5).unwrap().0.is_empty());
+        assert!(cur.0.is_empty());
+    }
+
     #[test]
     fn identity_and_order_matter() {
         assert!(conversion::discharge(Need(2, 3), Equal(2, 3)));

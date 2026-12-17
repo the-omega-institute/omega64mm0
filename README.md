@@ -14,6 +14,9 @@ also [normalizes](spec/judgments.md#ground-normalization) every conclusion
 bit to ok in an empty environment, using only the ordered definitions.
 The MM0 theorem retains its premise. Native closure and the original
 release requirements still apply.
+The [MMB reader](crates/omega64mm0-core/src/reader.rs) checks canonical
+command encodings and declaration lengths. A failed read preserves its
+input. The file layout and proof interpreter still need separate proofs.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.

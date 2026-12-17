@@ -193,9 +193,20 @@ single-hypothesis conversions are allowed. The CLI binds both streams to the
 expected declarations. It limits MM0 to 16 MiB and MMB to 32 MiB. Each proof
 or unification command consumes one unit from 64 times the file byte length.
 Statement and unification workspaces are checked before each command against
-262144 entries. The CLI allocates memory. The Verus contracts cover reference
+262144 entries. The CLI allocates memory.
+
+The command tag's low six bits give the opcode. Its high two bits select
+0, 1, 2 or 4 little-endian operand bytes. Use the shortest width, including
+zero bytes for zero. A declaration length includes its tag and operand.
+Reject a truncated encoding, excessive width, wrong declaration opcode or
+length outside the available slice. Each successful command consumes exactly
+its header. A successful declaration read returns its body and leaves the
+following bytes untouched. A failed read leaves the cursor at the start of
+that read. The production reader in reader.rs verifies these properties.
+
+The Verus contracts also cover reference
 bindings, local stack decisions, projection substitution and ground
-normalization on the supplied arena in conversion.rs. Decoding, table and wiring
+normalization on the supplied arena in conversion.rs. File layout, table and wiring
 translation, allocation, stream dispatch and whole-proof soundness remain
 outside those contracts.
 
