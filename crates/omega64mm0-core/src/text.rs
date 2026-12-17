@@ -568,6 +568,19 @@ pub closed spec fn source(t:Expected)->bool {
     &&& n<=src.len() && src.take(n)==t.preamble.0@
     &&& lines(t,0,src.skip(n))
 }
+pub(crate) proof fn output_index(t:Expected,i:usize)
+    requires source(t), i<t.graph@.len(),
+    ensures t.aux@.len()+i<t.rows@.len(),
+{}
+
+pub(crate) proof fn output_meaning(t:Expected,i:usize,j:usize,st:State,e:usize,n:usize)
+    requires source(t), i<t.graph@.len(), j==t.names@.len()+t.aux@.len()+i,
+        corresponds(t,j,true,st,e,n),
+    ensures crate::witness::judgment(t,i as int),
+{
+    crate::witness::meaning(t,i,st.arena@,e as int);
+}
+
 proof fn add_line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)
     requires i<t.bodies@.len()+t.rows@.len(),line(t,i,b,label,rest),
     ensures lines(t,i+1,rest) ==> lines(t,i,b),

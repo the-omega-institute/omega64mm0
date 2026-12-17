@@ -36,8 +36,11 @@ and recomputes each named arithmetic residue. The [witness checker](crates/omega
 checks both the ordered reference obligations and all 64 actual columns of
 each link and arithmetic conversion. It checks the schedule of all ten traced
 operations and binds their selected steps to the actual result applications
-and definition bodies. Deriving the mathematical judgments from those
-expansions and verifying the other translations remain open.
+and definition bodies. For a supplied typed graph and goals, successful
+file::verify now implies input binding on every row and the K0 result
+relation for each of these ten operations. The proof follows the actual
+declaration stream. It does not call the native rule dispatcher. Other
+translations, unused argument constraints and parsing remain separate.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.

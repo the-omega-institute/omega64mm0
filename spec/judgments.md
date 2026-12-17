@@ -188,8 +188,30 @@ step. The result checker identifies the boundary in the ordered sequence,
 checks the word and all 64 applications of the actual conclusion against
 the supplied goal, and checks the referenced definition bodies against
 the exact add or sub table suffix with arguments f f t t. These checks
-prove conformance to the expansion rules. An end-to-end derivation of
-the mathematical judgments from those rules remains separate.
+prove conformance to the expansion rules.
+
+Given the typed graph and goals, successful file::verify entails the
+following via file::judgments. Each row has its graph opcode and bound
+inputs. For each of these ten opcodes the row also satisfies K0 meaning.
+Follow the accepted declaration stream to the corresponding output theorem.
+The schedule fixes a unique end for its group of operations. The selected
+word must equal the value computed from the operands at that position.
+
+For division the invariant is initial = q*y+r. Each trial halves the
+bound on r. At the end r is below y. For positive division restore the
+one removed from the dividend to the final remainder. For tick each
+nonzero divisor contributes one count, including the last one. For times
+the accumulated word plus the remaining weighted bits is invariant modulo
+2^64. For signed lanes bit 15 contributes negative weight. Each of the
+four contributions lies between -2^30 and 2^30, so the signed sum is
+recoverable from its residue. For crt the weighted sum modulo 60 must
+reduce to the three supplied residues. Changing 36 to 35 would turn
+input (0,0,1) into 35 with residues (2,3,0).
+
+These results require neither check_closed nor a native rule verdict.
+The MM0 conversions retain their board hypothesis. The file theorem
+does not establish the CLI parser, unused argument checks, the meaning
+of the remaining operations or general MM0 soundness.
 
 ### Fixed wiring
 

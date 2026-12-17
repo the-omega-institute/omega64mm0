@@ -25,7 +25,7 @@ struct Factor {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-spec fn arithmetic(op:u64)->bool {
+pub open spec fn arithmetic(op:u64)->bool {
     9<=op<=14 || op==23 || op==30 || op==31 || op==33
 }
 
@@ -1095,4 +1095,474 @@ fn output(t: Expected, i: usize, a: &[App], root: usize) -> Check<()> {
             && g.out==st.value && projections(t.bodies@,a@,root as int,st,64));
     }
     Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+use crate::derivation as k0;
+#[cfg(verus_keep_ghost)]
+use vstd::arithmetic::power2::{
+    lemma_pow2_adds, lemma_pow2_pos, lemma_pow2_strictly_increases, lemma_pow2_unfold, pow2,
+};
+
+#[cfg(verus_keep_ghost)]
+verus! {
+// The value is derived from the actual operands at this position.
+spec fn value(a:Seq<Aux>,p:int)->int {
+    match a[p] {
+        Aux::Calc(_,_,x,y,sub)=>
+            (if sub {x+0x10000000000000000-y} else {x+y})%0x10000000000000000,
+        _=>-1,
+    }
+}
+
+proof fn width_bounds(x:u64)
+    ensures 0<=width(x)<=64, x<pow2(width(x) as nat),
+        x>0 ==> width(x)>0 && pow2(width(x) as nat)<=2*x,
+    decreases x,
+{
+    if x>0 {
+        width_bounds(x/2);
+        lemma_pow2_unfold(width(x) as nat);
+        if width(x)>65 {
+            lemma_pow2_strictly_increases(64,(width(x)-1) as nat);
+        }
+    }
+    vstd::arithmetic::power2::lemma2_to64();
+}
+
+proof fn alignment(x:u64,y:u64)
+    requires y>0,
+    ensures 1<=rounds(x,y)<=64, x<y*pow2(rounds(x,y) as nat),
+        y*pow2((rounds(x,y)-1) as nat)<0x10000000000000000,
+{
+    width_bounds(x);
+    width_bounds(y);
+    let m=width(x) as nat;
+    let n=width(y) as nat;
+    let h=(rounds(x,y)-1) as nat;
+    lemma_pow2_pos(h);
+    lemma_pow2_adds(n,h);
+    lemma_pow2_unfold(h+1);
+    if m<n {lemma_pow2_strictly_increases(m,n);}
+    if n+h<64 {lemma_pow2_strictly_increases(n+h,64);}
+    vstd::arithmetic::power2::lemma2_to64();
+    let b=pow2(n);
+    let c=pow2(h);
+    assert(y*c<b*c && b*c<=y*(2*c)) by(nonlinear_arith)
+        requires y<b, b<=2*y, c>0;
+}
+
+proof fn shift_product(y:u64,h:u32)
+    requires h<64, y>0, y*pow2(h as nat)<0x10000000000000000,
+    ensures (y<<h)==y*pow2(h as nat), (1u64<<h)==pow2(h as nat),
+{
+    assert(pow2(h as nat)<=y*pow2(h as nat)) by(nonlinear_arith)
+        requires y>0, pow2(h as nat)>=0;
+    vstd::bits::lemma_u64_shl_is_mul(y,h as u64);
+    vstd::bits::lemma_u64_shl_is_mul(1,h as u64);
+    assert((y<<h)==(y<<(h as u64)) && (1u64<<h)==(1u64<<(h as u64))) by(bit_vector);
+}
+
+// At each trial, r + q*y is conserved and the new remainder is less
+// than the current shifted divisor. The borrow branch restores r.
+proof fn trial_values(a:Seq<Aux>,x:u64,r:u64,q:u64,y:u64,k:int,p:int,end:int,inc:bool)
+    requires trials(a,r,q,y,k,p,end,inc), 1<=k<=64, y>0, x==q*y+r,
+        r<y*pow2(k as nat), y*pow2((k-1) as nat)<0x10000000000000000,
+    ensures ({
+        let j=end-1-(inc as int);
+        let u=value(a,j);
+        let v=value(a,j-1);
+        &&& 0<=u<=u64::MAX && 0<=v<y
+        &&& x==u*y+v
+        &&& inc ==> value(a,end-1)==v+1
+    }),
+    decreases k,
+{
+    let h=(k-1) as u32;
+    let c=pow2(h as nat);
+    shift_product(y,h);
+    lemma_pow2_unfold(k as nat);
+    let d=y<<h;
+    assert(r<2*d) by(nonlinear_arith) requires d==y*c, r<y*(2*c);
+    let next=if r<d {r} else {(r-d) as u64};
+    let digit=if r<d {0u64} else {1u64<<h};
+    let add=if r<d {p+2} else {p+1};
+    assert(x==(q+digit)*y+next) by(nonlinear_arith)
+        requires x==q*y+r, d==y*c,
+            (r<d && digit==0 && next==r) || (r>=d && digit==c && next==r-d);
+    assert(q+digit<=x) by(nonlinear_arith)
+        requires x==(q+digit)*y+next, y>=1, next>=0, q+digit>=0;
+    let sum=(q+digit) as u64;
+    assert(trials(a,next,sum,y,k-1,add+1,end,inc));
+    if k==1 {
+        reveal_with_fuel(trials,2);
+        assert(trials(a,next,sum,y,0,add+1,end,inc));
+        assert(d==y) by(bit_vector) requires d==y<<h, h==0;
+        assert(value(a,add)==sum);
+        assert(value(a,add-1)==next);
+        if inc {assert(value(a,add+1)==next+1);}
+    } else {
+        lemma_pow2_unfold(h as nat);
+        let b=pow2((k-2) as nat);
+        assert(y*b<=y*c) by(nonlinear_arith) requires y>0, c==2*b, b>=0;
+        trial_values(a,x,next,sum,y,k-1,add+1,end,inc);
+    }
+}
+
+proof fn divide_values(a:Seq<Aux>,op:u64,x:u64,y:u64,p:int,end:int)
+    requires divided(a,op,x,y,p,end),
+    ensures y>0, op<=12 ==> x>0,
+        ({
+            let j=end-1-((op==12) as int);
+            let q=value(a,j);
+            let r=value(a,j-1)+(if op<=12 {1int}else{0int});
+            &&& 0<=q<=u64::MAX && 0<=r<=y
+            &&& x==q*y+r
+            &&& if op<=12 { r>0 } else { r<y }
+            &&& op==12 ==> value(a,end-1)==r
+        }),
+{
+    let initial=if op<=12 {(x-1) as u64} else {x};
+    alignment(initial,y);
+    trial_values(a,initial,initial,0,y,rounds(initial,y),if op<=12 {p+1} else {p},end,op==12);
+}
+
+proof fn clock_value(a:Seq<Aux>,x:u64,y:u64,n:u64,p:int,end:int)
+    requires ticks(a,x,y,n,p,end), y>0,
+    ensures value(a,end-1)==n+k0::divisions(x,y),
+    decreases y,
+{
+    let at=choose |at:int| p<=at<end && #[trigger] divided(a,31,x,y,p,at)
+        && operation(a,at,n,1,false) && ticks(a,y,x%y,(n+1) as u64,at+1,end);
+    if x%y==0 {
+        reveal_with_fuel(k0::divisions,2);
+        reveal_with_fuel(ticks,2);
+        assert(ticks(a,y,0,(n+1) as u64,at+1,end));
+        assert(value(a,at)==n+1);
+    } else {
+        clock_value(a,y,x%y,(n+1) as u64,at+1,end);
+    }
+}
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn modulus()->int {0x10000000000000000}
+
+// Bits still to be accumulated, with the high lane bit weighted negatively.
+spec fn remaining(f:Factor,k:u32)->int {
+    let w=if k<64 {((f.mask>>k)<<k) as int} else {0int};
+    let v=if f.signed && f.mask>=32768 && k<=15 {w-65536} else {w};
+    if f.negative {-v} else {v}
+}
+
+proof fn shift_mod(x:u64,k:u32)
+    requires k<64,
+    ensures x<<k == (x*(1u64<<k))%modulus(),
+    decreases k,
+{
+    if k==0 {
+        assert(x<<k==x && 1u64<<k==1) by(bit_vector) requires k==0;
+    } else {
+        let h=(k-1) as u32;
+        shift_mod(x,h);
+        assert((x<<k)==(2*(x<<h))%0x10000000000000000 && (1u64<<k)==2*(1u64<<h))
+            by(bit_vector) requires 0<k<64, h==k-1;
+        assert(x*(1u64<<k)==2*(x*(1u64<<h))) by(nonlinear_arith)
+            requires (1u64<<k)==2*(1u64<<h);
+    }
+}
+
+proof fn weight(f:Factor,k:u32)
+    requires k<64, f.signed ==> f.mask<65536,
+    ensures ({
+        let m=remaining(f,k)-remaining(f,(k+1) as u32);
+        if (f.mask>>k)&1==0 {m==0}
+        else if f.negative != (f.signed && k==15) {m==0int-(1u64<<k)}
+        else {m==(1u64<<k)}
+    }),
+{
+    let y=f.mask;
+    let h=(k+1) as u32;
+    assert(((y>>k)<<k)==(if h==64 {0int} else {((y>>h)<<h) as int})
+        +(if (y>>k)&1==0 {0int} else {(1u64<<k) as int})) by(bit_vector)
+        requires k<64,h==k+1;
+    if f.signed && k==15 {
+        assert((1u64<<k)==32768 && (((y>>k)&1)==1)==(y>=32768) && (y>>k)&1<=1)
+            by(bit_vector) requires y<65536,k==15;
+    }
+}
+
+proof fn accumulate(f:Factor,k:u32,b:u64,next:u64)
+    requires k<64, f.signed ==> f.mask<65536,
+        (f.mask>>k)&1==1 || (f.mask==0 && k==0),
+        ({
+            let term=if f.mask==0 {0u64} else {f.x<<k};
+            let sub=f.negative != (f.signed && k==15);
+            next==(if sub {b+modulus()-term} else {b+term})%modulus()
+        }),
+    ensures (b+f.x*remaining(f,k))%modulus()==
+        (next+f.x*remaining(f,(k+1) as u32))%modulus(),
+{
+    weight(f,k);
+    shift_mod(f.x,k);
+    let m=remaining(f,k);
+    let n=remaining(f,(k+1) as u32);
+    let d=m-n;
+    let mask=f.mask;
+    assert(f.x*m==f.x*n+f.x*d) by(nonlinear_arith) requires d==m-n;
+    if mask==0 {
+        assert((mask>>k)&1==0) by(bit_vector) requires mask==0;
+    } else if f.negative != (f.signed && k==15) {
+        assert(f.x*d==0int-f.x*(1u64<<k)) by(nonlinear_arith)
+            requires d==0int-(1u64<<k);
+    }
+    assert(next==(b+f.x*d)%modulus());
+}
+
+proof fn product_value(a:Seq<Aux>,f:Factor,k:u32,b:u64,p:int,last:Accum)
+    requires product(a,f,k,b,p,last), k<=64, f.signed ==> f.mask<65536,
+    ensures last.value==(b+f.x*remaining(f,k))%modulus(),
+        p<=last.at, p<last.at ==> value(a,last.at-1)==last.value,
+        k==0 ==> p<last.at,
+        p==last.at ==> b==last.value && remaining(f,k)==0,
+    decreases 64-k,
+{
+    if k<64 {
+        let h=(k+1) as u32;
+        let mask=f.mask;
+        if (f.mask>>k)&1==1 || (f.mask==0 && k==0) {
+            let term=if f.mask==0 {0u64} else {f.x<<k};
+            let sub=f.negative != (f.signed && k==15);
+            let sum=if sub {b+modulus()-term} else {b+term};
+            let next=(sum%modulus()) as u64;
+            product_value(a,f,h,next,p+1,last);
+            assert(value(a,p)==next);
+            accumulate(f,k,b,next);
+        } else {
+            weight(f,k);
+            assert((mask>>k)&1<=1) by(bit_vector);
+            product_value(a,f,h,b,p,last);
+            if k==0 {
+                assert(((mask>>k)<<k)==mask) by(bit_vector) requires k==0;
+                assert(remaining(f,k)!=0);
+            }
+        }
+    }
+}
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+proof fn unsigned_value(a:Seq<Aux>,x:u64,y:u64,b:u64,p:int,last:Accum)
+    requires product(a,unsigned(x,y),0,b,p,last),
+    ensures value(a,last.at-1)==last.value, last.value==(b+x*y)%modulus(),
+{
+    assert((y>>0)<<0==y) by(bit_vector);
+    product_value(a,unsigned(x,y),0,b,p,last);
+}
+
+proof fn crt_value(a:Seq<Aux>,g:Goal,p:int,end:int)
+    requires weighted(a,g,p,end),
+    ensures 0<=value(a,end-2)<60,
+        value(a,end-2)%3==g.x, value(a,end-2)%4==g.y, value(a,end-2)%5==g.z,
+{
+    let (x,y,z)=choose |x:Accum,y:Accum,z:Accum|
+        #[trigger] product(a,unsigned(g.x,40),0,0,p,x)
+        && #[trigger] product(a,unsigned(g.y,45),0,x.value,x.at as int,y)
+        && #[trigger] product(a,unsigned(g.z,36),0,y.value,y.at as int,z)
+        && divided(a,31,z.value,60,z.at as int,end);
+    unsigned_value(a,g.x,40,0,p,x);
+    unsigned_value(a,g.y,45,x.value,x.at as int,y);
+    unsigned_value(a,g.z,36,y.value,y.at as int,z);
+    divide_values(a,31,z.value,60,z.at as int,end);
+    assert(z.value==40*g.x+45*g.y+36*g.z);
+}
+
+proof fn signed_term(g:Goal,i:u64)
+    requires i<4,g.z<4,
+    ensures component(g,i).mask<65536,
+        -1073741824<=k0::contribution(g,i)<=1073741824,
+        (component(g,i).x*remaining(component(g,i),0))%modulus()
+            ==k0::contribution(g,i)%modulus(),
+{
+    let z=g.z;
+    let j=i^z;
+    assert(j<4) by(bit_vector) requires i<4,z<4,j==i^z;
+    let x=g.x>>((16*(3-i)) as u64);
+    let y=g.y>>((16*(3-j)) as u64);
+    k0::sign_extend(x);
+    k0::sign_extend(y);
+    let f=component(g,i);
+    let l=k0::signed(g.x,i);
+    let r=k0::signed(g.y,j);
+    assert((y&65535)==y%65536 && (((y&65535)>>0)<<0)==(y&65535)) by(bit_vector);
+    assert(((x as i16) as i64) as u64==((x as i16) as int)%0x10000000000000000) by(bit_vector);
+    assert(f.x==l%modulus());
+    assert(remaining(f,0)==if f.negative {-r} else {r});
+    assert(-1073741824<=l*r<=1073741824) by(nonlinear_arith)
+        requires -32768<=l<=32767, -32768<=r<=32767;
+    let v=remaining(f,0);
+    if f.negative {
+        assert(l*v==0int-l*r) by(nonlinear_arith) requires v==0int-r;
+    }
+    assert(l*v==k0::contribution(g,i));
+    vstd::arithmetic::div_mod::lemma_mul_mod_noop_left(l,v,modulus());
+}
+
+proof fn lane_values(a:Seq<Aux>,g:Goal,i:u64,s:Accum,end:int)
+    requires g.z<4, i<4, lanes(a,g,i,s,end),
+        s.value==k0::partial(g,i)%modulus(),
+        -1073741824*i<=k0::partial(g,i)<=1073741824*i,
+    ensures value(a,end-1)==k0::partial(g,4)%modulus(),
+        -4294967296<=k0::partial(g,4)<=4294967296,
+    decreases 4-i,
+{
+    let j=(i+1) as u64;
+    let t=choose |t:Accum| s.at<=t.at<=end &&
+        #[trigger] product(a,component(g,i),0,s.value,s.at as int,t)
+        && lanes(a,g,j,t,end);
+    signed_term(g,i);
+    product_value(a,component(g,i),0,s.value,s.at as int,t);
+    assert(k0::partial(g,j)==k0::partial(g,i)+k0::contribution(g,i));
+    assert(t.value==k0::partial(g,j)%modulus());
+    if j==4 {
+        reveal_with_fuel(lanes,2);
+        assert(t.at==end);
+    } else {
+        lane_values(a,g,j,t,end);
+    }
+}
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+// A valid schedule cannot select an equal-valued operation from a
+// neighboring row. Each group starts with zero to three reference checks.
+proof fn member(t:Expected,i:usize,p:int,end:int,k:int)
+    requires row(t,i,p,end), p<=k<end,
+    ensures 0<=k<t.aux@.len(), owner(t.aux@[k])==i,
+{
+    let f=choose |f:int| #[trigger] group_ok(t,i,p,f,end);
+    let a=t.aux@;
+    let n=t.graph@[i as int];
+    if k<f {
+        assert(links(a,i,n,0,p,f));
+        reveal_with_fuel(links,4);
+    } else {
+        assert(step_at(a,i,f,k));
+    }
+}
+
+proof fn locate(t:Expected,j:int,p:int,i:usize,end:int)
+    requires ordered(t,j,p), 0<=j<=i<t.graph@.len(),
+        p<end<=t.aux@.len(), owner(t.aux@[end-1])==i,
+        end==t.aux@.len() || owner(t.aux@[end])>i,
+    ensures exists |b:int| #[trigger] row(t,i,b,end),
+    decreases t.graph@.len()-j,
+{
+    let stop=choose |e:int| #[trigger] row(t,j as usize,p,e) && ordered(t,j+1,e);
+    let f=choose |f:int| #[trigger] group_ok(t,j as usize,p,f,stop);
+    if stop>=end {
+        member(t,j as usize,p,stop,end-1);
+        if stop>end {member(t,j as usize,p,stop,end);}
+        assert(row(t,i,p,end));
+    } else if j<i {
+        locate(t,j+1,stop,i,end);
+    } else {
+        later(t,j+1,stop,end-1);
+    }
+}
+
+proof fn later(t:Expected,j:int,p:int,k:int)
+    requires ordered(t,j,p), 0<=j, p<=k<t.aux@.len(),
+    ensures owner(t.aux@[k])>=j,
+    decreases t.graph@.len()-j,
+{
+    assert(j<t.graph@.len());
+    assert(t.graph.len()==t.graph@.len());
+    let stop=choose |e:int| #[trigger] row(t,j as usize,p,e) && ordered(t,j+1,e);
+    if k<stop {member(t,j as usize,p,stop,k);}
+    else {later(t,j+1,stop,k);}
+}
+
+proof fn division_goal(a:Seq<Aux>,g:Goal,f:int,end:int)
+    requires g.op==11 || g.op==12 || g.op==30 || g.op==31,
+        divided(a,g.op,g.x,g.y,f,end), g.out==value(a,if g.op==31 {end-2} else {end-1}),
+    ensures k0::division(g),
+{
+    divide_values(a,g.op,g.x,g.y,f,end);
+    let j=end-1-((g.op==12) as int);
+    let q=value(a,j) as u64;
+    let r=(value(a,j-1)+(if g.op<=12 {1int}else{0int})) as u64;
+    assert(k0::quotient_pair(g,q,r));
+}
+
+proof fn signed_result(v:u64,n:int)
+    requires -4294967296<=n<=4294967296, v==n%modulus(),
+    ensures (v as i64) as int==n,
+{
+    assert((v as i64) as int==if v>=0x8000000000000000 {v-0x10000000000000000} else {v as int})
+        by(bit_vector);
+}
+
+proof fn arithmetic_goal(t:Expected,i:usize,p:int,end:int,s:Step)
+    requires row(t,i,p,end), arithmetic(t.goals@[i as int].op),
+        result_step(t.aux@,i,t.goals@[i as int].op,end,s), s.value==t.goals@[i as int].out,
+    ensures k0::meaning(t.goals@[i as int]),
+{
+    let g=t.goals@[i as int];
+    let a=t.aux@;
+    let f=choose |f:int| #[trigger] group_ok(t,i,p,f,end);
+    let k=if g.op==13 || g.op==31 {end-2} else {end-1};
+    assert(g.out==value(a,k));
+    reveal(k0::meaning);
+    if g.op==23 {
+        let last=choose |last:Accum| last.at==end &&
+            #[trigger] product(a,unsigned(g.x,g.y),0,0,f,last);
+        unsigned_value(a,g.x,g.y,0,f,last);
+    } else if g.op==13 {
+        crt_value(a,g,f,end);
+    } else if g.op==14 {
+        clock_value(a,g.x,g.y,0,f,end);
+    } else if g.op==11 || g.op==12 || g.op==30 || g.op==31 {
+        division_goal(a,g,f,end);
+    } else {
+        lane_values(a,g,0,Accum {at:f as usize,value:0},end);
+        signed_result(g.out,k0::partial(g,4));
+    }
+}
+
+proof fn input(t:Expected,j:int,p:int,i:usize)
+    requires ordered(t,j,p), 0<=j<=i<t.graph@.len(),
+    ensures t.graph@[i as int].op==t.goals@[i as int].op,
+        k0::inputs(t.goals@,i as int,t.graph@[i as int]),
+    decreases i-j,
+{
+    let end=choose |e:int| #[trigger] row(t,j as usize,p,e) && ordered(t,j+1,e);
+    if j<i {input(t,j+1,end,i);}
+}
+
+pub open spec fn judgment(t:Expected,i:int)->bool {
+    let n=t.graph@[i];
+    let g=t.goals@[i];
+    &&& t.graph@.len()==t.goals@.len()
+    &&& n.op==g.op && k0::inputs(t.goals@,i,n)
+    &&& arithmetic(n.op) ==> k0::meaning(g)
+}
+
+pub(crate) proof fn meaning(t:Expected,i:usize,a:Seq<App>,root:int)
+    requires schedule(t), i<t.graph@.len(), wired(t,t.aux@.len()+i,a,root),
+    ensures judgment(t,i as int),
+{
+    input(t,0,0,i);
+    let g=t.goals@[i as int];
+    if !arithmetic(g.op) {return;}
+    assert(result(t,i,a,root));
+    let (end,s)=choose |end:int,s:Step| #[trigger] result_step(t.aux@,i,g.op,end,s)
+        && g.out==s.value && projections(t.bodies@,a,root,s,64);
+    locate(t,0,0,i,end);
+    let p=choose |p:int| #[trigger] row(t,i,p,end);
+    arithmetic_goal(t,i,p,end,s);
+}
 }

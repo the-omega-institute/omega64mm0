@@ -351,6 +351,48 @@ pub closed spec fn accepted(b:Seq<u8>,target:Expected)->bool {
     &&& exists |s:Scan| s.target==target && layout(b,nt,nh,s.file) && s.defs@.len()==0 && s.proj@.len()==0
         && #[trigger] checks(s,0,nt,(nt+nh) as usize)
 }
+// Follow the actual declaration stream to the theorem for source row i.
+proof fn output(s:Scan,j:usize,nt:usize,total:usize,i:usize)
+    requires checks(s,j,nt,total), crate::text::source(s.target),
+        i<s.target.graph@.len(), nt==s.target.names@.len(), nt>=3,
+        j<=nt+s.target.aux@.len()+i<total,
+    ensures crate::witness::judgment(s.target,i as int),
+    decreases total-j,
+{
+    let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
+        #[trigger] row(s,t,j,nt,total,n,u,used) && checks(t,(j+1) as usize,nt,total);
+    if j<nt+s.target.aux@.len()+i {
+        output(t,(j+1) as usize,nt,total,i);
+    } else {
+        assert(evidence(s,j,true,n,u,used,t.proj@));
+        let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
+            params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,true,
+                params,slots(s.proj@,true),t.proj@,e,used)
+                && crate::text::corresponds(s.target,j,true,st,e,n);
+        crate::text::output_meaning(s.target,i,j,st,e,n);
+    }
+}
+
+pub open spec fn judgments(t:Expected)->bool {
+    forall |i:usize| i<t.graph@.len() ==> #[trigger] crate::witness::judgment(t,i as int)
+}
+
+proof fn sound(b:Seq<u8>,target:Expected)
+    requires accepted(b,target),
+    ensures judgments(target),
+{
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    assert(target.names.len()==nt && target.rows.len()==nh);
+    let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+        && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,(nt+nh) as usize);
+    assert forall |i:usize| i<target.graph@.len() implies
+        #[trigger] crate::witness::judgment(target,i as int) by {
+        crate::text::output_index(target,i);
+        output(s,0,nt,(nt+nh) as usize,i);
+    }
+}
+
 proof fn link(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize)
     requires row(s,t,i,nt,total,n,u,used),
     ensures checks(t,(i+1) as usize,nt,total) ==> checks(s,i,nt,total),
@@ -478,7 +520,7 @@ impl<'a, 't> Scan<'a, 't> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> accepted(bytes@,target),
+    ensures r.is_ok() ==> accepted(bytes@,target) && judgments(target),
 ))]
 pub fn verify<'a, H: Host>(
     bytes: &'a [u8],
@@ -529,5 +571,7 @@ pub fn verify<'a, H: Host>(
         i += 1;
     }
     scan.finish(nt)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {sound(bytes@,target);}
     Ok(())
 }
