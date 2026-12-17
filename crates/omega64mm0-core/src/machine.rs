@@ -228,7 +228,7 @@ pub open spec fn checked(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize) ->
 }
 
 // Includes arguments never chosen by a projection.
-pub(crate) open spec fn formed(a:Seq<App>,prior:int,vars:int)->bool {
+pub open spec fn formed(a:Seq<App>,prior:int,vars:int)->bool {
     &&& vars<=a.len()
     &&& forall |i:int| 0<=i<a.len() ==> ({
         let x=#[trigger] a[i];

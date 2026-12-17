@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 pub mod conversion;
-mod file;
+pub mod file;
 pub mod machine;
 pub mod reader;
 pub mod text;
@@ -92,11 +92,50 @@ fn views(buffers: &[Vec<u8>]) -> Vec<Cursor<'_>> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-pub closed spec fn checked(target:Seq<u8>,mmb:Seq<u8>,n:usize)->bool{
+pub open spec fn suffix(name:Seq<u8>,ending:Seq<u8>)->Option<Seq<u8>> {
+    let n=name.len()-ending.len();
+    if n>=0 && name.skip(n)==ending {Some(name.take(n))} else {None}
+}
+
+// The outer option rejects an invalid prefix. The inner option holds a pending stem.
+pub open spec fn pairing(names:Seq<Cursor>)->Option<Option<Seq<u8>>>
+    decreases names.len(),
+{
+    let k=names.len() as int;
+    if k<=0 {Some(None)} else {
+        let last=names[k-1].0@;
+        let prev=pairing(names.take(k-1));
+        let w=suffix(last,b"_witness"@);
+        let s=suffix(last,b"_sound"@);
+        if prev.is_none(){None}
+        else if w.is_some(){
+            if prev.unwrap().is_none() && w.unwrap().len()>0 {Some(w)} else {None}
+        }else if s.is_some(){
+            if prev.unwrap()==s {Some(None)} else {None}
+        }else{prev}
+    }
+}
+pub open spec fn stem(p:Option<&[u8]>)->Option<Seq<u8>>{
+    if p.is_some(){Some(p.unwrap()@)}else{None}
+}
+
+pub open spec fn checked(target:Seq<u8>,mmb:Seq<u8>,n:usize)->bool{
     exists |t:Expected| t.source.0@==target && t.rows@.len()==n
         && #[trigger] file::accepted(mmb,t) && file::expanded(t)
+        && pairing(t.labels@)==Some(None)
         && text::fixed(t) && text::unique_names(t.names@) && text::unique_names(t.labels@)
 }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(labels)@.len()==old(labels)@.len()+1,
+        final(labels)@.take(old(labels)@.len() as int)==old(labels)@,
+        final(labels)@[old(labels)@.len() as int].0@==name@,
+))]
+fn push_label<'a>(labels: &mut Vec<Cursor<'a>>, name: &'a [u8]) {
+    labels.push(Cursor(name));
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(labels@.take(old(labels)@.len() as int),old(labels)@));}
 }
 
 /// Check the fixed MM0 prefix and every MM0B conversion. The returned count
@@ -130,7 +169,12 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
     let mut conclusions = Vec::new();
     let mut premise = Vec::new();
     let mut pending: Option<&[u8]> = None;
-    #[cfg_attr(verus_keep_ghost, verus_spec(decreases src.0.len()))]
+    #[cfg(verus_keep_ghost)]
+    proof! {reveal_with_fuel(pairing,2);}
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant pairing(labels@)==Some(stem(pending)),
+        decreases src.0.len(),
+    ))]
     while !src.0.is_empty() {
         let mut line = Cursor(until(&mut src, b'\n')?);
         let kind = until(&mut line, b' ')?;
@@ -140,7 +184,9 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
         } else if kind == b"theorem".as_slice() {
             let name = until(&mut line, b':')?;
             pending = pair(pending, strip(name, b"_witness"), strip(name, b"_sound"))?;
-            labels.push(Cursor(name));
+            push_label(&mut labels, name);
+            #[cfg(verus_keep_ghost)]
+            proof! {assert(pairing(labels@)==Some(stem(pending)));}
             let h = formula(&mut line)?;
             if conclusions.is_empty() {
                 premise = h;

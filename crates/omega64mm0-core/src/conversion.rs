@@ -250,7 +250,7 @@ pub fn close_board(
 
 #[cfg(verus_keep_ghost)]
 verus! {
-pub(crate) struct Definition {
+pub struct Definition {
     pub arena:Seq<App>,
     pub root:usize,
     pub vars:usize,
@@ -258,7 +258,7 @@ pub(crate) struct Definition {
 
 // Expand the callee in its original prefix, then continue at the chosen
 // argument in the caller. No projection table or hypothesis is an input.
-pub(crate) open spec fn expand(d:Seq<Definition>,a:Seq<App>,vars:usize,i:int)->Option<usize>
+pub open spec fn expand(d:Seq<Definition>,a:Seq<App>,vars:usize,i:int)->Option<usize>
     decreases d.len(),i,
 {
     if i<0 || i>=a.len() {None} else {

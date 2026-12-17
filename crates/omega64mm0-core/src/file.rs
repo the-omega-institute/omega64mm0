@@ -367,7 +367,7 @@ proof fn start_scan(b:Seq<u8>,target:Expected,scan:Scan,nt:usize,nh:usize,total:
 }
 
 // File-level meaning without cached projections or a board hypothesis.
-spec fn definition_at(t:Expected,d:Seq<Definition>,k:int)->bool {
+pub open spec fn definition_at(t:Expected,d:Seq<Definition>,k:int)->bool {
     let b=d[k];
     let index=conversion::expand(d.take(k),b.arena,b.vars,b.root as int);
     &&& 0<=k<t.bodies@.len()
@@ -377,13 +377,13 @@ spec fn definition_at(t:Expected,d:Seq<Definition>,k:int)->bool {
     &&& index.is_some() && index.unwrap()<b.vars
 }
 
-spec fn library(t:Expected,d:Seq<Definition>)->bool {
+pub open spec fn library(t:Expected,d:Seq<Definition>)->bool {
     forall |k:int| 0<=k<d.len() ==> #[trigger] definition_at(t,d,k)
 }
 
 // Both boards use the same checked applications. The hypothesis must
 // contain literal ok constants, even if other terms also reduce to ok.
-spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:usize,e:usize)->bool {
+pub open spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:usize,e:usize)->bool {
     &&& 0<=k<t.rows@.len()
     &&& machine::formed(a,t.names@.len() as int,0)
     &&& crate::text::spells(a,t.names@,0,t.hyp.0@,seq![h])
@@ -399,19 +399,26 @@ spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:usize,e:us
     })
 }
 
-spec fn conclusion(t:Expected,d:Seq<Definition>,k:int)->bool {
+pub open spec fn conclusion(t:Expected,d:Seq<Definition>,k:int)->bool {
     exists |a:Seq<App>,h:usize,e:usize| #[trigger] conclusion_at(t,d,k,a,h,e)
 }
 
-spec fn complete_library(t:Expected,d:Seq<Definition>)->bool {
+pub open spec fn complete_library(t:Expected,d:Seq<Definition>)->bool {
     &&& d.len()+3==t.names@.len() && d.len()==t.bodies@.len()
     &&& library(t,d)
     &&& forall |k:int| 0<=k<t.rows@.len() ==> #[trigger] conclusion(t,d,k)
 }
 
 #[verifier::opaque]
-pub closed spec fn expanded(t:Expected)->bool {
+pub open spec fn expanded(t:Expected)->bool {
     exists |d:Seq<Definition>| #[trigger] complete_library(t,d)
+}
+
+pub proof fn inspect_expansion(t:Expected)
+    requires expanded(t),
+    ensures exists |d:Seq<Definition>| #[trigger] complete_library(t,d),
+{
+    reveal(expanded);
 }
 
 proof fn extend_library(t:Expected,d:Seq<Definition>,b:Definition)
