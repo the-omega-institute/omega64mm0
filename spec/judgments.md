@@ -231,9 +231,26 @@ supplied arena, parameters, root and hypothesis.
 
 The Verus contracts also cover reference
 bindings, local stack decisions, projection substitution and ground
-normalization on the supplied arena in conversion.rs. File layout, table and wiring
-translation, allocation and whole-file soundness remain outside those
-contracts.
+normalization on the supplied arena in conversion.rs.
+
+The file checker accepts only the stripped MM0B v1 profile. Read the 48-byte
+header with two sorts, no debug data, at least three terms and at least
+one theorem. The counts must match the target. Partition the file into
+term directory and bodies, theorem directory and bodies, then proof bytes.
+Each directory has one eight-byte signature per entry. Its absolute offset
+must equal the first unused byte in that section. Verify the argument and
+result sorts, the statement kind, and zero padding to eight-byte alignment
+between declarations. The last theorem ends exactly at the proof offset.
+
+Start the proof stream with two empty sort declarations. Register the three
+primitive symbols without bodies. Bind every remaining declaration against
+the checked prefix. Save exactly the consumed unifier and its projection
+for each definition. Theorems preserve both tables. Exhaust both directories
+and data sections, leaving exactly five zero bytes in the proof stream.
+The production file.rs verifies that success implies this ordered relation
+for the supplied target counts. Expected MM0 text matching, table and wiring
+translation, allocation and the adequacy of these rules for general MM0
+remain outside this contract.
 
 For a supplied statement and the ordered prefix of definitions, execute
 must start fresh. Test the command budget before decoding even the first

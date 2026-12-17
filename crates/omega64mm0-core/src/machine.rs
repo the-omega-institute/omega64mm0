@@ -121,36 +121,40 @@ impl State {
     }
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn bound(st:State,input:Seq<u8>,decl:Seq<u8>,defs:Seq<Cursor>,thm:bool,
+    params:Seq<usize>,oldp:Seq<usize>,newp:Seq<usize>,e:usize,used:usize)->bool {
+    let id=defs.len() as int;
+    let a=st.arena@;
+    &&& checked(input,thm,defs,st,e)
+    &&& finished(st,thm,e)
+    &&& 0<used<=decl.len()
+    &&& accepts(a,decl,params,seq![e],st.hyp,used as int)
+    &&& forall |j:int| 0<=j<params.len() ==> #[trigger] params[j]==j
+    &&& if thm {
+        params.len()==0 && id==oldp.len() && newp==oldp &&
+            conversion::all_ok(a,oldp,e as int,64)
+    } else {
+        &&& params.len()==arity(id as usize)
+        &&& id>=3 && id+1==oldp.len() && oldp[id]==VAR
+        &&& newp==oldp.update(id,newp[id]) && newp[id]<params.len()
+        &&& conversion::normal(a,oldp,params.len() as usize,e as int)==Some(newp[id])
+        &&& forall |bits:Seq<bool>| bits.len()==params.len() ==>
+            #[trigger] conversion::instantiate(a,oldp,bits,e as int)
+                ==Some(bits[newp[id] as int])
+    }
+}
+}
+
 impl State {
     // Use the same final allocation for declaration unification and reduction.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
             r.is_err() ==> final(projections)@==old(projections)@,
-            r.is_ok() ==> {
-                let (e,used)=r.unwrap();
-                let id=defs@.len() as int;
-                let a=final(self).arena@;
-                let oldp=old(projections)@;
-                let newp=final(projections)@;
-                &&& fresh(*old(self)) && *final(fuel)<*old(fuel)
-                &&& checked(input.0@,thm,defs@,*final(self),e)
-                &&& finished(*final(self),thm,e)
-                &&& 0<used<=decl.0@.len()
-                &&& accepts(a,decl.0@,params@,seq![e],final(self).hyp,used as int)
-                &&& forall |j:int| 0<=j<params@.len() ==> #[trigger] params@[j]==j
-                &&& if thm {
-                    params@.len()==0 && id==oldp.len() && newp==oldp &&
-                        conversion::all_ok(a,oldp,e as int,64)
-                } else {
-                    &&& params@.len()==arity(id as usize)
-                    &&& id>=3 && id+1==oldp.len() && oldp[id]==VAR
-                    &&& newp==oldp.update(id,newp[id]) && newp[id]<params@.len()
-                    &&& conversion::normal(a,oldp,params.len(),e as int)==Some(newp[id])
-                    &&& forall |bits:Seq<bool>| bits.len()==params@.len() ==>
-                        #[trigger] conversion::instantiate(a,oldp,bits,e as int)
-                            ==Some(bits[newp[id] as int])
-                }
-            },
+            r.is_ok() ==> fresh(*old(self)) && *final(fuel)<*old(fuel)
+                && bound(*final(self),input.0@,decl.0@,defs@,thm,params@,
+                     old(projections)@,final(projections)@,r.unwrap().0,r.unwrap().1),
     ))]
     pub fn bind<A: ArgumentStorage>(
         &mut self,

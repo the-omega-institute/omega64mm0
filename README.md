@@ -22,8 +22,11 @@ The [proof machine](crates/omega64mm0-core/src/machine.rs) checks fresh
 statement state and composes the steps from the first command through End.
 It binds the resulting term and hypothesis to the declaration prefix and
 checks the projection or all 64 conclusion bits on that same arena.
-The CLI supplies storage, file layout and the expected text. Whole-file
-binding and translation still need proofs.
+The [file checker](crates/omega64mm0-core/src/file.rs) binds the header,
+both directories, declaration bodies and proof bytes to that ordered chain.
+Acceptance requires at least one theorem and exact exhaustion of every
+section. The CLI provides storage and compares terms with the expected MM0
+text. Text matching and translation of operations still need proofs.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.

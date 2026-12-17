@@ -4,17 +4,23 @@ use crate::selector::Target;
 
 type Check<T> = Result<T, &'static str>;
 #[cfg(test)]
+use omega64mm0_core::conversion;
+#[cfg(test)]
 use omega64mm0_core::conversion::ReductionError;
-use omega64mm0_core::conversion::{self, VAR};
+use omega64mm0_core::conversion::VAR;
 #[cfg(test)]
 use omega64mm0_core::conversion::{App, Entry::*};
 use omega64mm0_core::machine::State;
-use omega64mm0_core::reader::{Cursor, BOUNDS, CODE};
+use omega64mm0_core::reader::Cursor;
+#[cfg(test)]
+use omega64mm0_core::reader::{BOUNDS, CODE};
 #[cfg(test)]
 use omega64mm0_core::unify::{unify, LIMIT};
 use omega64mm0_core::unify::{CAP, MATCH};
 
+#[cfg(test)]
 struct Storage;
+#[cfg(test)]
 impl omega64mm0_core::machine::ArgumentStorage for Storage {
     // verus-boundary e1f3244e7dc07dee14f1753056ca369d4120a8431d5d0bd374ceeb30ab5b035d Allocates term slots without access to the proof state.
     fn slots(&self, n: usize) -> Vec<usize> {
@@ -118,117 +124,134 @@ impl Statement for State {
     }
 }
 
-// The stripped profile lays out terms, then theorems, in declaration order.
-// No hidden axioms, local declarations, detached tables or debug sections.
-// verus-boundary 7a8eca4b79f7621420e88845631af3ad2235e6fad55bdf6874e47f16e7d3e707 Checks the file layout and expected MM0 text around verified statement binding.
-pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
-    let mut header = Cursor(bytes);
-    let nt = target.names.len();
-    let nh = target.rows.len();
-    if header.take(8)? != b"MM0B\x01\x02\0\0"
-        || header.number(4)? != nt
-        || header.number(4)? != nh
-        || header.number(4)? != 48
-    {
-        return Err("invalid MMB header");
+impl omega64mm0_core::machine::ArgumentStorage for Target {
+    // verus-boundary e1f3244e7dc07dee14f1753056ca369d4120a8431d5d0bd374ceeb30ab5b035d Provides argument storage to the stripped proof checker.
+    fn slots(&self, n: usize) -> Vec<usize> {
+        vec![0; n]
     }
-    let thms = header.number(4)?;
-    let proof = header.number(4)?;
-    if header.take(20)? != [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0]
-        || thms < 48 + nt * 8
-        || thms > bytes.len()
-        || proof > bytes.len()
-        || proof < thms.saturating_add(8 * nh)
-    {
-        return Err(BOUNDS);
-    }
-    let mut p = Cursor(&bytes[proof..]);
-    for _ in 0..2 {
-        if !p.statement(4)?.0.is_empty() {
-            return Err(CODE);
-        }
-    }
-    let mut defs = Vec::with_capacity(nt);
-    let mut work = vec![0; CAP];
-    let mut projections = vec![VAR; nt];
-    let mut data = 48 + nt * 8;
-    let mut fuel = bytes.len().saturating_mul(64);
-    for i in 0..nt + nh {
-        let thm = i >= nt;
-        if i == nt {
-            if data != thms {
-                return Err(BOUNDS);
-            }
-            header = Cursor(&bytes[thms..]);
-            data += nh * 8;
-        }
-        let (arity, result) = match i {
-            0 | 1 => (0, 1),
-            2 => (64, 0),
-            _ if thm => (0, 0),
-            _ => (conversion::arity(i, nt).ok_or(CODE)?, 129),
-        };
-        if header.number(2)? != arity || header.number(2)? != result || header.number(4)? != data {
-            return Err("invalid MMB signature");
-        }
-        let mut u = Cursor(bytes.get(data..proof).ok_or(BOUNDS)?);
-        for _ in 0..arity {
-            if u.take(8)? != (1u64 << 56).to_le_bytes() {
-                return Err("invalid MMB argument");
-            }
-        }
-        if !thm && u.take(8)? != (((result & 1) as u64) << 56).to_le_bytes() {
-            return Err("invalid MMB result");
-        }
-        let stmt = p.statement(if thm { 6 } else { 5 })?;
-        data = proof - u.0.len();
-        if i < 3 {
-            if !stmt.0.is_empty() {
-                return Err(CODE);
-            }
-            defs.push(Cursor(&[]));
-            continue;
-        }
+}
+
+impl omega64mm0_core::file::Host for Target {
+    // verus-boundary 1e40ab887a6868d5077505bdc20cc2174606f46613c5c0f544fde8f6473aa17d Allocates buffers for one statement. The core validates freshness.
+    fn state(&self, stmt: Cursor) -> State {
         let mut st = State::default();
         st.reserve_buffers(stmt);
-        let params: Vec<usize> = (0..arity).collect();
-        let prefix = if thm { nt } else { i + 1 };
-        let (e, len) = st.bind(
-            stmt,
-            u,
-            &defs,
-            thm,
-            &params,
-            &mut projections[..prefix],
-            &mut fuel,
-            &mut work,
-            &Storage,
-        )?;
+        st
+    }
+
+    // verus-boundary 82d1b8a201cb48a9dfb3b4b0a6b22a2e457808a0b9e8af46b69703e8c01df57b Rejects a mismatch between the actual term handles and expected MM0 declarations.
+    fn compare(&self, index: usize, thm: bool, st: &State, e: usize, wide: bool) -> Check<()> {
         if thm {
-            st.matches(st.hyp.ok_or(MATCH)?, &target.hyp, &target.names, false)?;
-            st.matches(e, &target.rows[i - nt], &target.names, false)?;
+            st.matches(st.hyp.ok_or(MATCH)?, &self.hyp, &self.names, false)?;
+            st.matches(e, self.rows.get(index).ok_or(MATCH)?, &self.names, false)
         } else {
-            st.matches(e, &target.bodies[i - 3], &target.names, arity > 2)?;
-            defs.push(Cursor(&u.0[..len]));
-        }
-        data += len;
-        if i + 1 < nt + nh {
-            let pad = (8 - data % 8) % 8;
-            if u.0.get(len..len + pad) != Some(&[0; 8][..pad]) {
-                return Err(BOUNDS);
-            }
-            data += pad;
+            st.matches(e, self.bodies.get(index).ok_or(MATCH)?, &self.names, wide)
         }
     }
-    if data != proof || p.0 != [0; 5] {
-        return Err("trailing or missing MMB bytes");
+}
+
+// verus-boundary 5ad3343c170072a64c5333b3020ca034b01f27b9c7d27d5335178b33ab61c953 Supplies fixed target counts and empty buffers to the core file checker.
+pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
+    let nt = target.names.len();
+    if nt < 3 || target.bodies.len() != nt - 3 {
+        return Err(MATCH);
     }
-    Ok(())
+    omega64mm0_core::file::verify(
+        bytes,
+        nt,
+        target.rows.len(),
+        target,
+        Vec::with_capacity(nt),
+        Vec::with_capacity(nt),
+        &mut vec![0; CAP],
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn file_requires_an_actual_theorem() {
+        let target = Target {
+            names: vec![],
+            bodies: vec![],
+            rows: vec![],
+            hyp: String::new(),
+            text: String::new(),
+        };
+        let mut b = b"MM0B\x01\x02\0\0".to_vec();
+        for word in [0u32, 0, 48, 48, 48, 0, 0, 0, 4, 0] {
+            b.extend(word.to_le_bytes());
+        }
+        b.extend([0x44, 2, 0x44, 2, 0, 0, 0, 0, 0]);
+        assert!(verify(&target, &b).is_err());
+    }
+
+    #[test]
+    fn packed_directories_are_bound_to_ordered_definitions_and_proofs() {
+        let board = format!("( board{} )", " ok".repeat(64));
+        let mut target = Target {
+            names: ["ok", "bad", "board", "low"].map(String::from).to_vec(),
+            bodies: vec!["f".into()],
+            rows: vec![board.clone()],
+            hyp: board,
+            text: String::new(),
+        };
+        let mut b = b"MM0B\x01\x02\0\0".to_vec();
+        for word in [4u32, 1, 48, 648, 725, 0, 0, 0, 4, 0] {
+            b.extend(word.to_le_bytes());
+        }
+        for (arity, res, off) in [(0u16, 1u16, 80u32), (0, 1, 88), (64, 0, 96), (2, 129, 616)] {
+            b.extend(arity.to_le_bytes());
+            b.extend(res.to_le_bytes());
+            b.extend(off.to_le_bytes());
+        }
+        for _ in 0..66 {
+            b.extend((1u64 << 56).to_le_bytes());
+        }
+        b.extend([0; 8]);
+        for _ in 0..3 {
+            b.extend((1u64 << 56).to_le_bytes());
+        }
+        b.extend([0x32, 0, 0, 0, 0, 0, 0, 0]);
+        b.extend(0u32.to_le_bytes());
+        b.extend(656u32.to_le_bytes());
+        b.extend([0x71, 2]);
+        b.extend([0x30; 64]);
+        b.extend([0x36, 0x32, 0]);
+        b.extend([
+            0x44, 2, 0x44, 2, 0x45, 2, 0x45, 2, 0x45, 2, 0x45, 4, 0x12, 0,
+        ]);
+        b.extend([0x46, 72, 0x11]);
+        b.extend([0x12; 63]);
+        b.extend([0x50, 2, 0x16, 0x52, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(verify(&target, &b), Ok(()));
+        // All four term declarations are valid but no theorem is left.
+        let mut empty = b[..648].to_vec();
+        empty[12..16].copy_from_slice(&0u32.to_le_bytes());
+        empty[24..28].copy_from_slice(&648u32.to_le_bytes());
+        empty.extend_from_slice(&b[725..739]);
+        empty.extend([0; 5]);
+        let rows = std::mem::take(&mut target.rows);
+        assert_eq!(verify(&target, &empty), Err("invalid MMB header"));
+        target.rows = rows;
+        // UTermSave for the first bit also proves this declaration.
+        let mut saved = b.clone();
+        saved[658] = 0x31;
+        assert_eq!(verify(&target, &saved), Ok(()));
+        for i in 0..b.len() {
+            let mut corrupt = b.clone();
+            corrupt[i] ^= 0x80;
+            assert!(verify(&target, &corrupt).is_err(), "byte {i}");
+            assert!(verify(&target, &b[..i]).is_err(), "length {i}");
+        }
+        target.bodies[0] = "t".into();
+        assert_eq!(verify(&target, &b), Err(MATCH));
+        target.bodies[0] = "f".into();
+        b.push(0);
+        assert!(verify(&target, &b).is_err());
+    }
+
     #[test]
     fn command_boundaries_and_failed_reads() {
         for (data, value) in [
