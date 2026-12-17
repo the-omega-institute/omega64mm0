@@ -2,6 +2,7 @@
 //! Expression IDs are allocation identities, including in Ref and Refl.
 use crate::selector::Target;
 
+#[cfg(test)]
 type Check<T> = Result<T, &'static str>;
 #[cfg(test)]
 use omega64mm0_core::conversion;
@@ -11,10 +12,12 @@ use omega64mm0_core::conversion::ReductionError;
 use omega64mm0_core::conversion::VAR;
 #[cfg(test)]
 use omega64mm0_core::conversion::{App, Entry::*};
+use omega64mm0_core::file::{Renderer, Tables};
 use omega64mm0_core::machine::State;
 use omega64mm0_core::reader::Cursor;
 #[cfg(test)]
 use omega64mm0_core::reader::{BOUNDS, CODE};
+#[cfg(test)]
 use omega64mm0_core::text::Expected;
 use omega64mm0_core::unify::CAP;
 #[cfg(test)]
@@ -126,34 +129,46 @@ fn name_order(names: &[Cursor]) -> Vec<usize> {
     ids
 }
 
-// verus-boundary 2ba001fbf30b86ed1b2fd6c6509b720d91d759e80c443188f59980a58a7c01d0 Borrows target, graph, goal and auxiliary buffers for core verification.
-pub(super) fn verify(
+impl Renderer for Target {
+    // verus-boundary 4cda1ed75ac029d3962552c32e69cf6d2b381f6aa8f200c13829bb5eb3ce02ef Builds an untrusted candidate from the core's decoded rows.
+    fn render(
+        graph: &[omega64mm0_core::Node],
+        goals: &[omega64mm0_core::Goal],
+    ) -> Result<Self, String> {
+        Target::new(graph, goals)
+    }
+
+    // verus-boundary 9e5b0b6d1ac588775ff9222bf37e16cb553dc28a9c1f97be222efb62e5fd530d Supplies candidate views and a permutation. The core checks them against the submitted bytes.
+    fn tables(&self) -> Tables<'_> {
+        let names = views(&self.names);
+        Tables {
+            source: Cursor(self.text.as_bytes()),
+            order: name_order(&names),
+            names,
+            bodies: views(&self.bodies),
+            rows: views(&self.rows),
+            aux: &self.aux,
+            hyp: Cursor(self.hyp.as_bytes()),
+        }
+    }
+}
+
+#[cfg(test)]
+fn verify(
     target: &Target,
     graph: &[omega64mm0_core::Node],
     goals: &[omega64mm0_core::Goal],
     bytes: &[u8],
 ) -> Check<()> {
-    let names = views(&target.names);
-    let bodies = views(&target.bodies);
-    let rows = views(&target.rows);
-    let expected = Expected {
-        source: Cursor(target.text.as_bytes()),
-        names: &names,
-        bodies: &bodies,
-        rows: &rows,
+    omega64mm0_core::file::verify_rendered(
         graph,
         goals,
-        aux: &target.aux,
-        hyp: Cursor(target.hyp.as_bytes()),
-    };
-    omega64mm0_core::file::verify(
+        target.text.as_bytes(),
         bytes,
-        expected,
         target,
-        Vec::with_capacity(names.len()),
-        name_order(&names),
         &mut vec![0; CAP],
     )
+    .map(|_| ())
 }
 
 #[cfg(test)]
@@ -989,6 +1004,64 @@ mod tests {
         assert!(verify(&target, &[], &[], &b).is_err());
     }
 
+    fn check_request_inputs(spec: &[u8], proof: &[u8]) {
+        use omega64mm0_core::{
+            file::{verify_rendered, verify_request, Reject},
+            input,
+        };
+        let src = b"meet 0 0 0";
+        let goal = b"meet 0 0 0 0";
+        let mut work = vec![0; CAP];
+        let mut check = |p: &[u8], g: &[u8], s: &[u8], b: &[u8]| {
+            verify_request::<Target>(p, g, s, b, &mut work)
+        };
+        assert_eq!(check(src, goal, spec, proof).unwrap(), (1, 1));
+        assert_eq!(
+            check(b"# same node\nmeet 0x0 00 0", goal, spec, proof).unwrap(),
+            (1, 1)
+        );
+        assert!(matches!(
+            check(b"meet $ 0 0", goal, spec, proof),
+            Err(Reject::Source(input::Error::Syntax(1)))
+        ));
+        assert!(matches!(
+            check(src, b"meet 0 0 0", spec, proof),
+            Err(Reject::Goal(input::Error::Syntax(1)))
+        ));
+        assert!(matches!(
+            check(b"meet 1 0 0", goal, spec, proof),
+            Err(Reject::Render(_))
+        ));
+        assert!(matches!(
+            check(src, b"meet 0 0 0 1", spec, proof),
+            Err(Reject::Check("selector MM0 mismatch"))
+        ));
+        assert!(matches!(
+            check(src, goal, &spec[1..], proof),
+            Err(Reject::Check("selector MM0 mismatch"))
+        ));
+        let mut changed = spec.to_vec();
+        changed[0] ^= 1;
+        assert!(matches!(
+            check(src, goal, &changed, proof),
+            Err(Reject::Check("selector MM0 mismatch"))
+        ));
+        assert!(matches!(
+            check(src, goal, spec, &proof[..proof.len() - 1]),
+            Err(Reject::Check(_))
+        ));
+        // Even with the complete matching specification, tables and proof
+        // for meet(0,0), the renderer cannot change the decoded meet(1,0).
+        let original =
+            Target::new(&input::program(src).unwrap(), &input::goals(goal).unwrap()).unwrap();
+        let graph = input::program(b"meet 1 0 0").unwrap();
+        let goals = input::goals(b"meet 1 0 0 0").unwrap();
+        assert_eq!(
+            verify_rendered(&graph, &goals, spec, proof, &original, &mut work),
+            Err(MATCH)
+        );
+    }
+
     // Extend the six-term fixture with the rest of the fixed declarations.
     // Each body is encoded once in prefix order and once in stack order.
     fn complete_meet(target: &Target, short: &[u8]) -> (Vec<u8>, usize, usize, usize) {
@@ -1207,6 +1280,7 @@ mod tests {
         assert_eq!(verify(&extra, &complete_meet(&extra, &b).0), Err(MATCH));
         let (mut b, theorem, proof, statement) = complete_meet(&target, &b);
         assert_eq!(verify(&target, &b), Ok(()));
+        check_request_inputs(target.text.as_bytes(), &b);
         let source = target.text.clone();
         // Splice the same reflexive theorem after all 129 terms, so the
         // missing meet applications are tested independently of library size.

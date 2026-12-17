@@ -2382,6 +2382,12 @@ pub closed spec fn generated(t:Expected)->bool {
     &&& emitted(t,0,129)
 }
 
+pub(crate) proof fn counts(t:Expected)
+    requires generated(t),
+    ensures t.graph@.len()==t.goals@.len()<=4096,
+        t.rows@.len()==t.aux@.len()+t.graph@.len(),
+{}
+
 proof fn advance(t:Expected,i:usize,at:usize,end:usize)
     requires i<t.graph@.len(),segment(t,i,at as int,end as int),
     ensures emitted(t,i+1,end as int) ==> emitted(t,i as int,at as int),

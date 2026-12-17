@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 mod mmb;
 mod selector;
-use omega64mm0_core::{check_closed, input, verify, Failure, Goal, Node};
+use omega64mm0_core::{check_closed, file, input, verify, Failure, Goal, Node};
 use std::{env, fs::File, io::Read};
 
 // verus-boundary 44cd049dae56b99e8807b5f30c0694066bbcfe2360a1b1bf5e0f0691ce8d1412 Opens a caller file and limits bytes read by the OS.
@@ -16,20 +16,30 @@ fn read(path: &str, max: usize) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-// verus-boundary d92bdd30dc583e67cfd8c35a3cba408087b721b8611cddade93314bdd8223f6f Passes the complete goal buffer to the core and formats diagnostics.
+// verus-boundary 055fa04184f1d89a171b144e5fba0d33f498fe6d4fca9bafc325a80ff7acad14 Passes the complete goal buffer to the core and formats diagnostics.
 fn goals(text: &str) -> Result<Vec<Goal>, String> {
-    input::goals(text.as_bytes()).map_err(|err| match err {
-        input::Error::Syntax(line) => format!("invalid target at line {line}"),
-        input::Error::Limit => "resource limit: goal rows".into(),
-    })
+    input::goals(text.as_bytes()).map_err(goal_error)
 }
 
-// verus-boundary 61e76011353ed5df5a51abe7f779c5f142dbc591081e8b4ba624b4299eb7da32 Passes the complete program buffer to the core and formats diagnostics.
+// verus-boundary 2ef0f3ab73e53cbd6ff769945146e0e7513aae9d392dc0e6b2292ee0ba1da457 Formats goal input diagnostics.
+fn goal_error(err: input::Error) -> String {
+    match err {
+        input::Error::Syntax(line) => format!("invalid target at line {line}"),
+        input::Error::Limit => "resource limit: goal rows".into(),
+    }
+}
+
+// verus-boundary ad1f5f90b129421c69421d6a5f740580395a3be472f4e429c233fdf4ba18766f Passes the complete program buffer to the core and formats diagnostics.
 fn program(text: &str) -> Result<Vec<Node>, String> {
-    input::program(text.as_bytes()).map_err(|err| match err {
+    input::program(text.as_bytes()).map_err(source_error)
+}
+
+// verus-boundary 2c212481f488a6f83ea5ddae164a71bbb3ceb27551be8079842cbcc84494bae7 Formats program input diagnostics.
+fn source_error(err: input::Error) -> String {
+    match err {
         input::Error::Syntax(line) => format!("invalid source on line {line}"),
         input::Error::Limit => "resource limit: source rows".into(),
-    })
+    }
 }
 
 // Match the canonical MM0 subset without admitting arbitrary user definitions.
@@ -77,25 +87,31 @@ fn check_spec(spec: &[u8], rows: &[Goal]) -> Result<(), String> {
     Ok(())
 }
 
-// verus-boundary 0875327d9590c815306ec1186e0cdf04ba7672ea60e3487e135de122e622e005 Reads files, compares the submitted specification and passes independent graph and goal inputs to verification.
+// verus-boundary e7d9487f7b5f8e830dea777ccdeb1a9dd9df068e97debf220c5cf5a36646fe74 Reads bounded files, checks text encoding and reports the result of the four-buffer verification.
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().collect();
     if let [_, mode, source, goal, spec, proof] = args.as_slice() {
         if mode == "--selectors" {
-            let graph = program(
-                std::str::from_utf8(&read(source, 512 * 1024)?).map_err(|_| "source encoding")?,
-            )?;
-            let rows = goals(
-                std::str::from_utf8(&read(goal, 512 * 1024)?).map_err(|_| "target encoding")?,
-            )?;
-            let target = selector::Target::new(&graph, &rows)?;
-            if target.text.as_bytes() != read(spec, 16 * 1024 * 1024)? {
-                return Err("selector MM0 mismatch".into());
-            }
-            mmb::verify(&target, &graph, &rows, &read(proof, 32 * 1024 * 1024)?)?;
+            let src = read(source, 512 * 1024)?;
+            std::str::from_utf8(&src).map_err(|_| "source encoding")?;
+            let expected = read(goal, 512 * 1024)?;
+            std::str::from_utf8(&expected).map_err(|_| "target encoding")?;
+            let (conversions, rows) = file::verify_request::<selector::Target>(
+                &src,
+                &expected,
+                &read(spec, 16 * 1024 * 1024)?,
+                &read(proof, 32 * 1024 * 1024)?,
+                &mut vec![0; omega64mm0_core::unify::CAP],
+            )
+            .map_err(|e| match e {
+                file::Reject::Source(err) => source_error(err),
+                file::Reject::Goal(err) => goal_error(err),
+                file::Reject::Render(msg) => msg,
+                file::Reject::Check(msg) => msg.into(),
+            })?;
             println!(
                 "MMB verified {} selector conversions for {} rows (fixed board premise), all conclusion bits independently reduced to ok",
-                target.rows.len(), rows.len()
+                conversions, rows
             );
             return Ok(());
         }

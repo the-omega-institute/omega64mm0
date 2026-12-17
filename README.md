@@ -34,8 +34,8 @@ It rejects definition names that break token boundaries or shadow a
 primitive, sort or formal. It reserves row, link and calc for theorem
 prefixes. The CLI supplies term IDs in byte order of their names. The
 core checks that this list covers the table exactly once and that all
-term names are distinct. The CLI reconstructs the complete specification
-and compares it with the submitted bytes. The core independently requires
+term names are distinct. The core compares the renderer's candidate text
+with the submitted bytes and checks the submitted MM0 itself. It requires
 the exact 25,993 bytes of [selectors.mm0](spec/selectors.mm0) and checks
 that term 128 ends there. This binds all 129 fixed terms, including unused
 definitions. From term 129 onward the [board checker](crates/omega64mm0-core/src/board.rs)
@@ -68,10 +68,12 @@ still prechecks the input domain. The [input parser](crates/omega64mm0-core/src/
 proves that successful reads account for every byte of the supplied program
 and goal buffers, including field boundaries, exact numerals, reference
 masks and operation names. It limits each file to 512 KiB and 4096 rows.
-The file theorem assumes those typed inputs. File selection, UTF-8 checks,
-CLI handoff and general MM0 soundness remain outside that theorem.
-The CLI counts auxiliary arithmetic and reference conversions separately from
-program rows. Rust reconstructs their order and checks each reference binding.
+The [verify_request entry](crates/omega64mm0-core/src/file.rs) connects
+both parses, the exact submitted MM0 and the MMB to one witness for all
+33 operations. The renderer cannot replace the parsed graph or goals.
+The core reports checked theorem and program row counts. CLI file selection,
+reads, UTF-8 checks, renderer completeness and general MM0 soundness remain
+external. Rust reconstructs the auxiliary order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.
 The [verified word witness](crates/omega64mm0-core/src/conversion.rs) binds
 the modulo result, all incoming flags, the top flag and the argument index

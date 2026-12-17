@@ -5,8 +5,10 @@ use crate::conversion::{self, VAR};
 use crate::machine::{ArgumentStorage, State};
 use crate::reader::{Cursor, BOUNDS, CODE};
 use crate::text::Expected;
+use crate::{input, Goal, Node};
 #[cfg(verus_keep_ghost)]
 use crate::{machine, reader};
+use alloc::string::String;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -275,6 +277,30 @@ fn advance(b: Block, used: usize, last: bool) -> Check<Block> {
 // The host supplies storage only. All proof and text decisions are made here.
 pub trait Host: ArgumentStorage {
     fn state(&self, stmt: Cursor) -> State;
+}
+
+/// The renderer supplies candidate views, never the graph or the goals.
+pub struct Tables<'a> {
+    pub source: Cursor<'a>,
+    pub names: Vec<Cursor<'a>>,
+    pub bodies: Vec<Cursor<'a>>,
+    pub rows: Vec<Cursor<'a>>,
+    pub aux: &'a [crate::text::Aux],
+    pub hyp: Cursor<'a>,
+    pub order: Vec<usize>,
+}
+
+pub trait Renderer: Host + Sized {
+    fn render(graph: &[Node], goals: &[Goal]) -> Result<Self, String>;
+    fn tables(&self) -> Tables<'_>;
+}
+
+#[derive(Debug)]
+pub enum Reject {
+    Source(input::Error),
+    Goal(input::Error),
+    Render(String),
+    Check(&'static str),
 }
 
 struct Scan<'a, 't> {
@@ -595,4 +621,103 @@ pub fn verify<'a, H: Host>(
     #[cfg(verus_keep_ghost)]
     proof! {sound(bytes@,target);}
     Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub closed spec fn verified(t:Expected,spec:Seq<u8>,proof:Seq<u8>,counts:(usize,usize))->bool {
+    &&& t.source.0@==spec && spec.len()<=16777216 && proof.len()<=33554432
+    &&& t.rows@.len()==counts.0 && t.graph@.len()==counts.1
+    &&& 0<counts.1==t.goals@.len()<=4096 && counts.0==counts.1+t.aux@.len()
+    &&& accepted(proof,t) && judgments(t)
+    &&& crate::text::fixed(t) && crate::board::generated(t)
+    &&& crate::text::unique_names(t.names@)
+    &&& crate::derivation::boards(t.graph@,t.goals@)
+    &&& crate::derivation::established(t.graph@,t.goals@)
+}
+
+pub closed spec fn rendered(graph:Seq<Node>,goals:Seq<Goal>,spec:Seq<u8>,proof:Seq<u8>,counts:(usize,usize))->bool {
+    exists |t:Expected| #[trigger] verified(t,spec,proof,counts)
+        && t.graph@==graph && t.goals@==goals
+}
+
+pub closed spec fn request(src:Seq<u8>,goal:Seq<u8>,spec:Seq<u8>,proof:Seq<u8>,counts:(usize,usize))->bool {
+    exists |t:Expected| #[trigger] verified(t,spec,proof,counts)
+        && input::source(src,t.graph@) && input::target(goal,t.goals@)
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> rendered(graph@,goals@,spec@,bytes@,r.unwrap()),
+))]
+pub fn verify_rendered<H: Renderer>(
+    graph: &[Node],
+    goals: &[Goal],
+    spec: &[u8],
+    bytes: &[u8],
+    host: &H,
+    work: &mut [usize],
+) -> Check<(usize, usize)> {
+    if spec.len() > 16777216 || bytes.len() > 33554432 {
+        return Err("resource limit: selector file");
+    }
+    let tables = host.tables();
+    let mut submitted = Cursor(spec);
+    if spec.len() != tables.source.0.len()
+        || crate::text::eat(&mut submitted, tables.source.0).is_err()
+    {
+        return Err("selector MM0 mismatch");
+    }
+    let t = Expected {
+        source: Cursor(spec),
+        names: &tables.names,
+        bodies: &tables.bodies,
+        rows: &tables.rows,
+        graph,
+        goals,
+        aux: tables.aux,
+        hyp: tables.hyp,
+    };
+    let defs = Vec::with_capacity(tables.names.len());
+    verify(bytes, t, host, defs, tables.order, work)?;
+    let counts = (tables.rows.len(), graph.len());
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(spec@,tables.source.0@));
+        crate::text::nonempty(t);
+        crate::board::counts(t);
+        assert(verified(t,spec@,bytes@,counts));
+        assert(rendered(graph@,goals@,spec@,bytes@,counts));
+    }
+    Ok(counts)
+}
+
+/// Check all four caller buffers in a single invocation. Reconstruct only
+/// after parsing. Use the submitted specification for the proof scan.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> request(src@,goal@,spec@,bytes@,r.unwrap()),
+))]
+pub fn verify_request<H: Renderer>(
+    src: &[u8],
+    goal: &[u8],
+    spec: &[u8],
+    bytes: &[u8],
+    work: &mut [usize],
+) -> Result<(usize, usize), Reject> {
+    let graph = match input::program(src) {
+        Ok(g) => g,
+        Err(e) => return Err(Reject::Source(e)),
+    };
+    let goals = match input::goals(goal) {
+        Ok(g) => g,
+        Err(e) => return Err(Reject::Goal(e)),
+    };
+    let host = match H::render(&graph, &goals) {
+        Ok(h) => h,
+        Err(e) => return Err(Reject::Render(e)),
+    };
+    match verify_rendered(&graph, &goals, spec, bytes, &host, work) {
+        Ok(counts) => Ok(counts),
+        Err(e) => Err(Reject::Check(e)),
+    }
 }

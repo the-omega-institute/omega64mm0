@@ -41,9 +41,30 @@ empty sequence, but file acceptance requires at least one row. Only
 the later binding checks resolve references and require prior nodes.
 
 The input module proves that success accounts for the entire supplied
-byte slice and at most 4096 emitted rows. The file theorem takes those
-typed rows as inputs. File selection, UTF-8 checks and passing the same
-buffers between entry points remain external assumptions.
+byte slice and at most 4096 emitted rows. The CLI reads the four bounded
+files in argument order and checks UTF-8 on the first two before the
+core runs. A file error can precede a syntax error in a different file.
+File selection, these reads and encoding checks remain external.
+
+### Four input buffers
+
+The selector entry file::verify_request parses both original byte slices
+inside the core. It lends the resulting nodes and goals to the renderer.
+The renderer supplies candidate text, tables, a name permutation and
+storage. It cannot supply replacement nodes or goals. Require equal length
+and byte equality between the candidate text and submitted MM0. Bind
+the actual submitted MM0 to the decoded rows, then check the actual MMB
+against those declarations. Even matching text, tables and proof for
+meet(0,0) cannot discharge meet(1,0) with the same result zero.
+
+Success implies a single witness for the request. Its nodes and goals
+parse from the two caller buffers. Its source is the submitted MM0.
+The same witness satisfies accepted for the submitted proof, all row
+judgments, fixed and generated declarations, unique names, boards and
+established. The two reported counts equal the checked theorem count
+and program row count. Their difference is the auxiliary count. This
+contract is conditional on success and does not prove that the external
+renderer can produce a derivation for every valid input.
 
 Use the following ground inference rules. All equalities below are exact.
 The scope D is the sequence of conclusions already checked for this program.
@@ -129,7 +150,8 @@ For each theorem, including link and arithmetic obligations, start again
 at each conclusion argument with no parameters. The first bad bit, invalid
 projection, forward edge or exhausted budget prevents acceptance. Every
 visited node including a leaf spends one unit from the existing proof
-budget. The CLI provides one index slot per term and owns all allocation.
+budget. The renderer provides one index slot per term. The core reuses
+that vector for projections and allocates the definition directory.
 
 The reader has ground conversions for all 33 operations subject to the
 resource limits below. Addresses are
@@ -347,11 +369,11 @@ whole output with K0 digits on the resolved input. These statements
 use the supplied typed graph and the fixed interpretation of the gates.
 
 Use stripped MM0B v1 from mm0-rs compile -W -s. Only public definitions and
-single-hypothesis conversions are allowed. The CLI binds both streams to the
+single-hypothesis conversions are allowed. The core binds both streams to the
 expected declarations. It limits MM0 to 16 MiB and MMB to 32 MiB. Each proof
 or unification command consumes one unit from 64 times the file byte length.
 Statement and unification workspaces are checked before each command against
-262144 entries. The CLI allocates memory.
+262144 entries. Allocation success remains external.
 
 The command tag's low six bits give the opcode. Its high two bits select
 0, 1, 2 or 4 little-endian operand bytes. Use the shortest width, including
@@ -465,10 +487,9 @@ number, opcode, reference mask and three raw operands to that node. Before
 these theorems, check the supplied auxiliary sequence. For each link name
 require the referenced slot and its actual earlier row. For each calc name
 require the given row, step, sign and operands and recompute the residue
-modulo 2^64. All decimal fields are canonical unsigned numbers. The CLI
-calls the core input parser and supplies its graph, the auxiliary sequence, name
-table and reconstructed file. It requires byte equality with the submitted
-MM0 file. See Arithmetic witnesses for the additional checks on the
+modulo 2^64. All decimal fields are canonical unsigned numbers. The renderer
+supplies the auxiliary sequence, name table and reconstructed file for the
+core to check. See Arithmetic witnesses for the additional checks on the
 sequence and on the actual applications behind those labels.
 
 On the same allocations used for binding, read each expected expression
