@@ -77,6 +77,19 @@ In the other direction, `from_checked` starts from the successful
    that the kernel reads exactly the same names, definitions, premise, rows
    and theorem labels. The receiver need not supply a second proof stream.
 
+For a target with the fixed prefix followed immediately by theorems,
+[begin_rows](../crates/omega64mm0-core/src/text.rs) recovers the unread
+suffix after definition 126 from a canonical layout. Starting at row zero,
+`read_statement` consumes one externally spelled statement. Its name must
+exclude a colon, its premise and conclusion must exclude dollar signs and
+the conclusion must contain a space. The receiver also supplies the row
+bound and the exact statement bytes followed by the remaining suffix.
+This proves the actual label, the restored parenthesized conclusion and
+the suffix for the next row. At row zero it rules out additional definitions
+by the first byte. The checker still permits extensions in other targets.
+The receiver must discharge these byte conditions for its own serialization
+and relate each restored conclusion to `request`.
+
 `from_text` recovers the definitions and the wired columns from these
 spellings and the checked expansions. It proves the equations and uniqueness
 of both the result and the flag sequence. The receiver must still prove that

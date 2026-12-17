@@ -1125,6 +1125,7 @@ proof fn cut_prefix(t:Expected,i:int,b:Seq<u8>)
     ensures ({
         let k=b.len()+GENESIS@.len()-t.source.0@.len();
         &&& 0<=k<=b.len() && prefix_lines(t,i,b.take(k))
+        &&& lines(t,126,b.skip(k))
     }),
     decreases 125-i,
 {
@@ -1133,6 +1134,8 @@ proof fn cut_prefix(t:Expected,i:int,b:Seq<u8>)
     let a=r.len()+GENESIS@.len()-t.source.0@.len();
     if i<125 {cut_prefix(t,i+1,r);}
     else {assert(a==0 && prefix_lines(t,126,r.take(a)));}
+    assert(ext_equal(b.skip(k),r.skip(a)));
+    if i==125 {assert(ext_equal(r.skip(a),r));}
     let p=r.take(a);
     assert(ext_equal(b.take(k),start(t,i)+(l+(seq![36u8,32u8]+(content(t,i)+(seq![32u8,36u8,59u8,10u8]+p))))));
     assert(entry(t,i,b.take(k),l,p));
@@ -1181,6 +1184,99 @@ pub proof fn same_genesis(t:Expected,u:Expected)
     assert forall |i:int| 0<=i<126 implies (#[trigger] t.bodies@[i]).0@==u.bodies@[i].0@ by {
         same_prefix(t,u,0,b,i);
     }
+}
+
+// A receiver can consume the same suffix as the checker without supplying
+// an arena, a second Expected or a derivation of the selected statements.
+pub closed spec fn remaining(t:Expected,k:int,b:Seq<u8>)->bool {
+    lines(t,126+k,b)
+}
+
+pub proof fn begin_rows(t:Expected)
+    requires canonical_text(t),
+    ensures remaining(t,0,t.source.0@.skip(GENESIS@.len() as int)),
+        GENESIS@.len()<=t.source.0@.len(),
+{
+    let n=preamble().len() as int;
+    let b=t.source.0@.skip(n);
+    cut_prefix(t,0,b);
+    assert(ext_equal(b.skip(GENESIS@.len()-n),t.source.0@.skip(GENESIS@.len() as int)));
+}
+
+pub open spec fn statement(name:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>)->Seq<u8> {
+    seq![116u8,104u8,101u8,111u8,114u8,101u8,109u8,32u8]+name
+        +seq![58u8,32u8,36u8,32u8]+hyp+seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]
+        +body+seq![32u8,36u8,59u8,10u8]
+}
+
+proof fn split_dollar(x:Seq<u8>,y:Seq<u8>,u:Seq<u8>,v:Seq<u8>)
+    requires free(x,36),free(y,36),x+(seq![32u8,36u8]+u)==y+(seq![32u8,36u8]+v),
+    ensures x==y,u==v,
+{
+    let sp=seq![32u8];
+    assert(free(x+sp,36) && free(y+sp,36));
+    assert(ext_equal(x+(seq![32u8,36u8]+u),(x+sp)+(seq![36u8]+u)));
+    assert(ext_equal(y+(seq![32u8,36u8]+v),(y+sp)+(seq![36u8]+v)));
+    split(x+sp,y+sp,36,u,v);
+    assert(ext_equal((x+sp).take(x.len() as int),x));
+    assert(ext_equal((y+sp).take(y.len() as int),y));
+}
+
+proof fn read_content(x:Seq<u8>,y:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>,r:Seq<u8>,rest:Seq<u8>)
+    requires free(x,36),free(y,36),free(hyp,36),free(body,36),
+        x+(seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]+(y+(seq![32u8,36u8,59u8,10u8]+r)))
+        ==hyp+(seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]+(body+(seq![32u8,36u8,59u8,10u8]+rest))),
+    ensures y==body,r==rest,
+{
+    let sep=seq![32u8,62u8,32u8,36u8,32u8];
+    let e=seq![59u8,10u8];
+    let u=sep+(y+(seq![32u8,36u8]+(e+r)));
+    let v=sep+(body+(seq![32u8,36u8]+(e+rest)));
+    assert(ext_equal(x+(seq![32u8,36u8]+u),
+        x+(seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]+(y+(seq![32u8,36u8,59u8,10u8]+r)))));
+    assert(ext_equal(hyp+(seq![32u8,36u8]+v),
+        hyp+(seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]+(body+(seq![32u8,36u8,59u8,10u8]+rest)))));
+    split_dollar(x,hyp,u,v);
+    assert(ext_equal(u.skip(5),y+(seq![32u8,36u8]+(e+r))));
+    assert(ext_equal(v.skip(5),body+(seq![32u8,36u8]+(e+rest))));
+    split_dollar(y,body,e+r,e+rest);
+    assert(ext_equal((e+r).skip(2),r));
+    assert(ext_equal((e+rest).skip(2),rest));
+}
+
+// A definition at this offset would start with 'd'. The initial 't'
+// therefore also excludes extra definitions before the very first row.
+pub proof fn read_statement(t:Expected,k:int,name:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>,rest:Seq<u8>)
+    requires canonical_text(t),0<=k<t.rows@.len(),k==0 || t.bodies@.len()==126,
+        remaining(t,k,statement(name,hyp,body)+rest),
+        forall |i:int| 0<=i<name.len() ==> #[trigger] name[i]!=58,
+        forall |i:int| 0<=i<hyp.len() ==> #[trigger] hyp[i]!=36,
+        forall |i:int| 0<=i<body.len() ==> #[trigger] body[i]!=36,
+        exists |j:int| 0<=j<body.len() && #[trigger] body[j]==32,
+    ensures t.bodies@.len()==126,t.labels@[k].0@==name,
+        t.rows@[k].0@==seq![40u8,32u8]+body+seq![32u8,41u8],
+        remaining(t,k+1,rest),
+{
+    let i=126+k;
+    let b=statement(name,hyp,body)+rest;
+    assert(lines(t,i,b));
+    let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
+    split_line(t,i,b,l,r);
+    assert(b[0]==116);
+    assert(t.bodies@.len()==126);
+    let x=interior(t.hyp.0@);
+    let y=interior(t.rows@[k].0@);
+    let sep=seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8];
+    let e=seq![32u8,36u8,59u8,10u8];
+    let a=seq![32u8,36u8,32u8]+(hyp+(sep+(body+(e+rest))));
+    assert(ext_equal(b.skip(8),name+(seq![58u8]+a)));
+    split(key_at(t,i),name,58,tail(t,i,r),a);
+    body_delimiter(t.hyp.0@);
+    body_delimiter(t.rows@[k].0@);
+    assert(ext_equal(tail(t,i,r).skip(3),x+(sep+(y+(e+r)))));
+    assert(ext_equal(a.skip(3),hyp+(sep+(body+(e+rest)))));
+    read_content(x,y,hyp,body,r,rest);
+    assert(spaced(body));
 }
 
 proof fn add_line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)
