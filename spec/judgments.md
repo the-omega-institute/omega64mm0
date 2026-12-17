@@ -254,11 +254,21 @@ The production text.rs checks the supplied source against the supplied
 preamble and the ordered table of expressions. Each definition names the
 matching term. Only the outer parentheses of a complete application are
 omitted between dollar delimiters. Each theorem uses the same hypothesis
-text and its own conclusion. Consume every line. A signature or theorem
-label field must be nonempty printable ASCII without a semicolon or dollar
-delimiter. Its meaning, the fixed preamble, the name table and the full
-source reconstruction are supplied by the CLI. The CLI also requires
-byte equality with the submitted MM0 file.
+text and its own conclusion. Consume every line. Require the exact bit
+signature for the MM0B term number. Match f and t in order for binary
+definitions, b0 through b3 or b63 for wider definitions. Mark precisely
+the unused parameters of low, high and transpose with underscores.
+
+Require one final theorem per supplied source node, in order. Bind the row
+number, opcode, reference mask and three raw operands to that node. Before
+these theorems, check the supplied auxiliary sequence. For each link name
+require the referenced slot and its actual earlier row. For each calc name
+require the given row, step, sign and operands and recompute the residue
+modulo 2^64. All decimal fields are canonical unsigned numbers. The CLI
+still supplies the parsed graph, auxiliary sequence, fixed preamble, name
+table and reconstructed file. It requires byte equality with the submitted
+MM0 file. The label check alone does not establish that every required
+step was supplied or that the arithmetic expressions implement that step.
 
 On the same allocations used for binding, read each expected expression
 in prefix order. Match variables f and t for two parameters or the exact

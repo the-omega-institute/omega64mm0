@@ -1,13 +1,21 @@
 //! Canonical byte spelling of one selector expression, using the same
 //! application handles as the stripped proof. No expansion into a string.
-use crate::conversion::{App, VAR};
+use crate::conversion::{arity, word, App, VAR};
 use crate::machine::State;
 use crate::reader::Cursor;
 use crate::unify::{prepend, LIMIT, MATCH};
+use crate::Node;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 type Check<T> = Result<T, &'static str>;
+
+/// Auxiliary conversions precede the output theorem for each source row.
+#[derive(Clone, Copy)]
+pub enum Aux {
+    Link(usize, usize),
+    Calc(usize, usize, u64, u64, bool),
+}
 
 #[derive(Clone, Copy)]
 pub struct Expected<'a> {
@@ -16,6 +24,8 @@ pub struct Expected<'a> {
     pub names: &'a [Cursor<'a>],
     pub bodies: &'a [Cursor<'a>],
     pub rows: &'a [Cursor<'a>],
+    pub graph: &'a [Node],
+    pub aux: &'a [Aux],
     pub hyp: Cursor<'a>,
 }
 
@@ -281,7 +291,121 @@ pub open spec fn corresponds(t:Expected,i:usize,thm:bool,st:State,e:usize,vars:u
 }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 3<=id<usize::MAX,
+    ensures r.is_ok() ==> old(b).0@==signature(id)+final(b).0@,
+))]
+fn definition(b: &mut Cursor, id: usize) -> Check<()> {
+    let n = arity(id, usize::MAX).ok_or(MATCH)?;
+    eat(b, &[b'('])?;
+    let mut k = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant k<=n<=64,n==crate::machine::arity(id),
+            old(b).0@==formals(id,n,k as int)+b.0@,
+        decreases n-k,
+    ))]
+    while k < n {
+        if k != 0 {
+            eat(b, &[b' '])?;
+        }
+        if (id == 3 && k != 0)
+            || (id == 4 && k != 1)
+            || (id >= 25 && id < 89 && k != 8 * ((id - 25) % 8) + (id - 25) / 8)
+        {
+            eat(b, &[b'_'])?;
+        }
+        variable(b, k, n)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(ext_equal(old(b).0@,formals(id,n,k+1)+b.0@));}
+        k += 1;
+    }
+    eat(
+        b,
+        &[
+            b':', b' ', b'b', b'i', b't', b')', b':', b' ', b'b', b'i', b't', b' ', b'=', b' ',
+        ],
+    )?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(b).0@,signature(id)+b.0@));}
+    Ok(())
+}
+
 impl Expected<'_> {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> exists |name:Seq<u8>| #[trigger] named(*self,j as int,name)
+            && old(b).0@==name+final(b).0@,
+    ))]
+    fn theorem(&self, b: &mut Cursor, j: usize) -> Check<()> {
+        let g = self.graph;
+        if j < self.aux.len() {
+            match self.aux[j] {
+                Aux::Link(i, k) => {
+                    link_name(b, g, i, k)?;
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let n=g@[i as int];
+                        let src=if k==0 {n.x} else if k==1 {n.y} else {n.z};
+                        assert(named(*self,j as int,link(i,k,src)));
+                    }
+                }
+                Aux::Calc(i, index, a, y, sub) => {
+                    if i >= g.len() {
+                        return Err(MATCH);
+                    }
+                    calc_name(b, i, index, a, y, sub)?;
+                    #[cfg(verus_keep_ghost)]
+                    proof! {
+                        let v=if sub {(a-y+0x10000000000000000)%0x10000000000000000}
+                            else {(a+y)%0x10000000000000000};
+                        assert(named(*self,j as int,calc(i,index,a,y,sub,v as u64)));
+                    }
+                }
+            }
+        } else {
+            let i = j - self.aux.len();
+            if i >= g.len() {
+                return Err(MATCH);
+            }
+            output_name(b, i, g[i])?;
+            #[cfg(verus_keep_ghost)]
+            proof! {assert(named(*self,j as int,output(i,g@[i as int])));}
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires self.bodies@.len()+3==self.names@.len()<=usize::MAX,
+        ensures r.is_ok() ==> field(*self,i as int,r.unwrap()@) && old(b).0@==r.unwrap()@+final(b).0@,
+    ))]
+    fn label<'a>(&self, b: &mut Cursor<'a>, i: usize) -> Check<&'a [u8]> {
+        let input = b.0;
+        let n = self.bodies.len();
+        if i < n {
+            definition(b, i + 3)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {assert(field(*self,i as int,signature((i+3) as usize)));}
+        } else {
+            self.theorem(b, i - n)?;
+            #[cfg(verus_keep_ghost)]
+            let before = *b;
+            eat(b, &[b':', b' '])?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let name=choose |m:Seq<u8>| #[trigger] named(*self,i-n,m) && input@==m+before.0@;
+                assert(ext_equal(input@,(name+seq![58u8,32u8])+b.0@));
+                assert(field(*self,i as int,name+seq![58u8,32u8]));
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(exists |x:Seq<u8>| #[trigger] field(*self,i as int,x) && input@==x+b.0@);
+            let x=choose |x:Seq<u8>| #[trigger] field(*self,i as int,x) && input@==x+b.0@;
+            assert(ext_equal(input@.take(input@.len()-b.0@.len()),x));
+        }
+        let mut prefix = Cursor(input);
+        prefix.take(input.len() - b.0.len())
+    }
+
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> corresponds(*self,i,thm,*st,e,vars),
     ))]
@@ -317,12 +441,96 @@ impl Expected<'_> {
     }
 }
 
-// The external producer fixes signature and theorem label spelling. No
-// signature may cross a line, a declaration end or an expression delimiter.
 #[cfg(verus_keep_ghost)]
 verus! {
-spec fn field(x:Seq<u8>)->bool {
-    x.len()>0 && forall |k:int| 0<=k<x.len() ==> 32<=x[k]<=126 && x[k]!=36 && x[k]!=59
+spec fn decimal(x:u64)->Seq<u8>
+    decreases x,
+{
+    let d=seq![(48+x%10) as u8];
+    if x<10 {d} else {decimal((x/10) as u64)+d}
+}
+
+spec fn output(i:usize,n:Node)->Seq<u8> {
+    seq![114u8,111u8,119u8]+(
+        decimal(i as u64)+(
+        seq![111u8,112u8]+(
+        decimal(n.op)+(
+        seq![114u8,101u8,102u8]+(
+        decimal(n.refs)+(
+        seq![120u8]+(
+        decimal(n.x)+(
+        seq![121u8]+(
+        decimal(n.y)+(
+        seq![122u8]+(
+        decimal(n.z))))))))))))
+}
+
+spec fn link(i:usize,k:usize,src:u64)->Seq<u8> {
+    seq![108u8,105u8,110u8,107u8]+(decimal(i as u64)+(seq![115u8]+(decimal(k as u64)
+        +(seq![114u8]+decimal(src)))))
+}
+
+spec fn calc(i:usize,j:usize,a:u64,b:u64,sub:bool,v:u64)->Seq<u8> {
+    seq![99u8,97u8,108u8,99u8]+(
+        decimal(i as u64)+(
+        seq![110u8]+(
+        decimal(j as u64)+(
+        (if sub {seq![115u8,117u8,98u8]} else {seq![97u8,100u8,100u8]})+(
+        seq![120u8]+(
+        decimal(a)+(
+        seq![121u8]+(
+        decimal(b)+(
+        seq![118u8]+(
+        decimal(v)))))))))))
+}
+
+spec fn auxiliary(g:Seq<Node>,x:Aux,name:Seq<u8>)->bool {
+    match x {
+        Aux::Link(i,k)=>{
+            let n=g[i as int];
+            let src=if k==0 {n.x} else if k==1 {n.y} else {n.z};
+            i<g.len() && k<3 && (n.refs>>k)&1==1 && src<i && name==link(i,k,src)
+        },
+        Aux::Calc(i,j,a,b,sub)=>{
+            let v=if sub {(a-b+0x10000000000000000)%0x10000000000000000}
+                else {(a+b)%0x10000000000000000};
+            i<g.len() && name==calc(i,j,a,b,sub,v as u64)
+        },
+    }
+}
+
+spec fn named(t:Expected,j:int,name:Seq<u8>)->bool {
+    let i=j-t.aux@.len();
+    if i<0 {0<=j && auxiliary(t.graph@,t.aux@[j],name)}
+    else {i<t.graph@.len() && name==output(i as usize,t.graph@[i])}
+}
+
+// Term numbers 3 and 4 select f and t. Transpose terms 25..89 use
+// exactly one formal. Unused formals have an underscore in MM0.
+spec fn unused(id:usize,k:usize)->bool {
+    if id==3 {k!=0} else if id==4 {k!=1}
+    else {25<=id<89 && k!=8*((id-25)%8)+(id-25)/8}
+}
+
+spec fn formals(id:usize,n:usize,k:int)->Seq<u8>
+    decreases k,
+{
+    if k<=0 {seq![40u8]} else {
+        formals(id,n,k-1)+(if k==1 {seq![]} else {seq![32u8]})
+            +(if unused(id,(k-1) as usize) {seq![95u8]} else {seq![]})
+            +spelling((k-1) as usize,n)
+    }
+}
+
+spec fn signature(id:usize)->Seq<u8> {
+    let n=crate::machine::arity(id);
+    formals(id,n as usize,n)+seq![58u8,32u8,98u8,105u8,116u8,41u8,58u8,32u8,98u8,105u8,116u8,32u8,61u8,32u8]
+}
+
+spec fn field(t:Expected,i:int,label:Seq<u8>)->bool {
+    let j=i-t.bodies@.len();
+    if j<0 {label==signature((i+3) as usize)}
+    else {exists |name:Seq<u8>| #[trigger] named(t,j,name) && label==name+seq![58u8,32u8]}
 }
 
 spec fn interior(x:Seq<u8>)->Seq<u8> {
@@ -341,7 +549,7 @@ spec fn content(t:Expected,i:int)->Seq<u8> {
         +interior(t.rows@[i-t.bodies@.len()].0@)}
 }
 spec fn line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)->bool {
-    field(label) && b==start(t,i)+(label+(seq![36u8,32u8]+(content(t,i)+(seq![32u8,36u8,59u8,10u8]+rest))))
+    field(t,i,label) && b==start(t,i)+(label+(seq![36u8,32u8]+(content(t,i)+(seq![32u8,36u8,59u8,10u8]+rest))))
 }
 spec fn lines(t:Expected,i:int,b:Seq<u8>)->bool
     decreases t.bodies@.len()+t.rows@.len()-i,
@@ -352,6 +560,7 @@ spec fn lines(t:Expected,i:int,b:Seq<u8>)->bool
 pub closed spec fn source(t:Expected)->bool {
     let src=t.source.0@;
     let n=t.preamble.0@.len() as int;
+    &&& t.graph@.len()>0 && t.rows@.len()==t.aux@.len()+t.graph@.len()
     &&& n<=src.len() && src.take(n)==t.preamble.0@
     &&& lines(t,0,src.skip(n))
 }
@@ -366,33 +575,140 @@ proof fn add_line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> field(r.unwrap()@) && old(b).0@==r.unwrap()@+final(b).0@,
+    ensures r.is_ok() ==> old(b).0@==decimal(x)+final(b).0@,
 ))]
-fn label<'a>(b: &mut Cursor<'a>) -> Check<&'a [u8]> {
-    let mut j = 0;
+fn number(b: &mut Cursor, x: u64) -> Check<()> {
+    let mut n = 0;
+    let mut v = 0u64;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant j<=b.0.len(),forall |k:int| 0<=k<j ==> 32<=b.0@[k]<=126 && b.0@[k]!=36 && b.0@[k]!=59,
-        decreases b.0.len()-j,
+        invariant n<=b.0.len(),n>0 ==> b.0@.take(n as int)==decimal(v),n==0 ==> v==0,
+        decreases b.0.len()-n,
     ))]
-    while j < b.0.len() && b.0[j] != b'$' {
-        let ch = b.0[j];
-        if ch < 32 || ch > 126 || ch == b';' {
+    while n < b.0.len() {
+        let c = b.0[n];
+        if c < b'0' || c > b'9' {
+            break;
+        }
+        let d = (c - b'0') as u64;
+        if (v == 0 && n != 0) || v > (u64::MAX - d) / 10 {
             return Err(MATCH);
         }
-        j += 1;
+        let next = v * 10 + d;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(next/10==v && next%10==d);
+            assert(ext_equal(b.0@.take(n+1),b.0@.take(n as int)+seq![c]));
+            assert(b.0@.take(n+1)==decimal(next));
+        }
+        v = next;
+        n += 1;
     }
-    if j == 0 {
+    if n == 0 || v != x {
         return Err(MATCH);
     }
-    let s = b.take(j)?;
+    b.take(n)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(b).0@,decimal(x)+b.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> old(b).0@==output(i,n)+final(b).0@,
+))]
+fn output_name(b: &mut Cursor, i: usize, n: Node) -> Check<()> {
+    eat(b, &[b'r', b'o', b'w'])?;
+    number(b, i as u64)?;
+    eat(b, &[b'o', b'p'])?;
+    number(b, n.op)?;
+    eat(b, &[b'r', b'e', b'f'])?;
+    number(b, n.refs)?;
+    eat(b, &[b'x'])?;
+    number(b, n.x)?;
+    eat(b, &[b'y'])?;
+    number(b, n.y)?;
+    eat(b, &[b'z'])?;
+    number(b, n.z)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(b).0@,output(i,n)+b.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> i<g.len() && k<3 && (g@[i as int].refs>>k)&1==1
+        && ({let n=g@[i as int]; let src=if k==0 {n.x} else if k==1 {n.y} else {n.z};
+            src<i && old(b).0@==link(i,k,src)+final(b).0@}),
+))]
+fn link_name(b: &mut Cursor, g: &[Node], i: usize, k: usize) -> Check<()> {
+    if i >= g.len() || k >= 3 || (g[i].refs >> k) & 1 != 1 {
+        return Err(MATCH);
+    }
+    let n = g[i];
+    let src = if k == 0 {
+        n.x
+    } else if k == 1 {
+        n.y
+    } else {
+        n.z
+    };
+    if src >= i as u64 {
+        return Err(MATCH);
+    }
+    eat(b, &[b'l', b'i', b'n', b'k'])?;
+    number(b, i as u64)?;
+    eat(b, &[b's'])?;
+    number(b, k as u64)?;
+    eat(b, &[b'r'])?;
+    number(b, src)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(b).0@,link(i,k,src)+b.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(v =>
+    ensures v==if sub {(a-y+0x10000000000000000)%0x10000000000000000}
+        else {(a+y)%0x10000000000000000},
+))]
+fn residue(a: u64, y: u64, sub: bool) -> u64 {
+    let s = word(a, y, sub);
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(ext_equal(old(b).0@,s@+b.0@));
-        assert forall |k:int| 0<=k<s@.len() implies 32<=s@[k]<=126 && s@[k]!=36 && s@[k]!=59 by {
-            assert(s@[k]==old(b).0@[k]);
+        if s.overflow {
+            if sub {assert(s.value==a-y+0x10000000000000000);}
+            else {assert(s.value==a+y-0x10000000000000000);}
         }
     }
-    Ok(s)
+    s.value
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> ({
+        let v=if sub {(a-y+0x10000000000000000)%0x10000000000000000}
+            else {(a+y)%0x10000000000000000};
+        old(b).0@==calc(i,j,a,y,sub,v as u64)+final(b).0@
+    }),
+))]
+fn calc_name(b: &mut Cursor, i: usize, j: usize, a: u64, y: u64, sub: bool) -> Check<()> {
+    let v = residue(a, y, sub);
+    eat(b, &[b'c', b'a', b'l', b'c'])?;
+    number(b, i as u64)?;
+    eat(b, &[b'n'])?;
+    number(b, j as u64)?;
+    if sub {
+        eat(b, &[b's', b'u', b'b'])?;
+    } else {
+        eat(b, &[b'a', b'd', b'd'])?;
+    }
+    eat(b, &[b'x'])?;
+    number(b, a)?;
+    eat(b, &[b'y'])?;
+    number(b, y)?;
+    eat(b, &[b'v'])?;
+    number(b, v)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(old(b).0@,calc(i,j,a,y,sub,v)+b.0@));
+    }
+    Ok(())
 }
 
 // Parentheses surrounding a whole application are internal to the target
@@ -460,7 +776,7 @@ impl Expected<'_> {
     ))]
     fn check_line(&self, b: &mut Cursor, i: usize) -> Check<()> {
         self.check_start(b, i)?;
-        let _tag = label(b)?;
+        let _tag = self.label(b, i)?;
         eat(b, &[b'$', b' '])?;
         self.check_content(b, i)?;
         eat(b, &[b' ', b'$', b';', b'\n'])?;
@@ -474,6 +790,12 @@ impl Expected<'_> {
     ))]
     pub fn check_source(&self) -> Check<()> {
         let n = self.bodies.len();
+        if self.graph.is_empty()
+            || self.graph.len() > self.rows.len()
+            || self.aux.len() != self.rows.len() - self.graph.len()
+        {
+            return Err(MATCH);
+        }
         if self.names.len() < 3 || n != self.names.len() - 3 || self.rows.len() > usize::MAX - n {
             return Err(MATCH);
         }

@@ -1,6 +1,7 @@
 //! Reconstruct a selector specification from caller-owned nodes and goals.
 //! Only the orientation of the final comparison reads the proposed output.
 use omega64mm0_core::conversion::{filter_terms, first_live, increment};
+use omega64mm0_core::text::Aux;
 use omega64mm0_core::{Goal, Node};
 use std::fmt::Write;
 
@@ -8,6 +9,7 @@ pub(super) struct Target {
     pub names: Vec<String>,
     pub bodies: Vec<String>,
     pub rows: Vec<String>,
+    pub aux: Vec<Aux>,
     pub hyp: String,
     pub text: String,
 }
@@ -158,13 +160,13 @@ impl Trace {
 }
 
 impl Target {
-    // verus-boundary 04587fc9da81f95f8ec847da7b6da59afad31280914fb90643f5291d36ea4c8c Formats reference and column obligations. The verified core supplies each column selector and argument index.
+    // verus-boundary be61b0c81fd846c09f0310f2bd659f38f0d36543be56681b5c64eb0f3c39cdd6 Serializes auxiliary labels and records the link or arithmetic inputs checked by the core. Trace selection is external.
     fn arithmetic(
         &mut self,
         i: usize,
         n: Node,
         values: [u64; 3],
-        checks: &mut Vec<(String, String)>,
+        checks: &mut Vec<(Aux, String, String)>,
         used: &mut usize,
     ) -> Result<(), String> {
         for (slot, src) in [n.x, n.y, n.z].into_iter().enumerate() {
@@ -180,7 +182,7 @@ impl Target {
                 }
                 p.push_str(" )");
                 *used += p.len();
-                checks.push((format!("link{i}s{slot}r{src}"), p));
+                checks.push((Aux::Link(i, slot), format!("link{i}s{slot}r{src}"), p));
             }
         }
         if matches!(n.op, 7 | 8 | 15 | 28 | 29) {
@@ -208,7 +210,11 @@ impl Target {
             if *used + self.text.len() > MAX {
                 return Err("resource limit: selector arithmetic".into());
             }
-            checks.push((format!("calc{i}n{j}{flag}x{}y{}v{}", s.a, s.b, s.value), p));
+            checks.push((
+                Aux::Calc(i, j, s.a, s.b, s.sub),
+                format!("calc{i}n{j}{flag}x{}y{}v{}", s.a, s.b, s.value),
+                p,
+            ));
         }
         Ok(())
     }
@@ -460,7 +466,7 @@ impl Target {
         Ok(())
     }
 
-    // verus-boundary 6ff697f7826d8ab11559a1e0396b6856ce83c01a5411ccaa5a602b5ef98d5eac Reconstructs canonical MM0 bytes for caller supplied source and goal rows with checked reference bindings.
+    // verus-boundary c4b2c6e38dcc8bfa13225af5df5a7de9d4431767e86d73f61e4faa12bccbe454 Reconstructs the specification and ordered auxiliary inputs from bound rows. Full translation is external.
     pub fn new(graph: &[Node], goals: &[Goal]) -> Result<Self, String> {
         if graph.is_empty() || graph.len() != goals.len() || graph.len() > 4096 {
             return Err("invalid selector row count".into());
@@ -471,6 +477,7 @@ impl Target {
                 .to_vec(),
             bodies: vec!["f".into(), "t".into()],
             rows: vec![],
+            aux: vec![],
             hyp: format!("( board{} )", " ok".repeat(64)),
             text: include_str!("../../../spec/selectors.mm0").into(),
         };
@@ -553,7 +560,8 @@ impl Target {
                 target.lower(i, node, &g)?;
             }
         }
-        for (name, p) in checks {
+        for (aux, name, p) in checks {
+            target.aux.push(aux);
             writeln!(
                 target.text,
                 "theorem {name}: $ {} $ > $ {} $;",

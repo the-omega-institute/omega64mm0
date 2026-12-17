@@ -30,8 +30,10 @@ matches the actual proof handles against the supplied definition bodies,
 hypotheses and conclusions. It checks those expressions against the MM0
 source in declaration order. The CLI fixes the preamble, reconstructs
 the complete specification and compares it with the submitted bytes.
-Signature and theorem label generation and the translation of operations
-still need proofs.
+The core checks each bit signature and matches output theorem names to
+the supplied program nodes. It checks link names against earlier references
+and recomputes each named arithmetic residue. Completeness of the auxiliary
+sequence and translation of operations still need proofs.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.

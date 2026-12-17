@@ -119,8 +119,8 @@ fn views(strings: &[String]) -> Vec<Cursor<'_>> {
     strings.iter().map(|s| Cursor(s.as_bytes())).collect()
 }
 
-// verus-boundary 33bd1fe06ca8ec7705f632f30cf0085096cc75723f5c67b133d988b3dd83f087 Supplies the reconstructed target bytes and empty buffers for core verification.
-pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
+// verus-boundary 2dd23a2e517952a624424f4624dbf993c2d6e3c5408a71842ae2ae68d3500252 Borrows target buffers, graph and ordered auxiliary inputs for core verification.
+pub(super) fn verify(target: &Target, graph: &[omega64mm0_core::Node], bytes: &[u8]) -> Check<()> {
     let names = views(&target.names);
     let bodies = views(&target.bodies);
     let rows = views(&target.rows);
@@ -134,6 +134,8 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
         names: &names,
         bodies: &bodies,
         rows: &rows,
+        graph,
+        aux: &target.aux,
         hyp: Cursor(target.hyp.as_bytes()),
     };
     omega64mm0_core::file::verify(
@@ -150,11 +152,64 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
 mod tests {
     use super::*;
     #[test]
+    fn source_signatures_and_auxiliary_names_use_the_original_graph() {
+        let graph = crate::program("times 18446744073709551615 3 0\ndiv 1 $0 0").unwrap();
+        let goals = crate::goals(
+            "times 18446744073709551615 3 0 18446744073709551613\ndiv 1 18446744073709551613 0 0",
+        )
+        .unwrap();
+        let target = Target::new(&graph, &goals).unwrap();
+        let names = views(&target.names);
+        let bodies = views(&target.bodies);
+        let rows = views(&target.rows);
+        let spec = Expected {
+            source: Cursor(target.text.as_bytes()),
+            preamble: Cursor(target.text.split_once("def low").unwrap().0.as_bytes()),
+            names: &names,
+            bodies: &bodies,
+            rows: &rows,
+            graph: &graph,
+            aux: &target.aux,
+            hyp: Cursor(target.hyp.as_bytes()),
+        };
+        assert_eq!(spec.check_source(), Ok(()));
+        for (from, to) in [
+            ("_b7 b8 _b9", "b7 _b8 _b9"),
+            ("b0 b1 b2 b3:", "b0 b2 b1 b3:"),
+            ("calc0n0add", "calc0n0sub"),
+            ("calc1n0sub", "calc1n1sub"),
+            (
+                "y18446744073709551614v18446744073709551613",
+                "y18446744073709551614v0",
+            ),
+            ("x1y18446744073709551613v4", "x1y18446744073709551613v3"),
+            ("link1s1r0", "link1s0r0"),
+            ("link1s1r0", "link1s1r1"),
+            ("row1op", "row0op"),
+        ] {
+            let changed = target.text.replacen(from, to, 1);
+            assert!(changed != target.text, "{from}");
+            let mut bad = spec;
+            bad.source = Cursor(changed.as_bytes());
+            assert_eq!(bad.check_source(), Err(MATCH), "{from}");
+        }
+        let mut changed = graph.clone();
+        let mut bad = spec;
+        changed[1].refs = 0;
+        bad.graph = &changed;
+        assert_eq!(bad.check_source(), Err(MATCH));
+        let mut bad = spec;
+        bad.aux = &target.aux[1..];
+        assert_eq!(bad.check_source(), Err(MATCH));
+    }
+
+    #[test]
     fn file_requires_an_actual_theorem() {
         let target = Target {
             names: vec![],
             bodies: vec![],
             rows: vec![],
+            aux: vec![],
             hyp: String::new(),
             text: String::new(),
         };
@@ -163,23 +218,32 @@ mod tests {
             b.extend(word.to_le_bytes());
         }
         b.extend([0x44, 2, 0x44, 2, 0, 0, 0, 0, 0]);
-        assert!(verify(&target, &b).is_err());
+        assert!(verify(&target, &[], &b).is_err());
     }
 
     #[test]
     fn packed_directories_are_bound_to_ordered_definitions_and_proofs() {
+        let graph = [omega64mm0_core::Node {
+            op: 21,
+            refs: 0,
+            x: 0,
+            y: 0,
+            z: 0,
+        }];
+        let verify = |target: &Target, bytes: &[u8]| super::verify(target, &graph, bytes);
         let board = format!("( board{} )", " ok".repeat(64));
         let mut target = Target {
             names: ["ok", "bad", "board", "low"].map(String::from).to_vec(),
             bodies: vec!["f".into()],
             rows: vec![board.clone()],
+            aux: vec![],
             text: {
                 let preamble = include_str!("../../../spec/selectors.mm0")
                     .split_once("def low")
                     .unwrap()
                     .0;
                 let term = &board[2..board.len() - 2];
-                format!("{preamble}def low (f _t: bit): bit = $ f $;\ntheorem test: $ {term} $ > $ {term} $;\n")
+                format!("{preamble}def low (f _t: bit): bit = $ f $;\ntheorem row0op21ref0x0y0z0: $ {term} $ > $ {term} $;\n")
             },
             hyp: board,
         };
@@ -213,6 +277,25 @@ mod tests {
         b.extend([0x50, 2, 0x16, 0x52, 1, 0, 0, 0, 0, 0, 0]);
         assert_eq!(verify(&target, &b), Ok(()));
         let source = target.text.clone();
+        let mut accepted = vec![];
+        for (from, to) in [
+            ("f _t", "_t f"),
+            ("f _t", "f t"),
+            ("bit = $", "prop = $"),
+            ("row0op", "row1op"),
+            ("op21", "op25"),
+            ("ref0", "ref1"),
+            ("x0", "x00"),
+            ("y0", "y18446744073709551616"),
+            ("z0:", "z1:"),
+        ] {
+            target.text = source.replace(from, to);
+            assert_ne!(source, target.text);
+            if verify(&target, &b) != Err(MATCH) {
+                accepted.push(to);
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:?}");
         for text in [
             source.replace("$ f $", "$ t $"),
             source.replace("def low", "def high"),
