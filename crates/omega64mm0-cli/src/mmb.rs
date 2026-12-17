@@ -50,14 +50,8 @@ impl<'a> Cursor<'a> {
     }
 }
 
-use omega64mm0_core::conversion::{self, Entry};
+use omega64mm0_core::conversion::{self, App, Entry, ReductionError, VAR};
 use Entry::*;
-#[derive(Debug)]
-struct App {
-    id: usize,
-    args: Vec<usize>,
-}
-const VAR: usize = usize::MAX;
 #[derive(Default)]
 struct State {
     arena: Vec<App>,
@@ -307,7 +301,7 @@ impl State {
 
 // The stripped profile lays out terms, then theorems, in declaration order.
 // No hidden axioms, local declarations, detached tables or debug sections.
-// verus-boundary dc554463d74f781644286df9d3effb5cf64ab8e2daefa6dde04ed80006adde28 Checks the stripped MMB byte stream and declaration bodies including the four-way arithmetic columns.
+// verus-boundary cafe63d02fc7e34954cf3d234f7c5423058cb1f75234845c0d934ccb87f9b010 Binds declarations and dispatches proof commands and normal-form checks. Arena construction and the table of prior projections remain external.
 pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
     let mut header = Cursor(bytes);
     let nt = target.names.len();
@@ -336,6 +330,7 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
         }
     }
     let mut defs = Vec::with_capacity(nt);
+    let mut projections = Vec::with_capacity(nt);
     let mut data = 48 + nt * 8;
     let mut fuel = bytes.len().saturating_mul(64);
     for i in 0..nt + nh {
@@ -372,6 +367,7 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
                 return Err(CODE);
             }
             defs.push(Cursor(&[]));
+            projections.push(VAR);
             continue;
         }
         let mut st = State::default();
@@ -381,8 +377,21 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
         if thm {
             st.matches(st.hyp.ok_or(MATCH)?, &target.hyp, &target.names, false)?;
             st.matches(e, &target.rows[i - nt], &target.names, false)?;
+            conversion::close_board(&st.arena, &projections, e, &mut fuel).map_err(
+                |err| match err {
+                    ReductionError::Limit => LIMIT,
+                    ReductionError::BadBit(_) => "MM0 normal form contains bad",
+                    ReductionError::Invalid => "invalid MM0 ground expression",
+                },
+            )?;
         } else {
             st.matches(e, &target.bodies[i - 3], &target.names, arity > 2)?;
+            let projection = conversion::reduce(&st.arena, &projections, arity, e, &mut fuel)
+                .map_err(|err| match err {
+                    ReductionError::Limit => LIMIT,
+                    _ => "invalid MM0 projection",
+                })?;
+            projections.push(projection);
             defs.push(Cursor(&u.0[..len]));
         }
         data += len;

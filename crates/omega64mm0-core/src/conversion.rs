@@ -11,6 +11,150 @@ pub enum Entry {
 }
 use Entry::*;
 
+// The reader owns the arena. Normalization borrows its actual applications
+// and does not allocate, read a proof stack or depend on a board hypothesis.
+extern crate alloc;
+#[derive(Debug)]
+pub struct App {
+    pub id: usize,
+    pub args: alloc::vec::Vec<usize>,
+}
+
+pub const VAR: usize = usize::MAX;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReductionError {
+    Invalid,
+    Limit,
+    BadBit(usize),
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+// In a definition, a leaf is a formal parameter. In a closed expression
+// the only leaves are ok (0) and bad (1). Every defined bit operation in
+// the profile is a projection. Its normal form selects one earlier child.
+pub open spec fn normal(a: Seq<App>, defs: Seq<usize>, vars: usize, i: int) -> Option<usize>
+    decreases i,
+{
+    if i < 0 || i >= a.len() { return None; }
+    let h = a[i].id;
+    let xs = a[i].args@;
+    if h == VAR {
+        if i < vars && xs.len()==0 { Some(i as usize) } else { None }
+    } else if h < 2 {
+        if vars==0 && xs.len()==0 { Some(h) } else { None }
+    } else if h == 2 || h >= defs.len() || defs[h as int] >= xs.len() {
+        None
+    } else {
+        let child = xs[defs[h as int] as int];
+        if child < i { normal(a,defs,vars,child as int) } else { None }
+    }
+}
+
+pub open spec fn all_ok(a: Seq<App>, defs: Seq<usize>, root: int, n: int) -> bool {
+    &&& 0 <= root < a.len()
+    &&& a[root].id == 2 && a[root].args@.len()==64
+    &&& forall |k:int| 0 <= k < n ==> (#[trigger] a[root].args@[k]) < root
+        && normal(a,defs,0,a[root].args@[k] as int)==Some(0usize)
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        *fuel <= *old(fuel),
+        r.is_ok() ==> normal(arena@,defs@,vars,root as int) == Some(r.unwrap()),
+        r.is_ok() ==> (if vars==0 {r.unwrap()<2} else {r.unwrap()<vars}),
+))]
+pub fn reduce(
+    arena: &[App],
+    defs: &[usize],
+    vars: usize,
+    root: usize,
+    fuel: &mut usize,
+) -> Result<usize, ReductionError> {
+    let mut i = root;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant *fuel <= *old(fuel),
+            normal(arena@,defs@,vars,root as int) == normal(arena@,defs@,vars,i as int),
+        decreases i,
+    ))]
+    loop {
+        if i >= arena.len() {
+            return Err(ReductionError::Invalid);
+        }
+        if *fuel == 0 {
+            return Err(ReductionError::Limit);
+        }
+        *fuel -= 1;
+        let node = &arena[i];
+        let id = node.id;
+        if id == VAR || id < 2 {
+            if !node.args.is_empty() {
+                return Err(ReductionError::Invalid);
+            }
+            return if id == VAR && i < vars {
+                Ok(i)
+            } else if vars == 0 && id < 2 {
+                Ok(id)
+            } else {
+                Err(ReductionError::Invalid)
+            };
+        }
+        if id == 2 || id >= defs.len() || defs[id] >= node.args.len() {
+            return Err(ReductionError::Invalid);
+        }
+        let child = node.args[defs[id]];
+        if child >= i {
+            return Err(ReductionError::Invalid);
+        }
+        i = child;
+    }
+}
+
+// Check the 64 independent bit equalities of the actual conclusion.
+// No reference to the source hypothesis is available to this function.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        *fuel <= *old(fuel),
+        r.is_ok() ==> all_ok(arena@,defs@,root as int,64),
+        match r {
+            Err(ReductionError::BadBit(k)) => k<64 && all_ok(arena@,defs@,root as int,k as int)
+                && normal(arena@,defs@,0,arena@[root as int].args@[k as int] as int)==Some(1usize),
+            _ => true,
+        },
+))]
+pub fn close_board(
+    arena: &[App],
+    defs: &[usize],
+    root: usize,
+    fuel: &mut usize,
+) -> Result<(), ReductionError> {
+    if root >= arena.len() || arena[root].id != 2 || arena[root].args.len() != 64 {
+        return Err(ReductionError::Invalid);
+    }
+    let mut k = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant k<=64, *fuel <= *old(fuel), all_ok(arena@,defs@,root as int,k as int),
+        decreases 64-k,
+    ))]
+    while k < 64 {
+        let bit = arena[root].args[k];
+        if bit >= root {
+            return Err(ReductionError::Invalid);
+        }
+        let value = match reduce(arena, defs, 0, bit, fuel) {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        if value != 0 {
+            return Err(ReductionError::BadBit(k));
+        }
+        k += 1;
+    }
+    Ok(())
+}
+
 // MM0 terms 17..20 are same00..11 and 21..24 are noPair00..11.
 // Zero is a skipped gate, never a term reference in this representation.
 #[cfg(verus_keep_ghost)]
