@@ -21,6 +21,30 @@ the numeric radix can vary. Source location is diagnostic, the ordinal and
 literal/reference distinction are semantic. A different graph with equal values
 needs a new target. The certificate cannot supply or extend S, P or G.
 
+### Input bytes
+
+The CLI bounds each file at 524288 bytes and checks UTF-8. The core
+checks the byte limit again. LF ends a physical line. The final LF is
+optional. Space, horizontal tab, form feed and CR separate fields.
+Only a source line ignores bytes starting at its first #. Skip empty
+source lines after this step. A source row has one exact OPS mnemonic
+and three operands. Each operand is a nonempty decimal numeral, 0x
+followed by hexadecimal digits of either case, or $ followed by the
+decimal ordinal of a node. Count nodes from zero, ignoring skipped
+lines. The three $ markers set mask bits 0, 1 and 2 independently.
+
+Every goal line has one mnemonic and four decimal words. Preserve the
+optional leading + on goal words. Leading zeroes do not change the
+radix. Each digit extends the exact integer, rejecting overflow before
+narrowing. Reject missing and trailing fields. Parsing can return an
+empty sequence, but file acceptance requires at least one row. Only
+the later binding checks resolve references and require prior nodes.
+
+The input module proves that success accounts for the entire supplied
+byte slice and at most 4096 emitted rows. The file theorem takes those
+typed rows as inputs. File selection, UTF-8 checks and passing the same
+buffers between entry points remain external assumptions.
+
 Use the following ground inference rules. All equalities below are exact.
 The scope D is the sequence of conclusions already checked for this program.
 
@@ -238,7 +262,7 @@ The file postcondition established covers every row of all 33 operations.
 It does not call check_closed or the native dispatcher. The readers share
 the occurrence counter. The file reader checks step and hit separately.
 The MM0 conversions retain their board hypothesis. The file theorem
-does not establish the CLI parser, equivalence to the entire serializer
+does not establish CLI integration, equivalence to the entire serializer
 or general MM0 soundness.
 
 ### Board judgments
@@ -442,7 +466,7 @@ these theorems, check the supplied auxiliary sequence. For each link name
 require the referenced slot and its actual earlier row. For each calc name
 require the given row, step, sign and operands and recompute the residue
 modulo 2^64. All decimal fields are canonical unsigned numbers. The CLI
-still supplies the parsed graph, auxiliary sequence, name
+calls the core input parser and supplies its graph, the auxiliary sequence, name
 table and reconstructed file. It requires byte equality with the submitted
 MM0 file. See Arithmetic witnesses for the additional checks on the
 sequence and on the actual applications behind those labels.

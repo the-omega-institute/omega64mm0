@@ -64,8 +64,12 @@ and the shared miss selector. The file checker reads the two constants
 and all 28 union, sum, borrow and carry entries from the supplied MM0
 definitions. Verus proves the resulting nine-bit ripple calculation and
 six-channel decision without calling the native step helper. The CLI
-still prechecks the input domain. The file theorem assumes typed inputs
-and leaves parsing and general MM0 soundness open.
+still prechecks the input domain. The [input parser](crates/omega64mm0-core/src/input.rs)
+proves that successful reads account for every byte of the supplied program
+and goal buffers, including field boundaries, exact numerals, reference
+masks and operation names. It limits each file to 512 KiB and 4096 rows.
+The file theorem assumes those typed inputs. File selection, UTF-8 checks,
+CLI handoff and general MM0 soundness remain outside that theorem.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.
@@ -119,7 +123,7 @@ This profile does not parse arbitrary MMB. The science replay also runs the
 reference MM0 compiler and C checker on the same target.
 
 The Verus root covers native arithmetic safety, selected postconditions and
-the relation between accepted proof words and caller targets. CLI text and
-OS I/O remain outside that proof. See [host setup](.chrono-harness/USAGE.md).
+the relation between accepted proof words and caller targets. Legacy MM0
+formatting and OS I/O remain external. See [host setup](.chrono-harness/USAGE.md).
 The three hosts reuse the omegamm0 template at 35e5fed. Tool launchers fetch
 the original binaries by pinned commit and check SHA-256 before use.

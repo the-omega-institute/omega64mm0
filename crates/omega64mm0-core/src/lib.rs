@@ -6,6 +6,7 @@ mod board;
 pub mod conversion;
 mod derivation;
 pub mod file;
+pub mod input;
 pub mod machine;
 mod proof;
 pub mod reader;
