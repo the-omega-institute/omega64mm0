@@ -37,18 +37,19 @@ verus! {
 pub open spec fn normal(a: Seq<App>, defs: Seq<usize>, vars: usize, i: int) -> Option<usize>
     decreases i,
 {
-    if i < 0 || i >= a.len() { return None; }
-    let h = a[i].id;
-    let xs = a[i].args@;
-    if h == VAR {
-        if i < vars && xs.len()==0 { Some(i as usize) } else { None }
-    } else if h < 2 {
-        if vars==0 && xs.len()==0 { Some(h) } else { None }
-    } else if h == 2 || h >= defs.len() || defs[h as int] >= xs.len() {
-        None
-    } else {
-        let child = xs[defs[h as int] as int];
-        if child < i { normal(a,defs,vars,child as int) } else { None }
+    if i < 0 || i >= a.len() { None } else {
+        let h = a[i].id;
+        let xs = a[i].args@;
+        if h == VAR {
+            if i < vars && xs.len()==0 { Some(i as usize) } else { None }
+        } else if h < 2 {
+            if vars==0 && xs.len()==0 { Some(h) } else { None }
+        } else if h == 2 || h >= defs.len() || defs[h as int] >= xs.len() {
+            None
+        } else {
+            let child = xs[defs[h as int] as int];
+            if child < i { normal(a,defs,vars,child as int) } else { None }
+        }
     }
 }
 
@@ -62,7 +63,8 @@ pub open spec fn all_ok(a: Seq<App>, defs: Seq<usize>, root: int, n: int) -> boo
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        *fuel <= *old(fuel),
+        *final(fuel) <= *old(fuel),
+        !matches!(r, Err(ReductionError::BadBit(_))),
         r.is_ok() ==> normal(arena@,defs@,vars,root as int) == Some(r.unwrap()),
         r.is_ok() ==> (if vars==0 {r.unwrap()<2} else {r.unwrap()<vars}),
 ))]
@@ -116,7 +118,7 @@ pub fn reduce(
 // No reference to the source hypothesis is available to this function.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
-        *fuel <= *old(fuel),
+        *final(fuel) <= *old(fuel),
         r.is_ok() ==> all_ok(arena@,defs@,root as int,64),
         match r {
             Err(ReductionError::BadBit(k)) => k<64 && all_ok(arena@,defs@,root as int,k as int)
