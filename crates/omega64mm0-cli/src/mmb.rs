@@ -830,6 +830,8 @@ mod tests {
         let premise = &target.hyp[2..target.hyp.len() - 2];
         for (case, other) in [
             ("wrong first", premise.replacen("ok", "bad", 1)),
+            ("wrong middle", format!("board{} bad{}", " ok".repeat(32), " ok".repeat(31))),
+            ("computed ok", premise.replacen("ok", "( low ok bad )", 1)),
             ("wrong last", format!("board{} bad", " ok".repeat(63))),
             ("short", format!("board{}", " ok".repeat(63))),
             ("long", format!("board{}", " ok".repeat(65))),

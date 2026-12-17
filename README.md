@@ -30,6 +30,11 @@ matches the actual proof handles against the supplied definition bodies,
 hypotheses and conclusions. It checks those expressions against the MM0
 source in declaration order. The core fixes the two sorts, the three
 primitive names, the ordered 64 board parameters and the all-ok premise.
+For every output, reference and arithmetic theorem, Verus follows the
+binary hypothesis handles through the matched text to 64 literal ok
+constants. Each corresponding conclusion bit expands to that same value
+in the checked definition library. A computed ok cannot replace a literal
+in the premise. The MM0 statement still has one explicit hypothesis.
 It rejects definition names that break token boundaries or shadow a
 primitive, sort or formal. It reserves row, link and calc for theorem
 prefixes. The CLI supplies term IDs in byte order of their names. The

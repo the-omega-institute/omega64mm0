@@ -412,19 +412,27 @@ spec fn library(t:Expected,d:Seq<Definition>)->bool {
     forall |k:int| 0<=k<d.len() ==> #[trigger] definition_at(t,d,k)
 }
 
-spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,e:usize)->bool {
+// Both boards use the same checked applications. The hypothesis must
+// contain literal ok constants, even if other terms also reduce to ok.
+spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:usize,e:usize)->bool {
     &&& 0<=k<t.rows@.len()
     &&& machine::formed(a,t.names@.len() as int,0)
+    &&& crate::text::spells(a,t.names@,0,t.hyp.0@,seq![h])
     &&& crate::text::spells(a,t.names@,0,t.rows@[k].0@,seq![e])
+    &&& crate::witness::wired(t,k,a,e as int)
+    &&& h<a.len() && a[h as int].id==2 && a[h as int].args@.len()==64
     &&& e<a.len() && a[e as int].id==2 && a[e as int].args@.len()==64
     &&& forall |w:int| 0<=w<64 ==> ({
+        let x=a[h as int].args@[w];
         let j=#[trigger] a[e as int].args@[w];
-        j<e && conversion::expand(d,a,0,j as int)==Some(0usize)
+        &&& x<h && a[x as int].id==0 && a[x as int].args@.len()==0
+        &&& j<e && conversion::expand(d,a,0,j as int)==Some(0usize)
+        &&& conversion::expand(d,a,0,x as int)==conversion::expand(d,a,0,j as int)
     })
 }
 
 spec fn conclusion(t:Expected,d:Seq<Definition>,k:int)->bool {
-    exists |a:Seq<App>,e:usize| #[trigger] conclusion_at(t,d,k,a,e)
+    exists |a:Seq<App>,h:usize,e:usize| #[trigger] conclusion_at(t,d,k,a,h,e)
 }
 
 spec fn complete_library(t:Expected,d:Seq<Definition>)->bool {
@@ -455,8 +463,41 @@ proof fn extend_library(t:Expected,d:Seq<Definition>,b:Definition)
     }
 }
 
+proof fn board_values(a:Seq<App>,d:Seq<Definition>,p:Seq<usize>,e:usize,h:usize)
+    requires machine::formed(a,d.len() as int+3,0),conversion::agrees(d,p),
+        h<a.len(),a[h as int].id==2,a[h as int].args@.len()==64,
+        conversion::all_ok(a,p,e as int,64),
+        forall |w:int| 0<=w<64 ==> ({
+            let x=#[trigger] a[h as int].args@[w];
+            x<h && a[x as int].id==0 && a[x as int].args@.len()==0
+        }),
+    ensures forall |w:int| 0<=w<64 ==> ({
+        let x=a[h as int].args@[w];
+        let j=#[trigger] a[e as int].args@[w];
+        &&& x<h && a[x as int].id==0 && a[x as int].args@.len()==0
+        &&& j<e && conversion::expand(d,a,0,j as int)==Some(0usize)
+        &&& conversion::expand(d,a,0,x as int)==conversion::expand(d,a,0,j as int)
+    }),
+{
+    assert forall |w:int| 0<=w<64 implies ({
+        let x=a[h as int].args@[w];
+        let j=#[trigger] a[e as int].args@[w];
+        &&& x<h && a[x as int].id==0 && a[x as int].args@.len()==0
+        &&& j<e && conversion::expand(d,a,0,j as int)==Some(0usize)
+        &&& conversion::expand(d,a,0,x as int)==conversion::expand(d,a,0,j as int)
+    }) by {
+        let j=a[e as int].args@[w];
+        let x=a[h as int].args@[w];
+        assert(a[x as int].id==0);
+        assert(x<a.len() && a[x as int].args@.len()==0);
+        conversion::literal_ok(d,a,x as int);
+        conversion::expansion(d,p,a,0,j as int,0);
+    }
+}
+
 proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>)
-    requires checks(s,i,nt,total),nt<=i<=total,nt==s.target.names@.len(),
+    requires checks(s,i,nt,total),crate::text::source(s.target),
+        nt<=i<=total,nt==s.target.names@.len(),
         d.len()+3==nt,conversion::agrees(d,s.proj@),
     ensures forall |k:int| i-nt<=k<total-nt ==> #[trigger] conclusion(s.target,d,k),
     decreases total-i,
@@ -471,22 +512,19 @@ proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>)
                 && crate::text::corresponds(s.target,i,true,st,e,n);
         machine::checked_shape(body(s),true,s.defs@,st,e);
         crate::text::result_spelling(s.target,i,true,st,e,n);
+        crate::text::premise_shape(s.target,i,st,e);
+        let h=st.hyp.unwrap();
         let a=st.arena@;
-        assert forall |w:int| 0<=w<64 implies ({
-            let j=#[trigger] a[e as int].args@[w];
-            j<e && conversion::expand(d,a,0,j as int)==Some(0usize)
-        }) by {
-            let j=a[e as int].args@[w];
-            conversion::expansion(d,s.proj@,a,0,j as int,0);
-        }
-        assert(conclusion_at(s.target,d,i-nt,a,e));
+        board_values(a,d,s.proj@,e,h);
+        assert(conclusion_at(s.target,d,i-nt,a,h,e));
         assert(conclusion(s.target,d,i-nt));
         expand_theorems(t,(i+1) as usize,nt,total,d);
     }
 }
 
 proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>)
-    requires checks(s,i,nt,total), i<=nt,nt>=3,nt==s.target.names@.len(),
+    requires checks(s,i,nt,total),crate::text::source(s.target),
+        i<=nt,nt>=3,nt==s.target.names@.len(),
         nt==s.target.bodies@.len()+3,total==nt+s.target.rows@.len(),
         s.proj@.len()==i, d.len()==if i<3 {0int} else {i-3},
         conversion::agrees(d,s.proj@), library(s.target,d),

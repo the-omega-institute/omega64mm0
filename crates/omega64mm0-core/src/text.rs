@@ -12,6 +12,11 @@ type Check<T> = Result<T, &'static str>;
 
 pub const SELECTORS: &[u8; 25993] = include_bytes!("../../../spec/selectors.mm0");
 
+// Expose the literal bytes of the three primitive names to the proof.
+const OK: [u8; 2] = [b'o', b'k'];
+const BAD: [u8; 3] = [b'b', b'a', b'd'];
+const BOARD: [u8; 5] = [b'b', b'o', b'a', b'r', b'd'];
+
 /// Auxiliary conversions precede the output theorem for each source row.
 #[derive(Clone, Copy)]
 pub enum Aux {
@@ -621,9 +626,9 @@ spec fn preamble()->Seq<u8> {
 }
 spec fn primitives(names:Seq<Cursor>)->bool {
     &&& names.len()>=3
-    &&& names[0].0@==b"ok"@
-    &&& names[1].0@==b"bad"@
-    &&& names[2].0@==b"board"@
+    &&& names[0].0@==OK@
+    &&& names[1].0@==BAD@
+    &&& names[2].0@==BOARD@
 }
 spec fn letter(c:u8)->bool {
     65<=c<=90 || 97<=c<=122
@@ -631,7 +636,7 @@ spec fn letter(c:u8)->bool {
 spec fn identifier(s:Seq<u8>)->bool {
     &&& s.len()>0 && letter(s[0])
     &&& forall |j:int| 1<=j<s.len() ==> letter(#[trigger] s[j]) || 48<=s[j]<=57
-    &&& s!=b"ok"@ && s!=b"bad"@ && s!=b"board"@ && s!=b"prop"@ && s!=b"bit"@
+    &&& s!=OK@ && s!=BAD@ && s!=BOARD@ && s!=b"prop"@ && s!=b"bit"@
     &&& s!=b"f"@ && s!=b"t"@
     &&& !theorem_prefix(s)
     &&& s[0]==98 ==> exists |j:int| 1<=j<s.len() && letter(#[trigger] s[j])
@@ -710,8 +715,78 @@ proof fn complete_order(n:Seq<Cursor>,o:Seq<usize>)
 spec fn premise(k:int)->Seq<u8>
     decreases k,
 {
-    if k<=0 {b"( board"@} else {premise(k-1)+b" ok"@}
+    if k<=0 {seq![40u8,32u8]+BOARD@} else {premise(k-1)+seq![32u8]+OK@}
 }
+
+proof fn next_ok(k:int,n:int)
+    requires 0<=k<n,
+    ensures premise(k).len()+3<=premise(n).len(),
+        premise(n)[premise(k).len() as int+1]==111u8,
+    decreases n-k,
+{
+    assert(OK@[0]==111u8);
+    assert(premise(n)==premise(n-1)+seq![32u8]+OK@);
+    if k+1<n {next_ok(k,n-1);}
+}
+
+// Follow the pending arguments of the actual hypothesis. Its next token
+// starts with 'o', excluding both a parenthesized application and bad.
+proof fn premise_bits(a:Seq<App>,names:Seq<Cursor>,xs:Seq<usize>,b:Seq<u8>,k:int)
+    requires primitives(names), crate::machine::formed(a,names.len() as int,0),
+        0<=k<=64, xs.len()+k==64,
+        forall |j:int| 0<=j<xs.len() ==> #[trigger] xs[j]<a.len(),
+        premise(k)+seq![32u8]+b==premise(64)+seq![32u8,41u8],
+        spells(a,names,0,b,xs+seq![VAR]),
+    ensures forall |j:int| 0<=j<xs.len() ==> a[#[trigger] xs[j] as int].id==0,
+    decreases 64-k,
+{
+    if k==64 {return;}
+    let todo=xs+seq![VAR];
+    let (rest,tail)=choose |r:Seq<u8>,t:Seq<usize>| r.len()<b.len()
+        && #[trigger] token(a,names,0,b,todo,r,t) && spells(a,names,0,r,t);
+    let i=xs[0];
+    assert(todo[0]==i && i<a.len());
+    next_ok(k,64);
+    assert((premise(k)+seq![32u8]+b)[premise(k).len() as int+1]==111u8);
+    assert(b[0]==111u8);
+    assert(a[i as int].args@.len()==0);
+    assert(BAD@[0]==98u8);
+    assert(a[i as int].id==0);
+    assert(ext_equal(tail,xs.skip(1)+seq![VAR]));
+    assert(ext_equal(premise(k+1)+seq![32u8]+rest,premise(k)+seq![32u8]+b));
+    premise_bits(a,names,xs.skip(1),rest,k+1);
+    assert forall |j:int| 0<=j<xs.len() implies a[#[trigger] xs[j] as int].id==0 by {
+        if j>0 {assert(xs.skip(1)[j-1]==xs[j]);}
+    }
+}
+
+pub(crate) proof fn premise_shape(t:Expected,i:usize,st:State,e:usize)
+    requires source(t), corresponds(t,i,true,st,e,0),
+        crate::machine::formed(st.arena@,t.names@.len() as int,0),
+        crate::machine::finished(st,true,e),
+    ensures ({
+        let a=st.arena@;
+        let h=st.hyp.unwrap();
+        &&& spells(a,t.names@,0,t.hyp.0@,seq![h])
+        &&& crate::witness::wired(t,i-t.names@.len(),a,e as int)
+        &&& forall |w:int| 0<=w<64 ==> ({
+            let x=#[trigger] a[h as int].args@[w];
+            x<h && a[x as int].id==0 && a[x as int].args@.len()==0
+        })
+    }),
+{
+    let a=st.arena@;
+    let h=st.hyp.unwrap();
+    let xs=a[h as int].args@;
+    let b=t.hyp.0@;
+    assert(xs.len()==64);
+    let (rest,tail)=choose |r:Seq<u8>,v:Seq<usize>| r.len()<b.len()
+        && #[trigger] token(a,t.names@,0,b,seq![h],r,v) && spells(a,t.names@,0,r,v);
+    assert(ext_equal(tail,xs+seq![VAR]));
+    assert(ext_equal(premise(0)+seq![32u8]+rest,b));
+    premise_bits(a,t.names@,xs,rest,0);
+}
+
 pub open spec fn fixed(t:Expected)->bool {
     &&& t.names@.len()>=129
     &&& t.source.0@.len()>=SELECTORS@.len()
@@ -958,17 +1033,17 @@ fn check_primitives(names: &[Cursor]) -> Check<()> {
     let mut ok = names[0];
     let mut bad = names[1];
     let mut board = names[2];
-    eat(&mut ok, b"ok")?;
-    eat(&mut bad, b"bad")?;
-    eat(&mut board, b"board")?;
+    eat(&mut ok, &OK)?;
+    eat(&mut bad, &BAD)?;
+    eat(&mut board, &BOARD)?;
     if !ok.0.is_empty() || !bad.0.is_empty() || !board.0.is_empty() {
         return Err(MATCH);
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert(ext_equal(names@[0].0@,b"ok"@));
-        assert(ext_equal(names@[1].0@,b"bad"@));
-        assert(ext_equal(names@[2].0@,b"board"@));
+        assert(ext_equal(names@[0].0@,OK@));
+        assert(ext_equal(names@[1].0@,BAD@));
+        assert(ext_equal(names@[2].0@,BOARD@));
     }
     Ok(())
 }
@@ -1034,9 +1109,9 @@ fn check_identifier(s: &[u8]) -> Check<()> {
     if s[0] == b'b' && !another_letter {
         return Err(MATCH);
     }
-    distinct(s, b"ok", false)?;
-    distinct(s, b"bad", false)?;
-    distinct(s, b"board", false)?;
+    distinct(s, &OK, false)?;
+    distinct(s, &BAD, false)?;
+    distinct(s, &BOARD, false)?;
     distinct(s, b"prop", false)?;
     distinct(s, b"bit", false)?;
     distinct(s, b"f", false)?;
@@ -1099,14 +1174,16 @@ fn check_order(names: &[Cursor], order: &[usize]) -> Check<()> {
 ))]
 fn check_premise(hyp: Cursor) -> Check<()> {
     let mut b = hyp;
-    eat(&mut b, b"( board")?;
+    eat(&mut b, &[b'(', b' '])?;
+    eat(&mut b, &BOARD)?;
     let mut k = 0usize;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant k<=64,hyp.0@==premise(k as int)+b.0@,
         decreases 64-k,
     ))]
     while k < 64 {
-        eat(&mut b, b" ok")?;
+        eat(&mut b, &[b' '])?;
+        eat(&mut b, &OK)?;
         #[cfg(verus_keep_ghost)]
         proof! {assert(ext_equal(hyp.0@,premise(k+1)+b.0@));}
         k += 1;

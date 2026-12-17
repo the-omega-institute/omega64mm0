@@ -281,6 +281,13 @@ pub(crate) open spec fn expand(d:Seq<Definition>,a:Seq<App>,vars:usize,i:int)->O
     }
 }
 
+pub(crate) proof fn literal_ok(d:Seq<Definition>,a:Seq<App>,i:int)
+    requires 0<=i<a.len(),a[i].id==0,a[i].args@.len()==0,
+    ensures expand(d,a,0,i)==Some(0usize),
+{
+    assert(VAR==usize::MAX);
+}
+
 pub(crate) open spec fn projection(d:Seq<Definition>,p:Seq<usize>,h:int)->bool {
     let b=d[h-3];
     &&& 3<=h<d.len()+3 && h<p.len()
