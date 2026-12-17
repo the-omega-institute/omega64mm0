@@ -83,6 +83,30 @@ its selector to (ok,bad) for an expected zero or (bad,ok) for an expected one.
 A wrong bit fails the conversion. No axiom or closed board theorem is provided.
 The native closed judgment above remains separately required.
 
+### Ground normalization
+
+The Rust reader additionally requires each of the 64 conclusion arguments
+to reduce to the primitive ok without using a hypothesis, a proof step or
+the producer's evaluator. This checks closed bit expressions. The standard
+MM0 theorem still has its board hypothesis. Neither check introduces an
+axiom that the board is provable.
+
+The reader uses the same checked applications as the MMB declaration.
+Term IDs 0 and 1 denote ok and bad, and ID 2 forms the board. For a
+definition with n parameters, normalize its body to a parameter index
+below n. A variable reduces to its index. Applying an earlier definition
+with index j selects its argument j. Follow this argument to a strictly
+earlier application until a leaf is reached. Never use a primitive bit as
+a parameter or an unbound variable as a closed bit. Record a projection
+only in the next empty slot. It must give the same value as substituting
+any n actual bits in the body under the preceding projections.
+
+For each theorem, including link and arithmetic obligations, start again
+at each conclusion argument with no parameters. The first bad bit, invalid
+projection, forward edge or exhausted budget prevents acceptance. Every
+visited node including a leaf spends one unit from the existing proof
+budget. The CLI provides one index slot per term and owns all allocation.
+
 The reader has ground conversions for all 33 operations subject to the
 resource limits below. Addresses are
 least significant bit first. For addition with propagate p = x XOR y, the
@@ -170,7 +194,8 @@ expected declarations. It limits MM0 to 16 MiB and MMB to 32 MiB. Each proof
 or unification command consumes one unit from 64 times the file byte length.
 Statement and unification workspaces are checked before each command against
 262144 entries. The CLI allocates memory. The Verus contracts cover reference
-bindings and local stack decisions in conversion.rs. Decoding, table and wiring
+bindings, local stack decisions, projection substitution and ground
+normalization on the supplied arena in conversion.rs. Decoding, table and wiring
 translation, allocation, stream dispatch and whole-proof soundness remain
 outside those contracts.
 

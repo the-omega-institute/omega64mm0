@@ -9,8 +9,11 @@ standard stripped MMB proofs against [MM0 tables and transpose projections](spec
 All 33 operations have ground conversions. MM0 computes the step and hit guard
 from borrow bits. Rust checks the operand domain and rejects overflow on a hit.
 Use `target/release/omega64mm0-cli --selectors SOURCE.o64 TARGET.goal SPEC.mm0 PROOF.mmb`.
-Success validates conversions with a fixed board premise. The original closed
-proof and release requirements still apply.
+Success validates conversions with a fixed board premise. The Rust checker
+also [normalizes](spec/judgments.md#ground-normalization) every conclusion
+bit to ok in an empty environment, using only the ordered definitions.
+The MM0 theorem retains its premise. Native closure and the original
+release requirements still apply.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.
