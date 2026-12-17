@@ -7,9 +7,9 @@ use crate::conversion::{App, Definition};
 use crate::machine::{ArgumentStorage, State};
 use crate::reader::{Cursor, BOUNDS, CODE};
 use crate::text::Expected;
-use crate::{input, Goal, Node};
 #[cfg(verus_keep_ghost)]
-use crate::{machine, reader};
+use crate::{derivation, machine, reader};
+use crate::{input, Goal, Node};
 use alloc::string::String;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
@@ -784,6 +784,61 @@ pub closed spec fn rendered(graph:Seq<Node>,goals:Seq<Goal>,spec:Seq<u8>,proof:S
 pub closed spec fn request(src:Seq<u8>,goal:Seq<u8>,spec:Seq<u8>,proof:Seq<u8>,counts:(usize,usize))->bool {
     exists |t:Expected| #[trigger] verified(t,spec,proof,counts)
         && input::source(src,t.graph@) && input::target(goal,t.goals@)
+}
+
+// The caller may parse independently. Neither the renderer's tables nor
+// the existential witness inside request need to be supplied by the caller.
+pub proof fn request_rows(src:Seq<u8>,goal:Seq<u8>,spec:Seq<u8>,proof:Seq<u8>,
+    counts:(usize,usize),p:Seq<Node>,d:Seq<Goal>)
+    requires request(src,goal,spec,proof,counts),input::source(src,p),input::target(goal,d),
+    ensures rendered(p,d,spec,proof,counts),derivation::established(p,d),
+        derivation::boards(p,d),p.len()==d.len()==counts.1,counts.1<=counts.0,
+{
+    let t=choose |t:Expected| #[trigger] verified(t,spec,proof,counts)
+        && input::source(src,t.graph@) && input::target(goal,t.goals@);
+    input::unique(src,goal,p,d,t.graph@,t.goals@);
+}
+
+// Each implication is independent. Only the source wiring selects a route.
+pub proof fn section_38_25(src:Seq<u8>,goal:Seq<u8>,spec:Seq<u8>,proof:Seq<u8>,
+    counts:(usize,usize),p:Seq<Node>,d:Seq<Goal>,k:int,j:int,w:u64)
+    requires request(src,goal,spec,proof,counts),input::source(src,p),input::target(goal,d),
+    ensures
+        derivation::interleaved_graph(p,k) ==> ({
+            &&& d[k+10].out==1u64<<42
+            &&& w<64 ==> (derivation::member(d,k+10,w)==(w%4==2 && w/4%4==2 && w/16==2))
+            &&& w<64 ==> (derivation::member(d,k+10,w)==(w==42))
+        }),
+        derivation::complement_graph(p,k) ==> ({
+            &&& d[k+12].out==((1u64<<21)|(1u64<<42))
+            &&& w<64 ==> (derivation::member(d,k+10,w)==(w/8+w%8==7))
+            &&& w<64 ==> (derivation::member(d,k+12,w)==(w/8+w%8==7 && w & (w>>1)==0))
+            &&& w<64 ==> (derivation::member(d,k+12,w)==(w==21 || w==42))
+        }),
+        derivation::directed_graph(p,k,j) ==> ({
+            let forward=p[j].y==32;
+            &&& d[j+1].out==(if forward {1u64<<42} else {1u64<<21})
+            &&& w<64 ==> (derivation::member(d,j+1,w)==(w/8+w%8==7 && w & (w>>1)==0
+                && (if forward {w/8>w%8} else {w/8<w%8})))
+            &&& w<64 ==> (derivation::member(d,j+1,w)==(if forward {w==42} else {w==21}))
+        }),
+        derivation::shifted_graph(p,k) ==> d[k+6].out==1 &&
+            d[k+5].out==(if p[k+1].x==42 {1u64<<42} else {(1u64<<40)|(1u64<<42)}),
+{
+    request_rows(src,goal,spec,proof,counts,p,d);
+    if derivation::interleaved_graph(p,k) {
+        derivation::interleaved_mask(p,d,k);
+        if w<64 {derivation::interleaved_rows(p,d,k,w);}
+    }
+    if derivation::complement_graph(p,k) {
+        derivation::complement_mask(p,d,k);
+        if w<64 {derivation::complement_rows(p,d,k,w);}
+    }
+    if derivation::directed_graph(p,k,j) {
+        derivation::directed_mask(p,d,k,j);
+        if w<64 {derivation::directed_rows(p,d,k,j,w);}
+    }
+    if derivation::shifted_graph(p,k) {derivation::shifted_counterexample(p,d,k);}
 }
 }
 

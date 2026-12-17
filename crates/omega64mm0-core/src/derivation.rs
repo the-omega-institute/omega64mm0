@@ -351,12 +351,16 @@ pub proof fn radix_four(a: Goal, b: Goal, both: Goal, w: u64)
 pub proof fn binary_blocks(language: Goal, w: u64)
     requires w < 64, meaning(language), language.op == 19,
     ensures
+        ((language.out >> w) & 1 == 1) == (w & (w >> 1) == 0),
         (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1) == (w == 21 || w == 42),
         (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1 && w/8 > w%8) == (w == 42),
         (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1 && w/8 < w%8) == (w == 21),
 {
     reveal(meaning);
     assert(at(language,w));
+    assert((w%4 != 3 && (w/2)%4 != 3 && (w/4)%4 != 3 &&
+        (w/8)%4 != 3 && w/16 != 3) == (w & (w>>1)==0))
+        by(bit_vector) requires w<64;
     assert((w/8 + w%8 == 7 &&
         w%4 != 3 && (w/2)%4 != 3 && (w/4)%4 != 3 &&
         (w/8)%4 != 3 && w/16 != 3) == (w == 21 || w == 42))
@@ -495,6 +499,7 @@ pub proof fn complement_rows(p: Seq<Node>, d: Seq<Goal>, k: int, w: u64)
     requires boards(p,d), complement_graph(p,k), w < 64,
     ensures
         member(d,k+10,w) == (w/8 + w%8 == 7),
+        member(d,k+12,w) == (w/8 + w%8 == 7 && w & (w>>1)==0),
         member(d,k+12,w) == (w == 21 || w == 42),
 {
     board_step(p,d,k+0,w);
@@ -518,12 +523,15 @@ pub proof fn complement_rows(p: Seq<Node>, d: Seq<Goal>, k: int, w: u64)
 
 // Row 74 takes the forward branch. The extended example uses 79 and
 // 80 for the reverse branch, still pointing at the undirected row 72.
+pub open spec fn directed_graph(p:Seq<Node>,k:int,j:int)->bool {
+    &&& complement_graph(p,k)
+    &&& k+13 <= j && j+1 < p.len()
+    &&& literal(p[j],15,32,32) || literal(p[j],15,32,0)
+    &&& pair(p[j+1],21,k+12,j)
+}
+
 pub proof fn directed_rows(p: Seq<Node>, d: Seq<Goal>, k: int, j: int, w: u64)
-    requires
-        boards(p,d), complement_graph(p,k), w < 64,
-        k+13 <= j, j+1 < p.len(),
-        literal(p[j],15,32,32) || literal(p[j],15,32,0),
-        pair(p[j+1],21,k+12,j),
+    requires boards(p,d), directed_graph(p,k,j), w < 64,
     ensures
         member(d,j+1,w) == (member(d,k+12,w) &&
             (if p[j].y == 32 { w/8 > w%8 } else { w/8 < w%8 })),
@@ -595,11 +603,7 @@ pub proof fn complement_mask(p: Seq<Node>, d: Seq<Goal>, k: int)
 }
 
 pub proof fn directed_mask(p: Seq<Node>, d: Seq<Goal>, k: int, j: int)
-    requires
-        boards(p,d), complement_graph(p,k),
-        k+13 <= j, j+1 < p.len(),
-        literal(p[j],15,32,32) || literal(p[j],15,32,0),
-        pair(p[j+1],21,k+12,j),
+    requires boards(p,d), directed_graph(p,k,j),
     ensures d[j+1].out == (if p[j].y == 32 {1u64 << 42} else {1u64 << 21}),
 {
     let forward=p[j].y == 32;
@@ -615,16 +619,19 @@ pub proof fn directed_mask(p: Seq<Node>, d: Seq<Goal>, k: int, j: int)
 
 // Rows 40..46 of the original and weakened programs. The intervening
 // count is not a premise. Reading only the last row loses the extra cell.
+pub open spec fn shifted_graph(p:Seq<Node>,k:int)->bool {
+    &&& 0 <= k && k+7 <= p.len()
+    &&& literal(p[k],15,21,0)
+    &&& literal(p[k+1],15,42,42) || literal(p[k+1],15,40,40)
+    &&& pair(p[k+2],21,k,k+1)
+    &&& literal(p[k+3],19,0,0)
+    &&& pair(p[k+5],21,k+2,k+3)
+    &&& p[k+6].op == 29 && p[k+6].refs == 1 && p[k+6].x == k+5
+    &&& p[k+6].y == 42 && p[k+6].z == 0
+}
+
 pub proof fn shifted_counterexample(p: Seq<Node>, d: Seq<Goal>, k: int)
-    requires
-        boards(p,d), 0 <= k, k+7 <= p.len(),
-        literal(p[k],15,21,0),
-        literal(p[k+1],15,42,42) || literal(p[k+1],15,40,40),
-        pair(p[k+2],21,k,k+1),
-        literal(p[k+3],19,0,0),
-        pair(p[k+5],21,k+2,k+3),
-        p[k+6].op == 29, p[k+6].refs == 1, p[k+6].x == k+5,
-        p[k+6].y == 42, p[k+6].z == 0,
+    requires boards(p,d), shifted_graph(p,k),
     ensures
         d[k+5].out == (if p[k+1].x==42 {1u64 << 42} else {(1u64 << 40) | (1u64 << 42)}),
         d[k+6].out == 1,

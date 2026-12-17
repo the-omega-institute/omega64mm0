@@ -28,6 +28,7 @@ spec fn field(s:Seq<u8>,p:int,end:int,a:int,b:int)->bool {
 spec fn mnemonic(s:Seq<u8>,a:int,b:int,op:u64)->bool {
     &&& 1<=op<=33
     &&& a<b && s.subrange(a,b)==OPS@[op-1].spec_bytes()
+    &&& forall |i:int| 0<=i<op-1 ==> s.subrange(a,b)!=(#[trigger] OPS@[i]).spec_bytes()
 }
 
 spec fn digit(c:u8)->int {
@@ -98,6 +99,7 @@ fn opcode(s: &[u8], a: usize, b: usize) -> Option<u64> {
     let mut k = 0usize;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant k<=33,a<b<=s.len(),
+            forall |i:int| 0<=i<k ==> s@.subrange(a as int,b as int)!=(#[trigger] OPS@[i]).spec_bytes(),
         decreases 33-k,
     ))]
     while k < 33 {
@@ -117,7 +119,13 @@ fn opcode(s: &[u8], a: usize, b: usize) -> Option<u64> {
                 proof! {assert(ext_equal(s@.subrange(a as int,b as int),name@));}
                 return Some(k as u64 + 1);
             }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(s@.subrange(a as int,b as int)[j as int]!=name@[j as int]);
+            }
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(s@.subrange(a as int,b as int)!=OPS@[k as int].spec_bytes());}
         k += 1;
     }
     None
@@ -287,6 +295,7 @@ spec fn row_at(s:Seq<u8>,p:int,end:int,goal:bool,n:Node,v:u64,a:int,b:int,q:int,
     &&& blank(s,r,end)
 }
 
+#[verifier::opaque]
 spec fn row(s:Seq<u8>,p:int,end:int,goal:bool,n:Node,v:u64)->bool {
     exists |a:int,b:int,q:int,r:int| #[trigger] row_at(s,p,end,goal,n,v,a,b,q,r)
 }
@@ -299,7 +308,7 @@ spec fn observation(g:Goal)->Node {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires _start<=end<=s.len(),field(s@,_start as int,end as int,a as int,b as int),
     ensures r.is_some() ==> row(s@,_start as int,end as int,goal,r.unwrap().0,r.unwrap().1) &&
-        (goal ==> r.unwrap().0.refs==0),
+        (goal ==> r.unwrap().0.refs==0) && (!goal ==> r.unwrap().1==0),
 ))]
 fn read_row(
     s: &[u8],
@@ -321,6 +330,7 @@ fn read_row(
     }
     #[cfg(verus_keep_ghost)]
     proof! {
+        reveal(row);
         assert(row_at(s@,_start as int,end as int,goal,n,v,a as int,b as int,q as int,r as int));
         assert(row(s@,_start as int,end as int,goal,n,v));
     }
@@ -339,6 +349,80 @@ spec fn source_line(s:Seq<u8>,p:int,next:int,end:int,n:Option<Node>)->bool {
 
 spec fn target_line(s:Seq<u8>,p:int,next:int,end:int,g:Goal)->bool {
     line(s,p,true,end,next) && row(s,p,end,true,observation(g),g.out)
+}
+
+proof fn same_field(s:Seq<u8>,p:int,end:int,a:int,b:int,c:int,d:int)
+    requires field(s,p,end,a,b),field(s,p,end,c,d),a<b,c<d,
+    ensures a==c,b==d,
+{
+    if a<c {assert(white(s[a]));}
+    if c<a {assert(white(s[c]));}
+    if b<d {assert(!white(s[b]));}
+    if d<b {assert(!white(s[d]));}
+}
+
+proof fn same_operand(s:Seq<u8>,p:int,end:int,goal:bool,b:int,e:bool,x:u64,d:int,f:bool,y:u64)
+    requires operand(s,p,end,b,goal,e,x),operand(s,p,end,d,goal,f,y),
+    ensures b==d,e==f,x==y,
+{
+    let a=choose |a:int| #[trigger] field(s,p,end,a,b) && number(s,a,b,goal,e,x);
+    let c=choose |c:int| #[trigger] field(s,p,end,c,d) && number(s,c,d,goal,f,y);
+    same_field(s,p,end,a,b,c,d);
+    if e!=f {
+        assert(s[a]==36 && !goal);
+        assert(0<=digit(s[a]));
+    }
+}
+
+proof fn same_triple(s:Seq<u8>,p:int,end:int,goal:bool,q:int,n:Node,r:int,m:Node)
+    requires triple(s,p,end,q,goal,n),triple(s,p,end,r,goal,m),n.op==m.op,
+    ensures q==r,n==m,
+{
+    let (a,b)=choose |a:int,b:int| #[trigger] triple_at(s,p,end,q,goal,n,a,b);
+    let (c,d)=choose |c:int,d:int| #[trigger] triple_at(s,p,end,r,goal,m,c,d);
+    same_operand(s,p,end,goal,a,edge(n.refs,1),n.x,c,edge(m.refs,1),m.x);
+    same_operand(s,a,end,goal,b,edge(n.refs,2),n.y,d,edge(m.refs,2),m.y);
+    same_operand(s,b,end,goal,q,edge(n.refs,4),n.z,r,edge(m.refs,4),m.z);
+    let i=n.refs;
+    let j=m.refs;
+    assert(i==j) by(bit_vector)
+        requires i<8,j<8,(i&1!=0)==(j&1!=0),(i&2!=0)==(j&2!=0),(i&4!=0)==(j&4!=0);
+}
+
+proof fn same_row(s:Seq<u8>,p:int,end:int,goal:bool,n:Node,v:u64,m:Node,w:u64)
+    requires row(s,p,end,goal,n,v),row(s,p,end,goal,m,w),
+    ensures n==m,v==w,
+{
+    reveal(row);
+    let (a,b,q,r)=choose |a:int,b:int,q:int,r:int| #[trigger] row_at(s,p,end,goal,n,v,a,b,q,r);
+    let (c,d,x,y)=choose |c:int,d:int,x:int,y:int| #[trigger] row_at(s,p,end,goal,m,w,c,d,x,y);
+    same_field(s,p,end,a,b,c,d);
+    if n.op<m.op {assert(s.subrange(a,b)!=OPS@[n.op-1].spec_bytes());}
+    if m.op<n.op {assert(s.subrange(a,b)!=OPS@[m.op-1].spec_bytes());}
+    same_triple(s,b,end,goal,q,n,x,m);
+    if goal {same_operand(s,q,end,true,r,false,v,y,false,w);}
+}
+
+// Two prefixes ending at the same byte must have started their final
+// physical line after the same LF, including a last line with no LF.
+proof fn same_line(s:Seq<u8>,next:int,goal:bool,p:int,e:int,q:int,f:int)
+    requires line(s,p,goal,e,next),line(s,q,goal,f,next),
+        p==0 || s[p-1]==10, q==0 || s[q-1]==10,
+    ensures p==q,e==f,
+{
+    if p<q {assert(s[q-1]!=10);}
+    if q<p {assert(s[p-1]!=10);}
+    if e<f {assert(s[e]!=10 && (goal || s[e]!=35));}
+    if f<e {assert(s[f]!=10 && (goal || s[f]!=35));}
+}
+
+proof fn not_blank(s:Seq<u8>,p:int,end:int,n:Node)
+    requires row(s,p,end,false,n,0),
+    ensures !blank(s,p,end),
+{
+    reveal(row);
+    let (a,b,q,r)=choose |a:int,b:int,q:int,r:int| #[trigger] row_at(s,p,end,false,n,0,a,b,q,r);
+    assert(!white(s[a]));
 }
 
 spec fn program_prefix(s:Seq<u8>,next:int,g:Seq<Node>)->bool
@@ -369,6 +453,98 @@ pub closed spec fn source(s:Seq<u8>,g:Seq<Node>)->bool {
 
 pub closed spec fn target(s:Seq<u8>,g:Seq<Goal>)->bool {
     s.len()<=524288 && g.len()<=4096 && goal_prefix(s,s.len() as int,g)
+}
+
+spec fn cut(s:Seq<u8>,next:int,g:Seq<Node>,p:int,end:int,n:Option<Node>)->bool {
+    &&& 0<=p<next && source_line(s,p,next,end,n)
+    &&& match n {
+        None => program_prefix(s,p,g),
+        Some(x) => g.len()>0 && x==g.last() && program_prefix(s,p,g.drop_last()),
+    }
+}
+
+proof fn last_source(s:Seq<u8>,next:int,g:Seq<Node>)
+    requires next>0,program_prefix(s,next,g),
+    ensures next==s.len() || s[next-1]==10,
+        exists |p:int,e:int,n:Option<Node>| #[trigger] cut(s,next,g,p,e,n),
+{
+    if exists |p:int,e:int| 0<=p<next && #[trigger] source_line(s,p,next,e,None)
+        && program_prefix(s,p,g) {
+        let (p,e)=choose |p:int,e:int| 0<=p<next && #[trigger] source_line(s,p,next,e,None)
+            && program_prefix(s,p,g);
+        assert(cut(s,next,g,p,e,None));
+    } else {
+        let (p,e)=choose |p:int,e:int| 0<=p<next && #[trigger] source_line(s,p,next,e,Some(g.last()))
+            && program_prefix(s,p,g.drop_last());
+        assert(cut(s,next,g,p,e,Some(g.last())));
+    }
+}
+
+proof fn restore<A>(g:Seq<A>,h:Seq<A>)
+    requires g.len()>0,h.len()>0,g.last()==h.last(),g.drop_last()==h.drop_last(),
+    ensures g==h,
+{
+    assert(ext_equal(g,g.drop_last().push(g.last())));
+    assert(ext_equal(h,h.drop_last().push(h.last())));
+}
+
+proof fn unique_program(s:Seq<u8>,next:int,g:Seq<Node>,h:Seq<Node>)
+    requires program_prefix(s,next,g),program_prefix(s,next,h),
+    ensures g==h,
+    decreases next,
+{
+    if next<=0 {assert(ext_equal(g,h));return;}
+    last_source(s,next,g);
+    last_source(s,next,h);
+    let (p,e,n)=choose |p:int,e:int,n:Option<Node>| #[trigger] cut(s,next,g,p,e,n);
+    let (q,f,m)=choose |q:int,f:int,m:Option<Node>| #[trigger] cut(s,next,h,q,f,m);
+    if p>0 {last_source(s,p,if n.is_none(){g}else{g.drop_last()});}
+    if q>0 {last_source(s,q,if m.is_none(){h}else{h.drop_last()});}
+    same_line(s,next,false,p,e,q,f);
+    if n.is_some() {not_blank(s,p,e,n.unwrap());}
+    if m.is_some() {not_blank(s,p,e,m.unwrap());}
+    if n.is_none() {
+        unique_program(s,p,g,h);
+    } else {
+        same_row(s,p,e,false,g.last(),0,h.last(),0);
+        unique_program(s,p,g.drop_last(),h.drop_last());
+        restore(g,h);
+    }
+}
+
+proof fn goal_boundary(s:Seq<u8>,p:int,g:Seq<Goal>)
+    requires goal_prefix(s,p,g),0<p<s.len(),
+    ensures s[p-1]==10,
+{
+    let (q,e)=choose |q:int,e:int| 0<=q<p && #[trigger] target_line(s,q,p,e,g.last())
+        && goal_prefix(s,q,g.drop_last());
+}
+
+proof fn unique_goals(s:Seq<u8>,next:int,g:Seq<Goal>,h:Seq<Goal>)
+    requires goal_prefix(s,next,g),goal_prefix(s,next,h),
+    ensures g==h,
+    decreases next,
+{
+    if next<=0 {assert(ext_equal(g,h));return;}
+    let (p,e)=choose |p:int,e:int| 0<=p<next && #[trigger] target_line(s,p,next,e,g.last())
+        && goal_prefix(s,p,g.drop_last());
+    let (q,f)=choose |q:int,f:int| 0<=q<next && #[trigger] target_line(s,q,next,f,h.last())
+        && goal_prefix(s,q,h.drop_last());
+    if p>0 {goal_boundary(s,p,g.drop_last());}
+    if q>0 {goal_boundary(s,q,h.drop_last());}
+    same_line(s,next,true,p,e,q,f);
+    same_row(s,p,e,true,observation(g.last()),g.last().out,observation(h.last()),h.last().out);
+    unique_goals(s,p,g.drop_last(),h.drop_last());
+    assert(g.last()==h.last());
+    restore(g,h);
+}
+
+pub(crate) proof fn unique(s:Seq<u8>,t:Seq<u8>,p:Seq<Node>,d:Seq<Goal>,q:Seq<Node>,e:Seq<Goal>)
+    requires source(s,p),target(t,d),source(s,q),target(t,e),
+    ensures p==q,d==e,
+{
+    unique_program(s,s.len() as int,p,q);
+    unique_goals(t,t.len() as int,d,e);
 }
 }
 

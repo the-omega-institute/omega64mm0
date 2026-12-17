@@ -71,6 +71,9 @@ masks and operation names. It limits each file to 512 KiB and 4096 rows.
 The [verify_request entry](crates/omega64mm0-core/src/file.rs) connects
 both parses, the exact submitted MM0 and the MMB to one witness for all
 33 operations. The renderer cannot replace the parsed graph or goals.
+Verus proves the two parses unique. Given the corresponding source
+wiring, `section_38_25` derives each whole mask and the address
+equivalences for the two routes from this same acceptance contract.
 Verus also proves that expanding the submitted definitions directly gives
 `ok` at every bit of every conclusion, including auxiliary theorems. The
 [expansion rule](crates/omega64mm0-core/src/conversion.rs) uses no cached

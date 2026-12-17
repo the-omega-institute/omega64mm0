@@ -66,6 +66,25 @@ and program row count. Their difference is the auxiliary count. This
 contract is conditional on success and does not prove that the external
 renderer can produce a derivation for every valid input.
 
+The semantics of an opcode selects the first matching name in OPS, as
+the executable loop does. The input::unique proof fixes line and token
+boundaries, references and numeric values, then proves that any two
+successful parses of the same buffers give equal node and goal sequences.
+It makes no uniqueness claim about proof encodings or witnesses.
+Given request and any parses of the same two input slices, file::request_rows
+transfers the checked K0 judgments and counts to those parses.
+
+For any occurrence of the specified wiring, file::section_38_25 derives
+the whole masks and address predicates independently. For w below 64 the
+interleaved graph selects precisely three base-four digits equal to 2.
+The binary graph tests w/8 + w%8 = 7 and (w & (w >> 1)) = 0 across all
+five adjacencies, including the join. This leaves 21 and 42. Requiring
+w/8 > w%8 leaves 42, and reversing it leaves 21. With the weaker plane
+in the shift example, both 40 and 42 survive before the shift. Both
+programs give 1 after shifting. The proof requires the matching input
+wiring and successful verification, with no expected output mask as a
+premise. The fixed MM0 board hypothesis remains in force.
+
 Use the following ground inference rules. All equalities below are exact.
 The scope D is the sequence of conclusions already checked for this program.
 
