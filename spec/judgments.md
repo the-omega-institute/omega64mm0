@@ -211,11 +211,12 @@ input (0,0,1) into 35 with residues (2,3,0).
 These results require neither check_closed nor a native rule verdict.
 The MM0 conversions retain their board hypothesis. The file theorem
 does not establish the CLI parser, the origin of the name table, the
-meaning of the remaining fifteen operations or general MM0 soundness.
+meaning of count, eyes, shell, step and hit or general MM0 soundness.
 
 ### Board judgments
 
-For 15, 19, 21 and 25 through 29 check all 64 applications of the
+For 1 through 3, 5, 15, 16, 18 through 22, 24 through 29 and 32
+check all 64 applications of the
 output theorem. For a named result check its row and column, its
 definition body and both arguments, then compare the selected bit to
 the corresponding bit of the supplied goal. For a literal Boolean pair
@@ -241,6 +242,18 @@ do not use an observed answer or the unrelated count row as a premise.
 
 ### Fixed wiring
 
+For addition, subtraction and negation bind the ordered definitions
+immediately before the result of each column. Negation uses zero as
+the left operand. For subtraction invert the right selector using inv.
+The par definition takes the XOR of the left and adjusted right bits.
+Start carry at low for addition and high for subtraction. Subsequent
+columns use the preceding carry. The result selects parity XOR carry.
+When parity is high, propagate carry. Otherwise copy the left bit.
+The carry after bit 63 is omitted from the file. Column 63 still checks
+the incoming carry and the whole word relation includes the final flag.
+The verified carry is the incoming word flag for addition and its
+complement for subtraction.
+
 Transpose is defined by the 64 projections transpose0 through transpose63
 in selectors.mm0. These are exactly term IDs 25 through 88 after the
 primitive terms and tables. Each takes 64 bit arguments in original order.
@@ -254,6 +267,15 @@ retained slots and reverses the top selector. Shadow keeps the high three
 bits per slot. Cell copies the low coordinate and computes the upper three
 bits by XOR. Conj XORs the upper coordinate into the low one. Domain checks
 apply to the caller's bound inputs, including references, before translation.
+
+On acceptance, each named output must match its actual projection,
+ordered arguments and result digit. For transpose, check the selected
+formal variable as well as all 64 arguments, even unused ones. For zoom
+check the low six bits, the 54 shifted bits and four head bits separately.
+Only bit 63 exchanges the two choices. Shadow retains bits 3 through 5
+of each of the ten low slots and clears the four head bits. For cell and
+conj check the exact source index of each argument to XOR. These per-bit
+constraints entail the corresponding K0 whole-word relations.
 
 Count reads all 64 selectors. Eyes counts the 30 negated pairwise ORs below
 the head. Shell counts positions 3 through 5. For result bit w let s = 2^w.

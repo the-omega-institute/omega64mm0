@@ -38,11 +38,12 @@ each link and arithmetic conversion. It checks the schedule of all ten traced
 operations and binds their selected steps to the actual result applications
 and definition bodies. For a supplied typed graph and goals, successful
 file::verify implies input binding and arity on every row and the K0 result
-relation for these ten operations and eight [board operations](crates/omega64mm0-core/src/board.rs).
+relation for these ten operations and eighteen [board operations](crates/omega64mm0-core/src/board.rs).
 The latter include both Section 38.25 uniqueness routes, the two survivors
 without direction, the reverse direction and the weakened shift example.
 The proof follows the actual declaration stream without invoking the native
-rule dispatcher. The other fifteen translations and parsing remain separate.
+rule dispatcher. The result proofs for count, eyes, shell, step and hit
+and the CLI parser remain separate.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.

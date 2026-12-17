@@ -160,15 +160,38 @@ mod tests {
     #[test]
     fn board_definitions_keep_the_original_inputs() {
         let mut accepted = Vec::new();
-        for (src, expected, old, new) in [
-            ("plane 1 0 0", 0x5555555555555555u64, "same10", "same01"),
-            ("no11 0 0 0", 7932808202039, "noPair11", "same01"),
-            ("meet $0 0 0", 0, "r0w63", "low"),
-            ("and $0 0 0", 0, "meet01", "meet10"),
-            ("or $0 0 0", 1, "union01", "union10"),
-            ("xor $0 0 0", 1, "xor01", "xor10"),
-            ("shr $0 42 0", 0, "low", "r0w63"),
-            ("shl $0 1 0", 2, "r0w62", "r0w61"),
+        for (src, expected, col, old, new) in [
+            ("pinch $0 0 0", 1, 63, "r0w63", "r0w62"),
+            ("coherence $0 0 0", 0, 63, "low", "r0w63"),
+            ("transpose $0 0 0", 1, 63, "transpose63", "transpose62"),
+            ("transpose $0 0 0", 1, 56, "r0w63", "r0w62"),
+            ("zoom $0 63 0", (1u64 << 63) + 127, 6, "r0w0", "high"),
+            ("zoom $0 63 0", (1u64 << 63) + 127, 63, "r0w63", "r0w62"),
+            ("cell $0 2 0", 25, 3, "r0w0", "high"),
+            ("conj $0 0 0", 1, 0, "r0w3", "r0w4"),
+            ("shadow $0 0 0", 0, 59, "r0w59", "r0w58"),
+            ("plus $0 0 0", 1, 0, "low", "r0w1"),
+            ("plus $0 0 0", 1, 63, "carry1w62", "low"),
+            ("minus $0 1 0", 0, 0, "high", "r0w0"),
+            ("minus $0 1 0", 0, 63, "par1w63", "high"),
+            ("neg $0 0 0", u64::MAX, 63, "par1w63", "high"),
+            ("plus 18446744073709551615 $0 0", 0, 63, "carry1w62", "high"),
+            ("minus 0 $0 0", u64::MAX, 63, "carry1w62", "low"),
+            (
+                "neg 9223372036854775808 0 0",
+                1u64 << 63,
+                63,
+                "carry1w62",
+                "high",
+            ),
+            ("plane 1 0 0", 0x5555555555555555u64, 63, "same10", "same01"),
+            ("no11 0 0 0", 7932808202039, 63, "noPair11", "same01"),
+            ("meet $0 0 0", 0, 63, "r0w63", "low"),
+            ("and $0 0 0", 0, 63, "meet01", "meet10"),
+            ("or $0 0 0", 1, 63, "union01", "union10"),
+            ("xor $0 0 0", 1, 63, "xor01", "xor10"),
+            ("shr $0 42 0", 0, 63, "low", "r0w63"),
+            ("shl $0 1 0", 2, 63, "r0w62", "r0w61"),
         ] {
             let graph = crate::program(&format!("plane 63 0 0\n{src}")).unwrap();
             let line = src.replace("$0", "1");
@@ -208,7 +231,7 @@ mod tests {
                     args: vec![bit, 1 - bit],
                 });
             }
-            let last = st.arena[66].id - 3;
+            let selected = st.arena[3 + col].id - 3;
             st.arena.push(App {
                 id: 2,
                 args: (3..67).collect(),
@@ -235,9 +258,36 @@ mod tests {
                 )
             };
             assert_eq!(check(&bodies), Ok(()), "{src}");
-            let replacement = t.bodies[last].replacen(old, new, 1);
-            assert_ne!(replacement, t.bodies[last], "{src}");
-            bodies[last] = Cursor(replacement.as_bytes());
+            if graph[1].op == 3 && col == 56 {
+                // Input bits 6 and 7 are both zero, yet the projection must use 7.
+                let mut altered = bodies.clone();
+                let k = 25 + col - 3;
+                assert_eq!(t.bodies[k], "b7");
+                altered[k] = Cursor(b"b6");
+                assert_eq!(check(&altered), Err(MATCH));
+            }
+            if col == 63 && matches!(graph[1].op, 22 | 24 | 32) {
+                for (name, from, to) in [
+                    ("carry1w62", "carry1w61", "carry1w60"),
+                    ("par1w63", "xor10", "xor01"),
+                    ("inv1w63", "t f", "f t"),
+                ] {
+                    if graph[1].op == 22 && name == "inv1w63" {
+                        continue;
+                    }
+                    let k = t.names.iter().position(|s| s == name).unwrap() - 3;
+                    let changed = t.bodies[k].replacen(from, to, 1);
+                    assert_ne!(changed, t.bodies[k]);
+                    let mut altered = bodies.clone();
+                    altered[k] = Cursor(changed.as_bytes());
+                    if check(&altered) != Err(MATCH) {
+                        accepted.push(name);
+                    }
+                }
+            }
+            let replacement = t.bodies[selected].replacen(old, new, 1);
+            assert_ne!(replacement, t.bodies[selected], "{src}");
+            bodies[selected] = Cursor(replacement.as_bytes());
             if check(&bodies) != Err(MATCH) {
                 accepted.push(src);
             }
