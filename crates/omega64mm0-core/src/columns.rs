@@ -688,15 +688,66 @@ pub proof fn one_choice(a:Seq<App>,j:int,r:Word,i:int,p:int,q:int)
     if q!=outputs(r,i) {assert(leaf(a,args[q] as int,1));}
 }
 
-// Public elimination of the checker postcondition. The caller establishes
-// the two input predicates on the same checked spelling, including any
-// additional definitions that precede its selected row.
-pub proof fn from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,k:int,x:u64,y:u64,sub:bool,r:Word)
-    requires crate::checked(target,mmb,n),
-        forall |t:Expected| t.source.0@==target && t.rows@.len()==n
-            && #[trigger] crate::text::source(t) && crate::file::expanded(t) ==>
-                table_sources(t) && request(t,k,x,y,sub,r),
-    ensures result(r),r==canonical(x,y,sub),
+spec fn same_names(t:Expected,u:Expected)->bool {
+    &&& t.names@.len()==u.names@.len()
+    &&& forall |i:int| 0<=i<t.names@.len() ==> (#[trigger] t.names@[i]).0@==u.names@[i].0@
+}
+
+proof fn same_args(t:Expected,u:Expected,r:Word,i:int,k:int,b:Seq<u8>)
+    requires same_names(t,u),t.names@.len()>=129,0<=k<=4,
+    ensures args_text(t,r,i,k,b)==args_text(u,r,i,k,b),
+    decreases 4-k,
+{
+    if k<4 {
+        same_args(t,u,r,i,k+1,b);
+        let id=if k==outputs(r,i){0int}else{1int};
+        assert(t.names@[id].0@==u.names@[id].0@);
+    }
+}
+
+proof fn same_cells(t:Expected,u:Expected,r:Word,i:int)
+    requires same_names(t,u),t.names@.len()>=129,0<=i<=64,links(r),
+    ensures cells_text(t,r,i)==cells_text(u,r,i),
+    decreases 64-i,
+{
+    if i<64 {
+        same_cells(t,u,r,i+1);
+        same_args(t,u,r,i,0,cells_text(t,r,i+1));
+        let id=pair_id(inputs(r,i),r.sub);
+        assert(113<=id<=128);
+        assert(t.names@[id].0@==u.names@[id].0@);
+    }
+}
+
+// The reference may have different extension definitions and theorems.
+pub proof fn same_tables(t:Expected,u:Expected)
+    requires crate::text::canonical_text(t),crate::text::canonical_text(u),table_sources(u),
+    ensures table_sources(t),
+{
+    crate::text::same_genesis(t,u);
+    assert forall |k:int| 0<=k<8 implies ({
+        &&& (#[trigger] t.bodies@[86+k]).0@==table_text(t,sum_wire(k))
+        &&& t.bodies@[94+k].0@==table_text(t,flag_wire(k,true))
+        &&& t.bodies@[102+k].0@==table_text(t,flag_wire(k,false))
+        &&& t.bodies@[110+k].0@==combined_text(t,89+k,105+k)
+        &&& t.bodies@[118+k].0@==combined_text(t,89+k,97+k)
+    }) by {
+        assert(u.bodies@[86+k].0@==table_text(u,sum_wire(k)));
+        assert(t.names@[3].0@==u.names@[3].0@ && t.names@[4].0@==u.names@[4].0@);
+        assert(t.names@[89+k].0@==u.names@[89+k].0@);
+        assert(t.names@[97+k].0@==u.names@[97+k].0@);
+        assert(t.names@[105+k].0@==u.names@[105+k].0@);
+    }
+}
+
+// The receiver supplies one independent canonical layout. The target
+// bytes must match exactly, but no expansion or derivation is required
+// of that layout. The proof stream supplies those facts separately.
+pub proof fn from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,reference:Expected,u:Expected,k:int,x:u64,y:u64,sub:bool,r:Word)
+    requires crate::checked(target,mmb,n),u.source.0@==target,
+        crate::text::canonical_text(reference),table_sources(reference),
+        crate::text::canonical_text(u),request(u,k,x,y,sub,r),
+    ensures n==u.rows@.len(),result(r),r==canonical(x,y,sub),
         sub && x==0 ==> r.value==(-(y as int))%18446744073709551616int,
         sub && x==0 ==> (r.flags[64]==1)==(y!=0),
 {
@@ -705,6 +756,11 @@ pub proof fn from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,k:int,x:u64,y:u64,s
         && crate::pairing(t.labels@)==Some(None)
         && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@);
     crate::file::accepted_source(mmb,t);
+    crate::text::checked_layout(t);
+    crate::text::same_text(t,u);
+    same_tables(t,reference);
+    same_cells(t,u,r,0);
+    assert(t.names@[2].0@==u.names@[2].0@);
     assert(request(t,k,x,y,sub,r));
     from_text(t,mmb,k,r);
 }

@@ -52,24 +52,31 @@ For a correctly wired board, `correct_columns_expand` shows that the
 constructed word unfolds to 64 ok arguments.
 
 In the other direction, `from_checked` starts from the successful
-`verify_strict` postcondition. It requires the following two facts for
-the same checked text.
+`verify_strict` postcondition. It takes two independently specified inputs.
 
-1. `table_sources` describes the two selector bodies and 40 arithmetic
-   bodies in the fixed declaration order. The fixture checks these against
-   the [actual prefix](genesis.mm0). Deriving this fact from the embedded
-   prefix alone remains a separate proof obligation.
-2. `request` binds the independently chosen sound row, operands and operation
-   to the exact board text. It requires 65 binary flags with the first zero
-   and one ok among the four arguments at each column. It assumes no result
-   equation or correct intermediate flags.
+1. For a fixed version, one canonical reference file must establish
+   `table_sources` for the two selectors and 40 arithmetic definitions.
+   [The text proof](../crates/omega64mm0-core/src/text.rs) uses the checked
+   offset after definition 126. Its `same_genesis` lemma proves that all
+   canonical files share the three primitive names and all 126 definition
+   names and bodies. Extensions and theorems may differ. `same_tables`
+   transfers the reference fact to each target. The fixture checks the
+   [actual prefix](genesis.mm0). A formal proof of the reference fact for
+   the embedded bytes is still required.
+2. For each request, the receiver supplies one canonical layout whose bytes
+   equal the target, with the independently chosen sound row, operands and
+   operation. `request` requires 65 binary flags with the first zero and one
+   ok among the four arguments at each column. It assumes no result equation
+   or correct intermediate flags. `checked_layout` and `same_text` establish
+   that the kernel reads exactly the same names, definitions, premise, rows
+   and theorem labels. The receiver need not supply a second proof stream.
 
-`from_text` recovers the definitions and the wired columns from those
+`from_text` recovers the definitions and the wired columns from these
 spellings and the checked expansions. It proves the equations and uniqueness
-of both the result and the flag sequence. The receiver must still establish
-the two facts for the submitted bytes and bind prior references, the witness
-and the result to the original program. The proof does not construct an MMB
-stream or establish compiler termination.
+of both the result and the flag sequence. The receiver must still prove that
+its serializer produces the required layout and binds prior references, the
+witness and the result to the original program. The proof does not construct
+an MMB stream or establish compiler termination.
 
 For example, replacing the first `add000 ok bad bad bad` of 56 + 8 with
 `add000 ok ok bad bad` leaves an unused second ok. Using
