@@ -204,6 +204,21 @@ its header. A successful declaration read returns its body and leaves the
 following bytes untouched. A failed read leaves the cursor at the start of
 that read. The production reader in reader.rs verifies these properties.
 
+The CLI commits an application only after checking all its arguments against
+the live suffix of the proof stack. They must be bit expressions referring
+to earlier allocations, in the same order as that suffix.
+
+For each prefix unifier start a new heap with exactly the supplied parameter
+handles and one pending root. Match each term against the first pending
+node, optionally save its handle and prepend its children in order. A
+reference must name the same allocation. Once the queue empties UHyp can
+transfer the supplied hypothesis once. End requires an empty queue and no
+remaining hypothesis. The CLI provides one reusable array of at most
+262144 handles for both live ranges. Each call resets their bounds.
+The production unify.rs checks argument order and proves that every
+successful unification consumes a prefix satisfying these rules for the
+supplied arena, parameters, root and hypothesis.
+
 The Verus contracts also cover reference
 bindings, local stack decisions, projection substitution and ground
 normalization on the supplied arena in conversion.rs. File layout, table and wiring

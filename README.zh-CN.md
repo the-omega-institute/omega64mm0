@@ -113,7 +113,9 @@ matching_suffix 从最高位向最低位证明逐点一致推出整字相等。�
 
 [二进制读取](crates/omega64mm0-core/src/reader.rs)用于声明、证明和统一指令。Verus 核对小端数字、最短编码、声明边界与剩余字节。读取失败时游标保持在本次读取起点。
 
-[MMB 读取器](crates/omega64mm0-cli/src/mmb.rs) 复用 arity、discharge、convert、reflexive_or_symmetric、congruent_head 和 finish 的局部契约。对同一批应用节点，declare 逐一定义检查参数编号，substitution 证明任意布尔实参代入后结果等于所选参数。close_board 在空环境中检查全部 64 个结论位。即使把前提和结论同时改为全 bad，自反转换仍成立，独立归约在第 0 位拒绝。归约与原检查共用预算。文件布局、节点构建、堆共享、统一与整条证明的可靠性仍待证。原生闭合证明及标准 C 复验继续独立保留。
+[参数与前缀统一](crates/omega64mm0-core/src/unify.rs)先从栈尾按序核对完整参数，再由 CLI 写入节点。声明核对与定义展开复用同一块工作区，每次只开放本次实参。引用必须指向同一分配编号。前提最多转入一次，未处理的前提和节点都必须在结束前清空。Verus 证明成功返回的前缀满足这些约束。
+
+[MMB 读取器](crates/omega64mm0-cli/src/mmb.rs) 复用 arity、discharge、convert、reflexive_or_symmetric、congruent_head 和 finish 的局部契约。对同一批应用节点，declare 逐一定义检查参数编号，substitution 证明任意布尔实参代入后结果等于所选参数。close_board 在空环境中检查全部 64 个结论位。即使把前提和结论同时改为全 bad，自反转换仍成立，独立归约在第 0 位拒绝。归约与原检查共用预算。文件布局、实际节点写入、证明栈派发与整条证明的可靠性仍待证。原生闭合证明及标准 C 复验继续独立保留。
 
 ## K3 原生变异
 

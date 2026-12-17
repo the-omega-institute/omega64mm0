@@ -3,9 +3,8 @@
 use crate::selector::Target;
 
 type Check<T> = Result<T, &'static str>;
-const LIMIT: &str = "resource limit: MM0 proof work";
-const MATCH: &str = "MMB expression mismatch";
 use omega64mm0_core::reader::{Cursor, BOUNDS, CODE};
+use omega64mm0_core::unify::{arguments, unify, CAP, LIMIT, MATCH};
 
 use omega64mm0_core::conversion::{self, App, Entry, ReductionError, VAR};
 use Entry::*;
@@ -39,70 +38,26 @@ impl State {
         }
     }
 
-    // verus-boundary 83250f6421692a13c9a134635ac784441c32d4e2fd635f7b5bcd0275e5e963fe Translates a postfix application with checked arity to arena handles.
+    // verus-boundary 0b3d010dd769af2bc80b16476e803c3f9a21d8b365aaca30aa585b2f1943a256 Allocates argument storage and commits the suffix checked by unify::arguments.
     fn apply(&mut self, t: usize, prior: usize) -> Check<()> {
         let n = conversion::arity(t, prior).ok_or("MMB forward reference")?;
-        let mut args = Vec::with_capacity(n);
-        for _ in 0..n {
-            let a = self.expr()?;
-            if self.arena[a].id == 2 {
-                return Err("expected bit");
-            }
-            args.push(a);
-        }
-        args.reverse();
+        let mut args = vec![0; n];
+        let base = arguments(&self.arena, &self.stack, t, prior, &mut args)?;
+        self.stack.truncate(base);
         self.stack.push(Expr(self.arena.len()));
         self.arena.push(App { id: t, args });
         Ok(())
     }
 
-    // Match an allocation against a declaration's prefix unifier. URef may
-    // only reuse the very same allocation, even for two identical constants.
-    // verus-boundary 8bdced7cd04bd9700c562a4a05f7394ef872c6b9d715022390f7c34822767129 Decodes prefix unifier bytes against the referenced arena, including heap sharing.
-    fn unify(
-        &self,
-        mut u: Cursor,
-        params: &[usize],
-        root: usize,
-        hyp: Option<usize>,
+    // verus-boundary 44a780e2ada79c4db01fb8d4fe8a6a29ff81e60dda0310e5a0a0d1496cfe4040 Dispatches the bounded MMB stream and provides workspace for verified prefix unification.
+    fn run(
+        &mut self,
+        mut p: Cursor,
+        defs: &[Cursor],
+        thm: bool,
         fuel: &mut usize,
+        work: &mut [usize],
     ) -> Check<usize> {
-        let start = u.0.len();
-        let mut heap = params.to_vec();
-        let mut todo = vec![root];
-        let mut h = hyp;
-        loop {
-            *fuel = fuel.checked_sub(1).ok_or(LIMIT)?;
-            if todo.len() + heap.len() > 262144 {
-                return Err(LIMIT);
-            }
-            match u.command()? {
-                (0, 0) if todo.is_empty() && h.is_none() => return Ok(start - u.0.len()),
-                (0x36, 0) if todo.is_empty() => todo.push(h.take().ok_or(MATCH)?),
-                (op @ (0x30 | 0x31 | 0x32), arg) => {
-                    let e = todo.pop().ok_or(MATCH)?;
-                    let node = &self.arena[e];
-                    if op == 0x32 {
-                        if heap.get(arg) != Some(&e) {
-                            return Err(MATCH);
-                        }
-                    } else {
-                        if node.id != arg {
-                            return Err(MATCH);
-                        }
-                        if op == 0x31 {
-                            heap.push(e);
-                        }
-                        todo.extend(node.args.iter().rev().copied());
-                    }
-                }
-                _ => return Err(CODE),
-            }
-        }
-    }
-
-    // verus-boundary 3c0eeda7b7835015fc4076b40c1fb813652d3821599e98e56f8c09187622ebfd Replays a bounded MMB stream using the core arity and conversion decisions. Stream dispatch remains external.
-    fn run(&mut self, mut p: Cursor, defs: &[Cursor], thm: bool, fuel: &mut usize) -> Check<usize> {
         if !thm {
             let arity = conversion::arity(defs.len(), usize::MAX).ok_or(CODE)?;
             for v in 0..arity {
@@ -115,7 +70,7 @@ impl State {
         }
         loop {
             *fuel = fuel.checked_sub(1).ok_or(LIMIT)?;
-            if self.arena.len() + self.stack.len() + self.heap.len() > 262144 {
+            if self.arena.len() + self.stack.len() + self.heap.len() > CAP {
                 return Err(LIMIT);
             }
             let (cmd, n) = p.command()?;
@@ -192,7 +147,15 @@ impl State {
                     if x.id < 3 {
                         return Err("primitive unfold");
                     }
-                    self.unify(*defs.get(x.id).ok_or(CODE)?, &x.args, rhs, None, fuel)?;
+                    unify(
+                        &self.arena,
+                        *defs.get(x.id).ok_or(CODE)?,
+                        &x.args,
+                        rhs,
+                        None,
+                        fuel,
+                        work,
+                    )?;
                     self.stack.push(Need(rhs, b));
                 }
                 (0x1c, 0) => {
@@ -258,7 +221,7 @@ impl State {
 
 // The stripped profile lays out terms, then theorems, in declaration order.
 // No hidden axioms, local declarations, detached tables or debug sections.
-// verus-boundary 8055440838698b81733f3331e9d5c9dc03519d999a4fc7bf7cbf01306048d25d Binds MMB declarations to expected text and dispatches proof checks and independent normalization. File layout, allocation and arena construction remain external.
+// verus-boundary e9163e47b407ad41a7f454a77b76293597086cc2ae5fff0f532d270a3435a20b Binds MMB declarations to expected text and dispatches proof checks and independent normalization. File layout, allocation and arena construction remain external.
 pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
     let mut header = Cursor(bytes);
     let nt = target.names.len();
@@ -287,6 +250,7 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
         }
     }
     let mut defs = Vec::with_capacity(nt);
+    let mut work = vec![0; CAP];
     let mut projections = vec![VAR; nt];
     let mut data = 48 + nt * 8;
     let mut fuel = bytes.len().saturating_mul(64);
@@ -327,9 +291,9 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
             continue;
         }
         let mut st = State::default();
-        let e = st.run(stmt, &defs, thm, &mut fuel)?;
+        let e = st.run(stmt, &defs, thm, &mut fuel, &mut work)?;
         let params: Vec<usize> = (0..arity).collect();
-        let len = st.unify(u, &params, e, st.hyp, &mut fuel)?;
+        let len = unify(&st.arena, u, &params, e, st.hyp, &mut fuel, &mut work)?;
         if thm {
             st.matches(st.hyp.ok_or(MATCH)?, &target.hyp, &target.names, false)?;
             st.matches(e, &target.rows[i - nt], &target.names, false)?;
@@ -447,12 +411,12 @@ mod tests {
         let defs = [Cursor(&[]); 25];
         let mut st = State::default();
         let e = st
-            .run(Cursor(&[0x52, 63, 0]), &defs, false, &mut 3)
+            .run(Cursor(&[0x52, 63, 0]), &defs, false, &mut 3, &mut [0; 80])
             .unwrap();
         assert!(st.matches(e, "b63", &[], true).is_ok());
         assert_eq!(st.matches(e, "b62", &[], true), Err(MATCH));
         assert_eq!(
-            State::default().run(Cursor(&[0x52, 64, 0]), &defs, false, &mut 3),
+            State::default().run(Cursor(&[0x52, 64, 0]), &defs, false, &mut 3, &mut [0; 80]),
             Err("MMB stale reference")
         );
     }
@@ -470,7 +434,13 @@ mod tests {
         proof.push(0);
         let mut st = State::default();
         let e = st
-            .run(Cursor(&proof), &[Cursor(&[]); 3], true, &mut 1000)
+            .run(
+                Cursor(&proof),
+                &[Cursor(&[]); 3],
+                true,
+                &mut 1000,
+                &mut [0; 80],
+            )
             .unwrap();
         assert_eq!(
             conversion::close_board(&st.arena, &[VAR; 3], e, &mut 64),
@@ -562,7 +532,8 @@ mod tests {
         let first = proof.len();
         proof.extend([0x18; 64]);
         proof.push(0);
-        let check = |p: &[u8]| State::default().run(Cursor(p), &defs, true, &mut 1000);
+        let check =
+            |p: &[u8]| State::default().run(Cursor(p), &defs, true, &mut 1000, &mut [0; 80]);
         assert_eq!(check(&proof), Ok(2));
         for n in 0..proof.len() {
             assert!(check(&proof[..n]).is_err())
@@ -588,16 +559,101 @@ mod tests {
     }
 
     #[test]
+    fn application_commits_only_a_complete_ordered_suffix() {
+        let mut st = State::default();
+        st.apply(0, 3).unwrap();
+        st.apply(1, 3).unwrap();
+        let before = st.stack.clone();
+        assert_eq!(st.apply(113, 114), Err("MMB stack underflow"));
+        assert_eq!(st.stack, before);
+        assert_eq!(st.arena.len(), 2);
+        st.stack.insert(0, Need(0, 1));
+        st.apply(3, 4).unwrap();
+        assert_eq!(st.stack, [Need(0, 1), Expr(2)]);
+        assert_eq!(st.arena[2].args, [0, 1]);
+        st.stack.extend([Expr(0); 64]);
+        st.apply(2, 3).unwrap();
+        assert_eq!(st.arena[3].args, [0; 64]);
+        let original = st.stack.clone();
+        assert_eq!(st.apply(3, 4), Err("expected bit"));
+        assert_eq!(st.stack, original);
+        assert_eq!(st.arena.len(), 4);
+    }
+
+    #[test]
+    fn unification_preserves_identity_and_closes_the_hypothesis() {
+        let mut st = State::default();
+        for t in [0, 0, 3] {
+            st.apply(t, 4).unwrap();
+        }
+        // Children 0 and 1 are different allocations of the same constant.
+        let check = |bytes: &[u8], h, fuel: &mut usize| {
+            unify(&st.arena, Cursor(bytes), &[], 2, h, fuel, &mut [0; 8])
+        };
+        let valid = [0x70, 3, 0x31, 0x30, 0x36, 0x32, 0, 0xff];
+        let mut fuel = 6;
+        assert_eq!(check(&valid, Some(0), &mut fuel), Ok(7));
+        assert_eq!(fuel, 0);
+        assert_eq!(check(&valid, Some(0), &mut 5), Err(LIMIT));
+        assert_eq!(check(&valid, Some(1), &mut 6), Err(MATCH));
+        assert_eq!(check(&valid, None, &mut 6), Err(MATCH));
+        assert_eq!(check(&[0x70, 3, 0x31, 0x32, 0], None, &mut 4), Err(MATCH));
+        assert_eq!(check(&[0x70, 3, 0x30, 0x30, 0], Some(0), &mut 4), Err(CODE));
+        for n in 0..7 {
+            assert!(check(&valid[..n], Some(0), &mut 6).is_err());
+        }
+    }
+
+    #[test]
+    fn workspace_is_bounded_and_local_to_one_unifier() {
+        let mut st = State::default();
+        for t in [0, 1, 3] {
+            st.apply(t, 4).unwrap();
+        }
+        let mut work = [usize::MAX; 3];
+        let check = |bytes: &[u8], work: &mut [usize]| {
+            unify(&st.arena, Cursor(bytes), &[], 2, None, &mut 4, work)
+        };
+        // Save the application, then match its children in order.
+        let good = [0x71, 3, 0x30, 0x70, 1, 0];
+        assert_eq!(check(&good, &mut work[..2]), Err(LIMIT));
+        assert_eq!(check(&good, &mut work), Ok(good.len()));
+        assert_eq!(work[0], 2);
+        assert_eq!(check(&[0x32, 0], &mut work), Err(MATCH));
+        assert_eq!(check(&[0x71, 3, 0x70, 1, 0x30, 0], &mut work), Err(MATCH));
+        assert_eq!(check(&good, &mut work), Ok(good.len()));
+    }
+
+    #[test]
     fn ordered_definitions_and_unification() {
         let defs = [Cursor(&[]); 3];
         let mut s = State::default();
         let low = Cursor(&[0x12, 0]);
-        assert_eq!(s.run(low, &defs, false, &mut 0), Err(LIMIT));
+        assert_eq!(s.run(low, &defs, false, &mut 0, &mut [0; 80]), Err(LIMIT));
         let mut s = State::default();
-        let e = s.run(low, &defs, false, &mut 2).unwrap();
-        assert_eq!(s.unify(Cursor(&[0x32, 0]), &[0, 1], e, None, &mut 2), Ok(2));
+        let e = s.run(low, &defs, false, &mut 2, &mut [0; 80]).unwrap();
         assert_eq!(
-            s.unify(Cursor(&[0x72, 1, 0]), &[0, 1], e, None, &mut 2),
+            unify(
+                &s.arena,
+                Cursor(&[0x32, 0]),
+                &[0, 1],
+                e,
+                None,
+                &mut 2,
+                &mut [0; 8]
+            ),
+            Ok(2)
+        );
+        assert_eq!(
+            unify(
+                &s.arena,
+                Cursor(&[0x72, 1, 0]),
+                &[0, 1],
+                e,
+                None,
+                &mut 2,
+                &mut [0; 8]
+            ),
             Err(MATCH)
         );
         for p in [
@@ -607,7 +663,7 @@ mod tests {
             &[0x20, 0],
         ] {
             assert!(State::default()
-                .run(Cursor(p), &defs, false, &mut 10)
+                .run(Cursor(p), &defs, false, &mut 10, &mut [0; 80])
                 .is_err());
         }
         assert!(Cursor(&[0x46, 1]).statement(6).is_err());
