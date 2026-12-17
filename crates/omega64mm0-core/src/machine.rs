@@ -13,6 +13,12 @@ use Entry::*;
 
 type Check<T> = Result<T, &'static str>;
 
+// Allocation has no proof authority. The core validates the length and
+// overwrites every argument with a checked handle from the live stack.
+pub trait ArgumentStorage {
+    fn slots(&self, n: usize) -> Vec<usize>;
+}
+
 #[derive(Default)]
 pub struct State {
     pub arena: Vec<App>,
@@ -115,6 +121,161 @@ impl State {
     }
 }
 
+impl State {
+    // Use the same final allocation for declaration unification and reduction.
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures *final(fuel)<=*old(fuel),
+            r.is_err() ==> final(projections)@==old(projections)@,
+            r.is_ok() ==> {
+                let (e,used)=r.unwrap();
+                let id=defs@.len() as int;
+                let a=final(self).arena@;
+                let oldp=old(projections)@;
+                let newp=final(projections)@;
+                &&& fresh(*old(self)) && *final(fuel)<*old(fuel)
+                &&& checked(input.0@,thm,defs@,*final(self),e)
+                &&& finished(*final(self),thm,e)
+                &&& 0<used<=decl.0@.len()
+                &&& accepts(a,decl.0@,params@,seq![e],final(self).hyp,used as int)
+                &&& forall |j:int| 0<=j<params@.len() ==> #[trigger] params@[j]==j
+                &&& if thm {
+                    params@.len()==0 && id==oldp.len() && newp==oldp &&
+                        conversion::all_ok(a,oldp,e as int,64)
+                } else {
+                    &&& params@.len()==arity(id as usize)
+                    &&& id>=3 && id+1==oldp.len() && oldp[id]==VAR
+                    &&& newp==oldp.update(id,newp[id]) && newp[id]<params@.len()
+                    &&& conversion::normal(a,oldp,params.len(),e as int)==Some(newp[id])
+                    &&& forall |bits:Seq<bool>| bits.len()==params@.len() ==>
+                        #[trigger] conversion::instantiate(a,oldp,bits,e as int)
+                            ==Some(bits[newp[id] as int])
+                }
+            },
+    ))]
+    pub fn bind<A: ArgumentStorage>(
+        &mut self,
+        input: Cursor,
+        decl: Cursor,
+        defs: &[Cursor],
+        thm: bool,
+        params: &[usize],
+        projections: &mut [usize],
+        fuel: &mut usize,
+        work: &mut [usize],
+        storage: &A,
+    ) -> Check<(usize, usize)> {
+        let id = defs.len();
+        let vars = if thm {
+            0
+        } else {
+            conversion::arity(id, usize::MAX).ok_or(CODE)?
+        };
+        if vars != params.len() || (thm && id != projections.len()) {
+            return Err(CODE);
+        }
+        let mut j = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant j<=params.len(),
+                forall |k:int| 0<=k<j ==> #[trigger] params@[k]==k,
+            decreases params.len()-j,
+        ))]
+        while j < params.len() {
+            if params[j] != j {
+                return Err(CODE);
+            }
+            j += 1;
+        }
+        let e = self.execute(input, defs, thm, fuel, work, storage)?;
+        let used = unify(&self.arena, decl, params, e, self.hyp, fuel, work)?;
+        if thm {
+            match conversion::close_board(&self.arena, projections, e, fuel) {
+                Ok(()) => (),
+                Err(conversion::ReductionError::Limit) => return Err(LIMIT),
+                Err(conversion::ReductionError::BadBit(_)) => {
+                    return Err("MM0 normal form contains bad")
+                }
+                Err(conversion::ReductionError::Invalid) => {
+                    return Err("invalid MM0 ground expression")
+                }
+            }
+        } else {
+            match conversion::declare(&self.arena, projections, id, vars, e, fuel) {
+                Ok(()) => (),
+                Err(conversion::ReductionError::Limit) => return Err(LIMIT),
+                Err(_) => return Err("invalid MM0 projection"),
+            }
+        }
+        Ok((e, used))
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+// The suffix is determined by the actual command bytes. Every nonterminal
+// step has to establish the starting state of its successor.
+pub open spec fn executes(s:State,b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize) -> bool
+    decreases b.len(),
+{
+    if !crate::reader::canonical(b) {false}
+    else if b[0]%64==0 {transition(s,z,b,seq![],thm,defs,Some(e))}
+    else {
+        let tail=b.skip(1+crate::reader::width(b[0]));
+        exists |next:State| #[trigger] transition(s,next,b,tail,thm,defs,None)
+            && executes(next,tail,thm,defs,z,e)
+    }
+}
+
+pub open spec fn checked(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize) -> bool {
+    exists |start:State| initial(start,if thm {0int} else {arity(defs.len() as usize)})
+        && #[trigger] executes(start,b,thm,defs,z,e)
+}
+
+proof fn prepend(s:State,next:State,b:Seq<u8>,rest:Seq<u8>,thm:bool,defs:Seq<Cursor>)
+    requires transition(s,next,b,rest,thm,defs,None),
+    ensures forall |z:State,e:usize| #[trigger] executes(next,rest,thm,defs,z,e)
+        ==> executes(s,b,thm,defs,z,e),
+{
+    assert(b[0]%64!=0);
+    assert forall |z:State,e:usize| #[trigger] executes(next,rest,thm,defs,z,e)
+        implies executes(s,b,thm,defs,z,e) by {
+        assert(exists |t:State| #[trigger] transition(s,t,b,rest,thm,defs,None)
+            && executes(t,rest,thm,defs,z,e));
+    }
+}
+}
+
+impl State {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures *final(fuel)<=*old(fuel),
+            r.is_ok() ==> fresh(*old(self)) && *final(fuel)<*old(fuel)
+                && checked(input.0@,thm,defs@,*final(self),r.unwrap())
+                && finished(*final(self),thm,r.unwrap()),
+    ))]
+    pub fn execute<A: ArgumentStorage>(
+        &mut self,
+        input: Cursor,
+        defs: &[Cursor],
+        thm: bool,
+        fuel: &mut usize,
+        work: &mut [usize],
+        storage: &A,
+    ) -> Check<usize> {
+        self.begin(defs.len(), thm)?;
+        let mut p = input;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant *fuel<=*old(fuel), fresh(*old(self)),
+                forall |z:State,e:usize| #[trigger] executes(*self,p.0@,thm,defs@,z,e)
+                    ==> checked(input.0@,thm,defs@,z,e),
+            decreases *fuel,
+        ))]
+        loop {
+            if let Some(e) = self.step(&mut p, defs, thm, fuel, work, storage)? {
+                return Ok(e);
+            }
+        }
+    }
+}
+
 #[cfg(verus_keep_ghost)]
 verus! {
 pub open spec fn transition(s: State,t:State,b:Seq<u8>,after:Seq<u8>,thm:bool,defs:Seq<Cursor>,end:Option<usize>) -> bool {
@@ -164,15 +325,20 @@ impl State {
         ensures *final(fuel)<=*old(fuel),
             r.is_ok() ==> *final(fuel)<*old(fuel) &&
                 transition(*old(self),*final(self),old(p).0@,final(p).0@,thm,defs@,r.unwrap()),
+            r.is_ok() ==> match r.unwrap() {
+                None=>forall |z:State,e:usize| #[trigger] executes(*final(self),final(p).0@,thm,defs@,z,e)
+                    ==> executes(*old(self),old(p).0@,thm,defs@,z,e),
+                Some(e)=>executes(*old(self),old(p).0@,thm,defs@,*final(self),e)
+            },
     ))]
-    pub fn step(
+    pub fn step<A: ArgumentStorage>(
         &mut self,
         p: &mut Cursor,
         defs: &[Cursor],
         thm: bool,
         fuel: &mut usize,
         work: &mut [usize],
-        args: Vec<usize>,
+        storage: &A,
     ) -> Check<Option<usize>> {
         if *fuel == 0
             || self.arena.len() > CAP
@@ -187,13 +353,23 @@ impl State {
             if n != 0 || !p.0.is_empty() {
                 return Err(CODE);
             }
-            return Ok(Some(self.result(thm)?));
+            let e = self.result(thm)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ext_equal(p.0@,seq![]));
+                assert(transition(*old(self),*self,old(p).0@,seq![],thm,defs@,Some(e)));
+                assert(executes(*old(self),old(p).0@,thm,defs@,*self,e));
+            }
+            return Ok(Some(e));
         }
         if op == 0x10 || op == 0x11 {
-            self.application(n, defs.len(), args, op == 0x11)?;
+            let size = conversion::arity(n, defs.len()).ok_or("MMB forward reference")?;
+            self.application(n, defs.len(), storage.slots(size), op == 0x11)?;
         } else {
             self.change(op, n, thm, defs, fuel, work)?;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! { prepend(*old(self),*self,old(p).0@,p.0@,thm,defs@); }
         Ok(None)
     }
 }

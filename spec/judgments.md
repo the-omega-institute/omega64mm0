@@ -232,8 +232,24 @@ supplied arena, parameters, root and hypothesis.
 The Verus contracts also cover reference
 bindings, local stack decisions, projection substitution and ground
 normalization on the supplied arena in conversion.rs. File layout, table and wiring
-translation, allocation, the loop composing successive transitions and
-whole-proof soundness remain outside those contracts.
+translation, allocation and whole-file soundness remain outside those
+contracts.
+
+For a supplied statement and the ordered prefix of definitions, execute
+must start fresh. Test the command budget before decoding even the first
+operand. Every nonterminal step consumes a canonical prefix and feeds
+its actual state to the remaining bytes. The final step must consume End
+and leave no suffix. The CLI supplies argument storage without access
+to the proof state. Check the length and overwrite every slot before use.
+
+For each nonprimitive declaration, bind uses the same final arena, root
+and optional hypothesis for statement execution and prefix unification.
+Definitions require the ordered parameters 0 through n-1 and update only
+their own projection. Theorems take no parameters and must independently
+reduce all 64 conclusion bits to ok under the supplied projections. The
+CLI then compares the actual terms to the expected MM0 text. This order
+can report a reduction failure before a text mismatch on a doubly invalid
+input. Execution, unification and reduction share the original budget.
 
 ## Primitive relations
 

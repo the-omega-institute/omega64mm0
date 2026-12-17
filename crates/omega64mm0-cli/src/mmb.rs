@@ -3,16 +3,30 @@
 use crate::selector::Target;
 
 type Check<T> = Result<T, &'static str>;
-use omega64mm0_core::conversion::{self, ReductionError, VAR};
+#[cfg(test)]
+use omega64mm0_core::conversion::ReductionError;
+use omega64mm0_core::conversion::{self, VAR};
 #[cfg(test)]
 use omega64mm0_core::conversion::{App, Entry::*};
 use omega64mm0_core::machine::State;
 use omega64mm0_core::reader::{Cursor, BOUNDS, CODE};
-use omega64mm0_core::unify::{unify, CAP, LIMIT, MATCH};
+#[cfg(test)]
+use omega64mm0_core::unify::{unify, LIMIT};
+use omega64mm0_core::unify::{CAP, MATCH};
+
+struct Storage;
+impl omega64mm0_core::machine::ArgumentStorage for Storage {
+    // verus-boundary e1f3244e7dc07dee14f1753056ca369d4120a8431d5d0bd374ceeb30ab5b035d Allocates term slots without access to the proof state.
+    fn slots(&self, n: usize) -> Vec<usize> {
+        vec![0; n]
+    }
+}
 
 trait Statement {
     #[cfg(test)]
     fn apply(&mut self, t: usize, prior: usize) -> Check<()>;
+    fn reserve_buffers(&mut self, p: Cursor);
+    #[cfg(test)]
     fn run(
         &mut self,
         p: Cursor,
@@ -31,34 +45,33 @@ impl Statement for State {
         self.application(t, prior, vec![0; n], false)
     }
 
-    // verus-boundary 63f952ede2f07143962e9355b6f7543e5b77d7feb64aa6141a7a746d893def3a Reserves buffers and loops over checked proof transitions.
+    // verus-boundary 5b8f4d62efd71dbc475d29d8877574d88229374ffdd06114c3838c45d3d1e617 Provides storage for one statement bounded by its bytes and the checked entry limit.
+    fn reserve_buffers(&mut self, p: Cursor) {
+        // Only congruence can grow the stack by more than one entry.
+        // Above CAP the final command could still add up to 64 entries.
+        let n = p.0.len().min(CAP);
+        let bound = if n == CAP {
+            CAP + 64
+        } else {
+            let wide = p.0.iter().filter(|&&b| b == 0x1a).count();
+            (n + 63 * wide).min(CAP + 64)
+        };
+        self.arena.reserve(64 + n);
+        self.heap.reserve(64 + n);
+        self.stack.reserve(bound);
+    }
+
+    #[cfg(test)]
     fn run(
         &mut self,
-        mut p: Cursor,
+        p: Cursor,
         defs: &[Cursor],
         thm: bool,
         fuel: &mut usize,
         work: &mut [usize],
     ) -> Check<usize> {
-        self.arena.reserve(64);
-        self.heap.reserve(64);
-        self.begin(defs.len(), thm)?;
-        loop {
-            let tag = p.0.first().map(|v| v & 63);
-            self.stack.reserve(if tag == Some(0x1a) { 64 } else { 1 });
-            self.heap.reserve(1);
-            let args = if matches!(tag, Some(0x10 | 0x11)) {
-                self.arena.reserve(1);
-                let mut peek = p;
-                let (_, t) = peek.command()?;
-                vec![0; conversion::arity(t, defs.len()).ok_or("MMB forward reference")?]
-            } else {
-                Vec::new()
-            };
-            if let Some(e) = self.step(&mut p, defs, thm, fuel, work, args)? {
-                return Ok(e);
-            }
-        }
+        self.reserve_buffers(p);
+        self.execute(p, defs, thm, fuel, work, &Storage)
     }
 
     // Compare prefix expressions without expanding shared DAGs to strings.
@@ -107,7 +120,7 @@ impl Statement for State {
 
 // The stripped profile lays out terms, then theorems, in declaration order.
 // No hidden axioms, local declarations, detached tables or debug sections.
-// verus-boundary e9163e47b407ad41a7f454a77b76293597086cc2ae5fff0f532d270a3435a20b Binds MMB declarations to expected text and dispatches proof checks and independent normalization. File layout, allocation and arena construction remain external.
+// verus-boundary 7a8eca4b79f7621420e88845631af3ad2235e6fad55bdf6874e47f16e7d3e707 Checks the file layout and expected MM0 text around verified statement binding.
 pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
     let mut header = Cursor(bytes);
     let nt = target.names.len();
@@ -177,26 +190,25 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
             continue;
         }
         let mut st = State::default();
-        let e = st.run(stmt, &defs, thm, &mut fuel, &mut work)?;
+        st.reserve_buffers(stmt);
         let params: Vec<usize> = (0..arity).collect();
-        let len = unify(&st.arena, u, &params, e, st.hyp, &mut fuel, &mut work)?;
+        let prefix = if thm { nt } else { i + 1 };
+        let (e, len) = st.bind(
+            stmt,
+            u,
+            &defs,
+            thm,
+            &params,
+            &mut projections[..prefix],
+            &mut fuel,
+            &mut work,
+            &Storage,
+        )?;
         if thm {
             st.matches(st.hyp.ok_or(MATCH)?, &target.hyp, &target.names, false)?;
             st.matches(e, &target.rows[i - nt], &target.names, false)?;
-            conversion::close_board(&st.arena, &projections, e, &mut fuel).map_err(
-                |err| match err {
-                    ReductionError::Limit => LIMIT,
-                    ReductionError::BadBit(_) => "MM0 normal form contains bad",
-                    ReductionError::Invalid => "invalid MM0 ground expression",
-                },
-            )?;
         } else {
             st.matches(e, &target.bodies[i - 3], &target.names, arity > 2)?;
-            conversion::declare(&st.arena, &mut projections[..=i], i, arity, e, &mut fuel)
-                .map_err(|err| match err {
-                    ReductionError::Limit => LIMIT,
-                    _ => "invalid MM0 projection",
-                })?;
             defs.push(Cursor(&u.0[..len]));
         }
         data += len;
@@ -477,7 +489,14 @@ mod tests {
         let mut p = Cursor(&[0x1a, 0x19]);
         let mut fuel = 1;
         assert_eq!(
-            st.step(&mut p, &[Cursor(&[]); 4], true, &mut fuel, &mut [], vec![]),
+            st.step(
+                &mut p,
+                &[Cursor(&[]); 4],
+                true,
+                &mut fuel,
+                &mut [],
+                &Storage
+            ),
             Ok(None)
         );
         assert_eq!(st.stack, [Proof(6), Need(1, 4), Need(0, 3)]);
@@ -501,7 +520,7 @@ mod tests {
                 true,
                 &mut 4,
                 &mut [0; 8],
-                vec![],
+                &Storage,
             )?;
             Ok::<_, &'static str>(st.stack)
         };
@@ -522,7 +541,7 @@ mod tests {
                 true,
                 &mut 1,
                 &mut [],
-                vec![],
+                &Storage,
             )
         };
         assert_eq!(step(&mut st, 0x1f), Err(CODE));
@@ -602,6 +621,82 @@ mod tests {
         assert_eq!(check(&[0x32, 0], &mut work), Err(MATCH));
         assert_eq!(check(&[0x71, 3, 0x70, 1, 0x30, 0], &mut work), Err(MATCH));
         assert_eq!(check(&good, &mut work), Ok(good.len()));
+    }
+
+    #[test]
+    fn declaration_binding_preserves_the_parameter_order() {
+        let check = |params: &[usize], decl: &[u8], mut fuel| {
+            let mut projections = [VAR; 4];
+            let r = State::default().bind(
+                Cursor(&[0x12, 0]),
+                Cursor(decl),
+                &[Cursor(&[]); 3],
+                false,
+                params,
+                &mut projections,
+                &mut fuel,
+                &mut [0; 8],
+                &Storage,
+            );
+            (r, projections[3])
+        };
+        assert_eq!(check(&[0, 1], &[0x32, 0, 0xff], 5), (Ok((0, 2)), 0));
+        assert_eq!(check(&[1, 0], &[0x72, 1, 0], 5), (Err(CODE), VAR));
+        assert_eq!(check(&[0, 1], &[0x72, 1, 0], 5), (Err(MATCH), VAR));
+        assert_eq!(check(&[0, 1], &[0x32, 0], 4), (Err(LIMIT), VAR));
+    }
+
+    #[test]
+    fn binding_checks_the_same_root_even_for_reflexive_proofs() {
+        let check = |bad, params: &[usize], mut fuel| {
+            let mut stmt = if bad { vec![0x51, 1] } else { vec![0x11] };
+            stmt.extend([0x12; 63]);
+            stmt.extend([0x50, 2, 0x16, 0x52, 1, 0]);
+            // Save the conclusion and match the hypothesis by allocation.
+            let mut decl = vec![0x71, 2];
+            for _ in 0..64 {
+                if bad {
+                    decl.extend([0x70, 1]);
+                } else {
+                    decl.push(0x30);
+                }
+            }
+            decl.extend([0x36, 0x32, 0]);
+            State::default().bind(
+                Cursor(&stmt),
+                Cursor(&decl),
+                &[Cursor(&[]); 3],
+                true,
+                params,
+                &mut [VAR; 3],
+                &mut fuel,
+                &mut [0; 80],
+                &Storage,
+            )
+        };
+        // 68 proof commands, 68 unification commands and 64 leaf visits.
+        assert_eq!(check(false, &[], 200), Ok((1, 69)));
+        assert_eq!(check(false, &[], 199), Err(LIMIT));
+        assert_eq!(check(false, &[0], 200), Err(CODE));
+        assert_eq!(check(true, &[], 200), Err("MM0 normal form contains bad"));
+    }
+
+    #[test]
+    fn budget_precedes_decoding_even_for_term_applications() {
+        let check = |bytes: &[u8], mut fuel| {
+            State::default().run(
+                Cursor(bytes),
+                &[Cursor(&[]); 3],
+                false,
+                &mut fuel,
+                &mut [0; 80],
+            )
+        };
+        // A tag promising an operand but missing its byte.
+        assert_eq!(check(&[0x50], 0), Err(LIMIT));
+        assert_eq!(check(&[0x50], 1), Err(BOUNDS));
+        assert_eq!(check(&[0x12, 0x50], 1), Err(LIMIT));
+        assert_eq!(check(&[0x12, 0x50], 2), Err(BOUNDS));
     }
 
     #[test]
