@@ -801,7 +801,7 @@ fn changed_target_cannot_reuse_a_proof() {
 }
 
 #[test]
-fn script_and_target_agree_on_the_two_conversions() {
+fn script_and_target_agree_on_every_conversion() {
     let mut script = String::from(std::str::from_utf8(GENESIS).unwrap());
     for line in TARGET.strip_prefix(&script).unwrap().lines() {
         let (name, body) = line
@@ -815,4 +815,46 @@ fn script_and_target_agree_on_the_two_conversions() {
         ));
     }
     assert_eq!(script, SCRIPT);
+}
+
+#[test]
+fn both_additions_cover_the_word_and_final_carry() {
+    let mut lines = TARGET
+        .strip_prefix(std::str::from_utf8(GENESIS).unwrap())
+        .unwrap()
+        .lines();
+    for (name, left, right, result, overflow) in [
+        ("add56", 56u64, 8u64, 64u64, false),
+        ("wrap", u64::MAX, 1, 0, true),
+    ] {
+        assert_eq!(left.overflowing_add(right), (result, overflow));
+        let mut carry = 0;
+        let mut sum_board = String::new();
+        let mut pair_board = String::new();
+        for i in 0..64 {
+            let x = (left >> i) & 1;
+            let y = (right >> i) & 1;
+            let z = (result >> i) & 1;
+            let abc = format!("{x}{y}{carry}");
+            let total = x + y + carry;
+            assert_eq!(total & 1, z);
+            carry = total >> 1;
+            let args = if z == 0 { "ok bad" } else { "bad ok" };
+            sum_board.push_str(&format!(" ( sum{abc} {args} )"));
+            let mut pair = ["bad"; 4];
+            pair[(2 * z + carry) as usize] = "ok";
+            pair_board.push_str(&format!(" ( add{abc} {} )", pair.join(" ")));
+        }
+        assert_eq!(carry, u64::from(overflow));
+        for (suffix, board) in [("witness", sum_board), ("sound", pair_board)] {
+            assert_eq!(
+                lines.next().unwrap(),
+                format!(
+                    "theorem {name}_{suffix}: $ board{} $ > $ board{board} $;",
+                    " ok".repeat(64)
+                )
+            );
+        }
+    }
+    assert_eq!(lines.next(), None);
 }

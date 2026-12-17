@@ -16,7 +16,8 @@ target/release/omega64mm0-cli verify --genesis spec/genesis.mm0 --target tests/s
 mm0-c target/smoke.mmb < tests/smoke.mm0
 ```
 
-The CLI reports two conversions under a board of 64 ok bits. It reads files
+The CLI reports four conversions under a board of 64 ok bits. The examples
+cover 56 + 8 and the wraparound of 2^64 - 1 + 1. It reads files
 and passes their bytes to [verify_strict](crates/omega64mm0-core/src/lib.rs).
 The library checks the selected prefix and proof without any program input.
 The [33 operations and two routes to 42](spec/judgments.md) still require

@@ -24,10 +24,21 @@ Unpaired names without these suffixes are legal, as in the original profile.
 Each theorem has exactly one premise, a board with 64 literal ok arguments.
 Each conclusion must match the submitted text and unfold to the same board.
 The premise is explicit. This inference cannot prove its own premise or an
-arbitrary closed proposition. In [smoke.mm0](../tests/smoke.mm0),
-`xor10 bad ok` selects ok, and `add110 bad ok bad bad` selects its second
-argument. The [script](../tests/smoke.mm1) uses the given premise for each
-conversion. Replacing any one selected ok with bad must fail.
+arbitrary closed proposition. In [smoke.mm0](../tests/smoke.mm0) each example has two theorems. The first
+checks all 64 sum bits. The second checks both the sum and outgoing carry
+at every column. A term `addijk` selects argument number `2*sum + carry`
+starting from zero. Only the asserted pair has an ok argument. The
+[script](../tests/smoke.mm1) uses the given premise for each conversion.
+
+* For 56 + 8, bits 0 to 2 have input 000. Bit 3 has 110, bits 4 and 5
+  have 101, and bit 6 has 001. The only set result bit is 6.
+* For (2^64 - 1) + 1, bit 0 has 110 and bits 1 to 63 have 101.
+  Each result bit is zero. Carry out of bit 63 is one.
+
+The example fixes incoming carries in the term names. The Rust fixture
+independently checks column order and the linkage to the preceding carry.
+This sample does not prove the linkage for arbitrary compiler output.
+The receiver must verify the selected operands and linkage for each request.
 
 ## Resource and trust limits
 
