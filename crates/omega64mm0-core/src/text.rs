@@ -10,6 +10,8 @@ use vstd::prelude::*;
 
 type Check<T> = Result<T, &'static str>;
 
+pub const SELECTORS: &[u8; 25993] = include_bytes!("../../../spec/selectors.mm0");
+
 /// Auxiliary conversions precede the output theorem for each source row.
 #[derive(Clone, Copy)]
 pub enum Aux {
@@ -583,8 +585,18 @@ spec fn content(t:Expected,i:int)->Seq<u8> {
     else {interior(t.hyp.0@)+seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]
         +interior(t.rows@[i-t.bodies@.len()].0@)}
 }
+spec fn plain(s:Seq<u8>)->bool {
+    &&& s.len()>0
+    &&& forall |i:int| 0<=i<s.len() ==> 32<=#[trigger] s[i]<=126 && s[i]!=36 && s[i]!=59
+}
+spec fn separate(t:Expected,i:int)->bool {
+    if i<t.bodies@.len() {plain(t.bodies@[i].0@)}
+    else {plain(t.hyp.0@) && plain(t.rows@[i-t.bodies@.len()].0@)}
+}
 spec fn line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)->bool {
-    field(t,i,label) && b==start(t,i)+(label+(seq![36u8,32u8]+(content(t,i)+(seq![32u8,36u8,59u8,10u8]+rest))))
+    &&& field(t,i,label) && separate(t,i)
+    &&& i==125 ==> rest.len()+SELECTORS@.len()==t.source.0@.len()
+    &&& b==start(t,i)+(label+(seq![36u8,32u8]+(content(t,i)+(seq![32u8,36u8,59u8,10u8]+rest))))
 }
 spec fn lines(t:Expected,i:int,b:Seq<u8>)->bool
     decreases t.bodies@.len()+t.rows@.len()-i,
@@ -689,9 +701,15 @@ spec fn premise(k:int)->Seq<u8>
 {
     if k<=0 {b"( board"@} else {premise(k-1)+b" ok"@}
 }
+pub open spec fn fixed(t:Expected)->bool {
+    &&& t.names@.len()>=129
+    &&& t.source.0@.len()>=SELECTORS@.len()
+    &&& t.source.0@.take(SELECTORS@.len() as int)==SELECTORS@
+}
 pub closed spec fn source(t:Expected)->bool {
     let src=t.source.0@;
     let n=preamble().len() as int;
+    &&& fixed(t)
     &&& crate::witness::schedule(t)
     &&& t.graph@.len()>0 && t.rows@.len()==t.aux@.len()+t.graph@.len()
     &&& primitives(t.names@) && t.hyp.0@==premise(64)+seq![32u8,41u8]
@@ -868,10 +886,26 @@ fn calc_name(b: &mut Cursor, i: usize, j: usize, a: u64, y: u64, sub: bool) -> C
 // Parentheses surrounding a whole application are internal to the target
 // table. The outer pair disappears between the two MM0 dollar delimiters.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> old(b).0@==interior(x.0@)+final(b).0@,
+    ensures r.is_ok() ==> plain(x.0@) && old(b).0@==interior(x.0@)+final(b).0@,
 ))]
 fn expression(b: &mut Cursor, x: Cursor) -> Check<()> {
     let n = x.0.len();
+    if n == 0 {
+        return Err(MATCH);
+    }
+    let mut j = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 0<n==x.0.len(),j<=n,
+            forall |i:int| 0<=i<j ==> 32<=#[trigger] x.0@[i]<=126 && x.0@[i]!=36 && x.0@[i]!=59,
+        decreases n-j,
+    ))]
+    while j < n {
+        let c = x.0[j];
+        if c < 32 || c > 126 || c == b'$' || c == b';' {
+            return Err(MATCH);
+        }
+        j += 1;
+    }
     if n >= 5 && x.0[0] == b'(' {
         if x.0[1] != b' ' || x.0[n - 2] != b' ' || x.0[n - 1] != b')' {
             return Err(MATCH);
@@ -1095,7 +1129,7 @@ impl Expected<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires i<self.bodies@.len()+self.rows@.len(),self.bodies@.len()+3==self.names@.len()<=usize::MAX,
-        ensures r.is_ok() ==> old(b).0@==content(*self,i as int)+final(b).0@,
+        ensures r.is_ok() ==> separate(*self,i as int) && old(b).0@==content(*self,i as int)+final(b).0@,
     ))]
     fn check_content(&self, b: &mut Cursor, i: usize) -> Check<()> {
         let n = self.bodies.len();
@@ -1121,13 +1155,17 @@ impl Expected<'_> {
         eat(b, &[b'$', b' '])?;
         self.check_content(b, i)?;
         eat(b, &[b' ', b'$', b';', b'\n'])?;
+        // Term 128 is the last fixed definition (three primitives precede it).
+        if i == 125 && self.source.0.len().checked_sub(b.0.len()) != Some(SELECTORS.len()) {
+            return Err(MATCH);
+        }
         #[cfg(verus_keep_ghost)]
         proof! {add_line(*self,i as int,old(b).0@,_tag@,b.0@);}
         Ok(())
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> source(*self) && unique_names(self.names@),
+        ensures r.is_ok() ==> source(*self) && unique_names(self.names@) && fixed(*self),
     ))]
     /// Supply term IDs in strict byte order of their names. The source stays in declaration order.
     pub fn check_source(&self, order: &[usize]) -> Check<()> {
@@ -1143,6 +1181,16 @@ impl Expected<'_> {
         }
         let total = n + self.rows.len();
         crate::witness::check(*self)?;
+        if self.names.len() < 129 {
+            return Err(MATCH);
+        }
+        let mut after = self.source;
+        eat(&mut after, SELECTORS)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(self.source.0@.take(SELECTORS@.len() as int),SELECTORS@));
+            assert(fixed(*self));
+        }
         let mut b = self.source;
         check_primitives(self.names)?;
         check_order(self.names, order)?;

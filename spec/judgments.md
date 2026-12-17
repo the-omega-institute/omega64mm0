@@ -238,7 +238,7 @@ The file postcondition established covers every row of all 33 operations.
 It does not call check_closed or the native dispatcher. The readers share
 the occurrence counter. The file reader checks step and hit separately.
 The MM0 conversions retain their board hypothesis. The file theorem
-does not establish the CLI parser, the origin of the entire name table
+does not establish the CLI parser, the origin of every generated term
 or general MM0 soundness.
 
 ### Board judgments
@@ -369,7 +369,7 @@ bindings, local stack decisions, projection substitution and ground
 normalization on the supplied arena in conversion.rs.
 
 The file checker accepts only the stripped MM0B v1 profile. Read the 48-byte
-header with two sorts, no debug data, at least three terms and at least
+header with two sorts, no debug data, at least 129 terms and at least
 one theorem. The counts must match the target. Partition the file into
 term directory and bodies, theorem directory and bodies, then proof bytes.
 Each directory has one eight-byte signature per entry. Its absolute offset
@@ -385,7 +385,12 @@ and data sections, leaving exactly five zero bytes in the proof stream.
 The production file.rs verifies that success implies this ordered relation
 for the supplied target and the expression checks below.
 
-The production text.rs requires the exact selector preamble. It declares
+The production text.rs compares the first 25,993 bytes against the
+compiled contents of selectors.mm0. Require the exact end of definition
+126 (term ID 128) at that boundary. A shorter table or an edit to any
+unused definition fails. Each expression is nonempty printable ASCII
+without dollar signs or semicolons. A body cannot cross a line or
+introduce a new declaration. The fixed selector preamble declares
 provable sort prop, sort bit, terms ok and bad of sort bit, then board
 with bit parameters b0 through b63 in order and result sort prop. The
 first three term names must be ok, bad and board in that order. Require
@@ -396,7 +401,7 @@ ASCII letter and continues with ASCII letters or decimal digits. Reserve
 the two sorts, the three primitives and the parameters f and t. Reserve b
 and b followed only by digits for indexed parameters. A wire such as b1w0
 is distinct from b1. Reserve the prefixes row, link and calc for theorem
-names. The origin of the full table remains an external assumption.
+names. The origin of the generated suffix remains an external assumption.
 
 Term names must be pairwise distinct, including unused definitions. The
 caller supplies a list of term IDs sorted by the bytes of their names.

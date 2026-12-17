@@ -634,6 +634,70 @@ mod tests {
         };
         assert_eq!(spec.check_source(&name_order(spec.names)), Ok(()));
         let ids = name_order(&names);
+        let mut changed = Vec::new();
+        for (id, replacement) in [
+            (3, "below"),
+            (4, "above"),
+            (5, "copy00"),
+            (25, "t0"),
+            (128, "other111"),
+        ] {
+            let from = &target.names[id];
+            let text =
+                target
+                    .text
+                    .replacen(&format!("def {from} "), &format!("def {replacement} "), 1);
+            assert_ne!(text, target.text);
+            let mut revised = names.clone();
+            revised[id] = Cursor(replacement.as_bytes());
+            let mut bad = spec;
+            bad.source = Cursor(text.as_bytes());
+            bad.names = &revised;
+            if bad.check_source(&name_order(&revised)) != Err(MATCH) {
+                changed.push(from);
+            }
+        }
+        for (id, from, to, body) in [
+            (
+                5,
+                "def meet00 (f t: bit): bit = $ low f t $;",
+                "def meet00 (f t: bit): bit = $ high f t $;",
+                "( high f t )",
+            ),
+            (25, "bit = $ b0 $;", "bit = $ b1 $;", "b1"),
+            (
+                128,
+                "$ sum111 ( borrow111 b0 b1 ) ( borrow111 b2 b3 ) $;",
+                "$ sum111 ( borrow110 b0 b1 ) ( borrow111 b2 b3 ) $;",
+                "( sum111 ( borrow110 b0 b1 ) ( borrow111 b2 b3 ) )",
+            ),
+        ] {
+            let text = target.text.replacen(from, to, 1);
+            assert_ne!(text, target.text);
+            let mut revised = bodies.clone();
+            revised[id - 3] = Cursor(body.as_bytes());
+            let mut bad = spec;
+            bad.source = Cursor(text.as_bytes());
+            bad.bodies = &revised;
+            if bad.check_source(&ids) != Err(MATCH) {
+                changed.push(&target.names[id]);
+            }
+        }
+        assert!(changed.is_empty(), "{changed:?}");
+        // Same byte prefix, but the final fixed body claims an extra declaration.
+        let end = target.bodies[125].strip_suffix(" )").unwrap();
+        let swallowed = format!("{end} $;\ndef more (f t: bit): bit = $ low f t )");
+        let mut revised = bodies.clone();
+        revised[125] = Cursor(swallowed.as_bytes());
+        let mut text = target.text.clone();
+        text.insert_str(
+            omega64mm0_core::text::SELECTORS.len(),
+            "def more (f t: bit): bit = $ low f t $;\n",
+        );
+        let mut bad = spec;
+        bad.source = Cursor(text.as_bytes());
+        bad.bodies = &revised;
+        assert_eq!(bad.check_source(&ids), Err(MATCH), "crossed fixed boundary");
         let n = ids.len();
         assert_eq!(spec.check_source(&ids[..n - 1]), Err(MATCH));
         let mut forged = ids.clone();
@@ -874,6 +938,85 @@ mod tests {
         assert!(verify(&target, &[], &[], &b).is_err());
     }
 
+    // Extend the six-term fixture with the rest of the fixed declarations.
+    // Each body is encoded once in prefix order and once in stack order.
+    fn complete_meet(target: &Target, short: &[u8]) -> (Vec<u8>, usize, usize, usize) {
+        fn cmd(dst: &mut Vec<u8>, op: u8, n: u8) {
+            if n == 0 {
+                dst.push(op);
+            } else {
+                dst.extend([op + 64, n]);
+            }
+        }
+        fn expression<'a>(
+            t: &Target,
+            it: &mut impl Iterator<Item = &'a str>,
+            prefix: &mut Vec<u8>,
+            stack: &mut Vec<u8>,
+        ) {
+            let token = it.next().unwrap();
+            if token == "(" {
+                let name = it.next().unwrap();
+                let id = t.names.iter().position(|s| s == name).unwrap() as u8;
+                cmd(prefix, 0x30, id);
+                expression(t, it, prefix, stack);
+                expression(t, it, prefix, stack);
+                assert_eq!(it.next(), Some(")"));
+                cmd(stack, 0x10, id);
+            } else {
+                let idx = match token {
+                    "f" => 0,
+                    "t" => 1,
+                    _ => token.strip_prefix('b').unwrap().parse().unwrap(),
+                };
+                cmd(prefix, 0x32, idx);
+                cmd(stack, 0x12, idx);
+            }
+        }
+        let mut b = short[..96].to_vec();
+        let mut proofs = short[938..965].to_vec();
+        b[8..12].copy_from_slice(&129u32.to_le_bytes());
+        for at in (52..96).step_by(8) {
+            let offset = u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+            b[at..at + 4].copy_from_slice(&(offset + 123 * 8).to_le_bytes());
+        }
+        b.resize(48 + 8 * 129, 0);
+        b.extend(&short[96..728]);
+        for id in 6..129 {
+            let n = match id {
+                25..=88 => 64,
+                113..=128 => 4,
+                _ => 2,
+            };
+            let at = 48 + 8 * id;
+            let off = b.len() as u32;
+            b[at] = n as u8;
+            b[at + 2] = 129;
+            b[at + 4..at + 8].copy_from_slice(&off.to_le_bytes());
+            b.extend((1u64 << 56).to_le_bytes().repeat(n + 1));
+            let mut tokens = target.bodies[id - 3].split_ascii_whitespace();
+            let mut stack = Vec::new();
+            expression(target, &mut tokens, &mut b, &mut stack);
+            assert_eq!(tokens.next(), None);
+            b.push(0);
+            b.resize(b.len().next_multiple_of(8), 0);
+            proofs.extend([0x45, (stack.len() + 3) as u8]);
+            proofs.extend(stack);
+            proofs.push(0);
+        }
+        let theorem = b.len();
+        b[20..24].copy_from_slice(&(theorem as u32).to_le_bytes());
+        b.extend(0u32.to_le_bytes());
+        b.extend((theorem as u32 + 8).to_le_bytes());
+        b.extend(&short[736..938]);
+        let proof = b.len();
+        b[24..28].copy_from_slice(&(proof as u32).to_le_bytes());
+        b.extend(proofs);
+        let statement = b.len();
+        b.extend(&short[965..]);
+        (b, theorem, proof, statement)
+    }
+
     #[test]
     fn packed_directories_are_bound_to_ordered_definitions_and_proofs() {
         let graph = [omega64mm0_core::Node {
@@ -931,6 +1074,7 @@ mod tests {
         b.extend([0x50, 2, 0x16, 0x52, 1, 0, 0, 0, 0, 0, 0]);
         // Reflexivity on the board hypothesis cannot certify meet.
         assert_eq!(verify(&target, &b), Err(MATCH));
+        let reflexive = b;
 
         // The stripped declaration and conversion for 64 meet00 applications.
         target
@@ -995,8 +1139,29 @@ mod tests {
         ]);
         b.extend([0x52, 7].repeat(63));
         b.extend([0; 6]);
+        // A well-formed six-term prefix is no longer a full selector proof.
+        assert_eq!(verify(&target, &b), Err(MATCH));
+        let mut target = Target::new(&graph, &goals).unwrap();
+        assert_eq!(target.names.len(), 129);
+        let (mut b, theorem, proof, statement) = complete_meet(&target, &b);
         assert_eq!(verify(&target, &b), Ok(()));
         let source = target.text.clone();
+        // Splice the same reflexive theorem after all 129 terms, so the
+        // missing meet applications are tested independently of library size.
+        let mut full = b[..theorem + 8].to_vec();
+        full.extend(&reflexive[656..725]);
+        let start = full.len() as u32;
+        full[24..28].copy_from_slice(&start.to_le_bytes());
+        full.extend(&b[proof..statement]);
+        full.extend(&reflexive[739..]);
+        let original = std::mem::replace(&mut target.rows[0], target.hyp.clone());
+        target.text = source.replace(
+            &original[2..original.len() - 2],
+            &target.hyp[2..target.hyp.len() - 2],
+        );
+        assert_ne!(source, target.text);
+        assert_eq!(verify(&target, &full), Err(MATCH));
+        target.rows[0] = original;
         // Rename the unused high definition without altering the stripped proof.
         for alias in [
             "low",
@@ -1004,6 +1169,7 @@ mod tests {
             "row0op21ref0x0y0z0",
             "link1s0r0",
             "calc0n0addx0y0v0",
+            "above",
         ] {
             target.names[4] = alias.to_string();
             target.text = source.replace("def high ", &format!("def {alias} "));
@@ -1041,18 +1207,18 @@ mod tests {
             assert_eq!(verify(&target, &b), Err(MATCH));
         }
         target.text = source;
-        // All six term declarations are valid but no theorem is left.
-        let mut empty = b[..728].to_vec();
+        // All term declarations are valid but no theorem is left.
+        let mut empty = b[..theorem].to_vec();
         empty[12..16].copy_from_slice(&0u32.to_le_bytes());
-        empty[24..28].copy_from_slice(&728u32.to_le_bytes());
-        empty.extend_from_slice(&b[938..965]);
+        empty[24..28].copy_from_slice(&(theorem as u32).to_le_bytes());
+        empty.extend_from_slice(&b[proof..statement]);
         empty.extend([0; 5]);
         let rows = std::mem::take(&mut target.rows);
         assert_eq!(verify(&target, &empty), Err("invalid MMB header"));
         target.rows = rows;
         // UTermSave for the hypothesis also proves this declaration.
         let mut saved = b.clone();
-        saved[807] = 0x71;
+        saved[theorem + 79] = 0x71;
         assert_eq!(verify(&target, &saved), Ok(()));
         for i in 0..b.len() {
             let mut corrupt = b.clone();

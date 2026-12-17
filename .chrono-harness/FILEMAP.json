@@ -1235,6 +1235,10 @@
         {
           "kind": "test-execution",
           "to": "test:omega-certificate"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:omega-core"
         }
       ]
     },

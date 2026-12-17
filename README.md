@@ -35,8 +35,10 @@ primitive, sort or formal. It reserves row, link and calc for theorem
 prefixes. The CLI supplies term IDs in byte order of their names. The
 core checks that this list covers the table exactly once and that all
 term names are distinct. The CLI reconstructs the complete specification
-and compares it with the submitted bytes. The origin of the entire name
-table remains outside the verified contract.
+and compares it with the submitted bytes. The core independently requires
+the exact 25,993 bytes of [selectors.mm0](spec/selectors.mm0) and checks
+that term 128 ends there. This binds all 129 fixed terms, including unused
+definitions. The origin of the generated suffix remains open.
 The core checks each bit signature and matches output theorem names to
 the supplied program nodes. It checks link names against earlier references
 and recomputes each named arithmetic residue. The [witness checker](crates/omega64mm0-core/src/witness.rs)
