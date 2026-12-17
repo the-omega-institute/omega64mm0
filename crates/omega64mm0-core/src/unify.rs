@@ -121,7 +121,12 @@ spec fn pending(a: Seq<App>, b: Seq<u8>, work: Seq<usize>, s: Ends, used: int) -
         && final(work)@.take(heap as int) == old(work)@.take(heap as int)
         && final(work)@.skip(r.unwrap() as int) == args@ + old(work)@.skip(next as int),
 ))]
-fn prepend(work: &mut [usize], heap: usize, next: usize, args: &[usize]) -> Check<usize> {
+pub(crate) fn prepend(
+    work: &mut [usize],
+    heap: usize,
+    next: usize,
+    args: &[usize],
+) -> Check<usize> {
     if next - heap < args.len() {
         return Err(LIMIT);
     }

@@ -248,9 +248,26 @@ the checked prefix. Save exactly the consumed unifier and its projection
 for each definition. Theorems preserve both tables. Exhaust both directories
 and data sections, leaving exactly five zero bytes in the proof stream.
 The production file.rs verifies that success implies this ordered relation
-for the supplied target counts. Expected MM0 text matching, table and wiring
-translation, allocation and the adequacy of these rules for general MM0
-remain outside this contract.
+for the supplied target and the expression checks below.
+
+The production text.rs checks the supplied source against the supplied
+preamble and the ordered table of expressions. Each definition names the
+matching term. Only the outer parentheses of a complete application are
+omitted between dollar delimiters. Each theorem uses the same hypothesis
+text and its own conclusion. Consume every line. A signature or theorem
+label field must be nonempty printable ASCII without a semicolon or dollar
+delimiter. Its meaning, the fixed preamble, the name table and the full
+source reconstruction are supplied by the CLI. The CLI also requires
+byte equality with the submitted MM0 file.
+
+On the same allocations used for binding, read each expected expression
+in prefix order. Match variables f and t for two parameters or the exact
+decimal b-index for wider declarations. Require a single space between
+tokens, parentheses around applications and exact end. Each argument
+refers to an earlier allocation. Reuse the unifier workspace for pending
+children and closing parentheses. No expression is expanded into a string.
+Table and wiring translation, allocation and the adequacy of these rules
+for general MM0 remain outside this contract.
 
 For a supplied statement and the ordered prefix of definitions, execute
 must start fresh. Test the command budget before decoding even the first
@@ -264,7 +281,7 @@ and optional hypothesis for statement execution and prefix unification.
 Definitions require the ordered parameters 0 through n-1 and update only
 their own projection. Theorems take no parameters and must independently
 reduce all 64 conclusion bits to ok under the supplied projections. The
-CLI then compares the actual terms to the expected MM0 text. This order
+core then compares the actual terms to the expected MM0 text. This order
 can report a reduction failure before a text mismatch on a doubly invalid
 input. Execution, unification and reduction share the original budget.
 

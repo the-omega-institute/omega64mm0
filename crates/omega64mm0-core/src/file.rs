@@ -4,6 +4,7 @@ extern crate alloc;
 use crate::conversion::{self, VAR};
 use crate::machine::{ArgumentStorage, State};
 use crate::reader::{Cursor, BOUNDS, CODE};
+use crate::text::Expected;
 #[cfg(verus_keep_ghost)]
 use crate::{machine, reader};
 use alloc::vec::Vec;
@@ -271,14 +272,13 @@ fn advance(b: Block, used: usize, last: bool) -> Check<Block> {
     Ok(t)
 }
 
-// The host may allocate scratch space and reject a text mismatch. It never
-// supplies any definition, projection, proof root or declaration offset.
+// The host supplies storage only. All proof and text decisions are made here.
 pub trait Host: ArgumentStorage {
     fn state(&self, stmt: Cursor) -> State;
-    fn compare(&self, index: usize, thm: bool, s: &State, e: usize, wide: bool) -> Check<()>;
 }
 
-struct Scan<'a> {
+struct Scan<'a, 't> {
+    target: Expected<'t>,
     file: Layout<'a>,
     defs: Vec<Cursor<'a>>,
     proj: Vec<usize>,
@@ -289,7 +289,7 @@ verus! {
 spec fn slots(p:Seq<usize>,thm:bool)->Seq<usize> {
     if thm {p} else {p.push(VAR)}
 }
-spec fn part(s:Scan,thm:bool)->Block {
+spec fn part<'a,'t>(s:Scan<'a,'t>,thm:bool)->Block<'a> {
     if thm {s.file.theorems} else {s.file.terms}
 }
 spec fn proof_bytes(s:Scan)->Seq<u8> {s.file.proofs.0@}
@@ -298,10 +298,11 @@ spec fn body(s:Scan)->Seq<u8> {
     b.subrange(1+reader::width(b[0]),reader::operand(b))
 }
 
-spec fn evidence(s:Scan,thm:bool,n:usize,u:Block,used:usize,out:Seq<usize>)->bool {
+spec fn evidence(s:Scan,i:usize,thm:bool,n:usize,u:Block,used:usize,out:Seq<usize>)->bool {
     exists |st:State,e:usize,params:Seq<usize>|
         params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,thm,
             params,slots(s.proj@,thm),out,e,used)
+            && crate::text::corresponds(s.target,i,thm,st,e,n)
 }
 
 spec fn row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize)->bool {
@@ -310,6 +311,7 @@ spec fn row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usiz
     let d=s.defs@;
     let p=s.proj@;
     &&& i<total && nt>=3 && d.len()==if thm {nt as int}else{i as int}
+    &&& t.target==s.target
     &&& p.len()==d.len()
     &&& signature(part(s,thm),i,thm,n,u)
     &&& reader::declaration(b,if thm {6usize} else {5usize})
@@ -323,7 +325,7 @@ spec fn row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usiz
     &&& if i<3 {
         used==0 && body(s).len()==0 && t.proj@==p.push(VAR)
     } else {
-        evidence(s,thm,n,u,used,t.proj@)
+        evidence(s,i,thm,n,u,used,t.proj@)
     }
 }
 
@@ -340,9 +342,13 @@ spec fn checks(s:Scan,i:usize,nt:usize,total:usize)->bool
     else {exists |t:Scan,n:usize,u:Block,used:usize|
         #[trigger] row(s,t,i,nt,total,n,u,used) && checks(t,(i+1) as usize,nt,total)}
 }
-pub closed spec fn accepted(b:Seq<u8>,nt:usize,nh:usize)->bool {
+pub closed spec fn accepted(b:Seq<u8>,target:Expected)->bool {
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    &&& crate::text::source(target)
+    &&& target.bodies@.len()+3==nt
     &&& nt+nh<=usize::MAX
-    &&& exists |s:Scan| layout(b,nt,nh,s.file) && s.defs@.len()==0 && s.proj@.len()==0
+    &&& exists |s:Scan| s.target==target && layout(b,nt,nh,s.file) && s.defs@.len()==0 && s.proj@.len()==0
         && #[trigger] checks(s,0,nt,(nt+nh) as usize)
 }
 proof fn link(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize)
@@ -356,7 +362,7 @@ proof fn link(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:us
 }
 }
 
-impl<'a> Scan<'a> {
+impl<'a, 't> Scan<'a, 't> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
             r.is_ok() ==> i<total &&
@@ -415,8 +421,7 @@ impl<'a> Scan<'a> {
                 work,
                 host,
             )?;
-            let index = if thm { i - nt } else { i - 3 };
-            host.compare(index, thm, &st, e, n > 2)?;
+            self.target.compare(i, thm, &st, e, n, work)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 let s=*old(self);
@@ -424,7 +429,7 @@ impl<'a> Scan<'a> {
                 assert(stmt.0@==body(s));
                 assert(machine::bound(st,body(s),u.body.0@,s.defs@,thm,params@,
                     slots(p,thm),self.proj@,e,len));
-                assert(evidence(s,thm,n,u,len,self.proj@));
+                assert(evidence(s,i,thm,n,u,len,self.proj@));
             }
             len
         };
@@ -446,7 +451,7 @@ impl<'a> Scan<'a> {
                 assert(body(*old(self)).len()==0);
                 assert(self.proj@==old(self).proj@.push(VAR));
             } else {
-                assert(evidence(*old(self),thm,n,u,used,self.proj@));
+                assert(evidence(*old(self),i,thm,n,u,used,self.proj@));
             }
             link(*old(self),*self,i,nt,total,n,u,used);
         }
@@ -473,27 +478,50 @@ impl<'a> Scan<'a> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> accepted(bytes@,nt,nh),
+    ensures r.is_ok() ==> accepted(bytes@,target),
 ))]
 pub fn verify<'a, H: Host>(
     bytes: &'a [u8],
-    nt: usize,
-    nh: usize,
+    target: Expected,
     host: &H,
     defs: Vec<Cursor<'a>>,
     proj: Vec<usize>,
     work: &mut [usize],
 ) -> Check<()> {
+    let nt = target.names.len();
+    let nh = target.rows.len();
+    if nt < 3 || target.bodies.len() != nt - 3 {
+        return Err(crate::unify::MATCH);
+    }
     let file = open(bytes, nt, nh)?;
+    target.check_source()?;
     if !defs.is_empty() || !proj.is_empty() || nt > usize::MAX - nh {
         return Err(CODE);
     }
     let total = nt + nh;
     let mut fuel = bytes.len() * 64;
-    let mut scan = Scan { file, defs, proj };
+    let mut scan = Scan {
+        target,
+        file,
+        defs,
+        proj,
+    };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(layout(bytes@,nt,nh,scan.file));
+        assert(scan.target==target);
+        assert(target.bodies@.len()+3==nt);
+        assert(nt+nh<=usize::MAX);
+        assert(nt==target.names@.len() && nh==target.rows@.len());
+        if checks(scan,0,nt,total) {
+            assert(exists |s:Scan| s.target==target && layout(bytes@,nt,nh,s.file)
+                && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,total));
+            assert(accepted(bytes@,target));
+        }
+    }
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=total, checks(scan,i,nt,total) ==> accepted(bytes@,nt,nh),
+        invariant i<=total, checks(scan,i,nt,total) ==> accepted(bytes@,target),
         decreases total-i,
     ))]
     while i < total {

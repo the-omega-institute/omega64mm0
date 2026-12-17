@@ -25,8 +25,13 @@ checks the projection or all 64 conclusion bits on that same arena.
 The [file checker](crates/omega64mm0-core/src/file.rs) binds the header,
 both directories, declaration bodies and proof bytes to that ordered chain.
 Acceptance requires at least one theorem and exact exhaustion of every
-section. The CLI provides storage and compares terms with the expected MM0
-text. Text matching and translation of operations still need proofs.
+section. The [expression checker](crates/omega64mm0-core/src/text.rs)
+matches the actual proof handles against the supplied definition bodies,
+hypotheses and conclusions. It checks those expressions against the MM0
+source in declaration order. The CLI fixes the preamble, reconstructs
+the complete specification and compares it with the submitted bytes.
+Signature and theorem label generation and the translation of operations
+still need proofs.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.

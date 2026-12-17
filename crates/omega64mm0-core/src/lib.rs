@@ -8,6 +8,7 @@ pub mod file;
 pub mod machine;
 mod proof;
 pub mod reader;
+pub mod text;
 pub mod unify;
 pub use alu::eval;
 pub use derivation::{binds, check_closed, valid_lane_inputs, Failure, Node, CLOSED};

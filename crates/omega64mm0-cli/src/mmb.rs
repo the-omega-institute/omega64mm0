@@ -7,6 +7,7 @@ type Check<T> = Result<T, &'static str>;
 use omega64mm0_core::conversion;
 #[cfg(test)]
 use omega64mm0_core::conversion::ReductionError;
+#[cfg(test)]
 use omega64mm0_core::conversion::VAR;
 #[cfg(test)]
 use omega64mm0_core::conversion::{App, Entry::*};
@@ -14,9 +15,12 @@ use omega64mm0_core::machine::State;
 use omega64mm0_core::reader::Cursor;
 #[cfg(test)]
 use omega64mm0_core::reader::{BOUNDS, CODE};
+use omega64mm0_core::text::Expected;
+use omega64mm0_core::unify::CAP;
+#[cfg(test)]
+use omega64mm0_core::unify::MATCH;
 #[cfg(test)]
 use omega64mm0_core::unify::{unify, LIMIT};
-use omega64mm0_core::unify::{CAP, MATCH};
 
 #[cfg(test)]
 struct Storage;
@@ -41,6 +45,7 @@ trait Statement {
         fuel: &mut usize,
         work: &mut [usize],
     ) -> Check<usize>;
+    #[cfg(test)]
     fn matches(&self, e: usize, text: &str, names: &[String], wide: bool) -> Check<()>;
 }
 
@@ -80,47 +85,16 @@ impl Statement for State {
         self.execute(p, defs, thm, fuel, work, &Storage)
     }
 
-    // Compare prefix expressions without expanding shared DAGs to strings.
-    // verus-boundary 616c3cd24fecc5ccea18869faae0a0ca5f3897c6f5d3f4cd97b8874ba33e08df Compares prefix tokens including projection variables against bound declaration bodies.
+    #[cfg(test)]
     fn matches(&self, e: usize, text: &str, names: &[String], wide: bool) -> Check<()> {
-        let mut words = text.split_ascii_whitespace();
-        let mut pending = vec![Some(e)];
-        while let Some(next) = pending.pop() {
-            let Some(i) = next else {
-                if words.next() != Some(")") {
-                    return Err(MATCH);
-                }
-                continue;
-            };
-            let x = &self.arena[i];
-            if x.id == VAR {
-                let var = if wide {
-                    format!("b{i}")
-                } else if i == 0 {
-                    "f".into()
-                } else {
-                    "t".into()
-                };
-                if words.next() != Some(var.as_str()) {
-                    return Err(MATCH);
-                }
-            } else {
-                if !x.args.is_empty() {
-                    if words.next() != Some("(") {
-                        return Err(MATCH);
-                    }
-                    pending.push(None);
-                }
-                if words.next() != Some(&names[x.id]) {
-                    return Err(MATCH);
-                }
-                pending.extend(x.args.iter().rev().copied().map(Some));
-            }
-        }
-        if words.next().is_some() {
-            return Err(MATCH);
-        }
-        Ok(())
+        omega64mm0_core::text::matches(
+            &self.arena,
+            e,
+            Cursor(text.as_bytes()),
+            &views(names),
+            if wide { 64 } else { 2 },
+            &mut [0; 128],
+        )
     }
 }
 
@@ -138,31 +112,36 @@ impl omega64mm0_core::file::Host for Target {
         st.reserve_buffers(stmt);
         st
     }
-
-    // verus-boundary 82d1b8a201cb48a9dfb3b4b0a6b22a2e457808a0b9e8af46b69703e8c01df57b Rejects a mismatch between the actual term handles and expected MM0 declarations.
-    fn compare(&self, index: usize, thm: bool, st: &State, e: usize, wide: bool) -> Check<()> {
-        if thm {
-            st.matches(st.hyp.ok_or(MATCH)?, &self.hyp, &self.names, false)?;
-            st.matches(e, self.rows.get(index).ok_or(MATCH)?, &self.names, false)
-        } else {
-            st.matches(e, self.bodies.get(index).ok_or(MATCH)?, &self.names, wide)
-        }
-    }
 }
 
-// verus-boundary 5ad3343c170072a64c5333b3020ca034b01f27b9c7d27d5335178b33ab61c953 Supplies fixed target counts and empty buffers to the core file checker.
+// verus-boundary 61ce8160d43bc75107819067997671d3de7f3546a962ade2e2f2840e1c9cb243 Borrows the ordered target bytes without tokenization.
+fn views(strings: &[String]) -> Vec<Cursor<'_>> {
+    strings.iter().map(|s| Cursor(s.as_bytes())).collect()
+}
+
+// verus-boundary 33bd1fe06ca8ec7705f632f30cf0085096cc75723f5c67b133d988b3dd83f087 Supplies the reconstructed target bytes and empty buffers for core verification.
 pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
-    let nt = target.names.len();
-    if nt < 3 || target.bodies.len() != nt - 3 {
-        return Err(MATCH);
-    }
+    let names = views(&target.names);
+    let bodies = views(&target.bodies);
+    let rows = views(&target.rows);
+    let preamble = include_str!("../../../spec/selectors.mm0")
+        .split_once("def low")
+        .ok_or("invalid MM0 preamble")?
+        .0;
+    let expected = Expected {
+        source: Cursor(target.text.as_bytes()),
+        preamble: Cursor(preamble.as_bytes()),
+        names: &names,
+        bodies: &bodies,
+        rows: &rows,
+        hyp: Cursor(target.hyp.as_bytes()),
+    };
     omega64mm0_core::file::verify(
         bytes,
-        nt,
-        target.rows.len(),
+        expected,
         target,
-        Vec::with_capacity(nt),
-        Vec::with_capacity(nt),
+        Vec::with_capacity(names.len()),
+        Vec::with_capacity(names.len()),
         &mut vec![0; CAP],
     )
 }
@@ -194,8 +173,15 @@ mod tests {
             names: ["ok", "bad", "board", "low"].map(String::from).to_vec(),
             bodies: vec!["f".into()],
             rows: vec![board.clone()],
+            text: {
+                let preamble = include_str!("../../../spec/selectors.mm0")
+                    .split_once("def low")
+                    .unwrap()
+                    .0;
+                let term = &board[2..board.len() - 2];
+                format!("{preamble}def low (f _t: bit): bit = $ f $;\ntheorem test: $ {term} $ > $ {term} $;\n")
+            },
             hyp: board,
-            text: String::new(),
         };
         let mut b = b"MM0B\x01\x02\0\0".to_vec();
         for word in [4u32, 1, 48, 648, 725, 0, 0, 0, 4, 0] {
@@ -226,6 +212,18 @@ mod tests {
         b.extend([0x12; 63]);
         b.extend([0x50, 2, 0x16, 0x52, 1, 0, 0, 0, 0, 0, 0]);
         assert_eq!(verify(&target, &b), Ok(()));
+        let source = target.text.clone();
+        for text in [
+            source.replace("$ f $", "$ t $"),
+            source.replace("def low", "def high"),
+            source.replacen("board ok", "board bad", 1),
+            source.replace(" > $ board ok", " > $ board bad"),
+            format!("{source}theorem extra: $ ok $;\n"),
+        ] {
+            target.text = text;
+            assert_eq!(verify(&target, &b), Err(MATCH));
+        }
+        target.text = source;
         // All four term declarations are valid but no theorem is left.
         let mut empty = b[..648].to_vec();
         empty[12..16].copy_from_slice(&0u32.to_le_bytes());
@@ -245,6 +243,12 @@ mod tests {
             assert!(verify(&target, &corrupt).is_err(), "byte {i}");
             assert!(verify(&target, &b[..i]).is_err(), "length {i}");
         }
+        target.rows[0].insert(1, ' ');
+        assert_eq!(verify(&target, &b), Err(MATCH));
+        target.rows[0].remove(1);
+        target.hyp = target.hyp.replacen("ok", "bad", 1);
+        assert_eq!(verify(&target, &b), Err(MATCH));
+        target.hyp = target.rows[0].clone();
         target.bodies[0] = "t".into();
         assert_eq!(verify(&target, &b), Err(MATCH));
         target.bodies[0] = "f".into();
@@ -340,6 +344,35 @@ mod tests {
             State::default().run(Cursor(&[0x52, 64, 0]), &defs, false, &mut 3, &mut [0; 80]),
             Err("MMB stale reference")
         );
+    }
+
+    #[test]
+    fn prefix_text_must_match_order_and_every_byte() {
+        let names = ["ok", "bad", "board", "low", "lower"].map(str::to_string);
+        let mut st = State::default();
+        st.begin(5, false).unwrap();
+        st.stack.extend([Expr(0), Expr(1)]);
+        st.apply(3, 5).unwrap();
+        st.stack.extend([Expr(1), Expr(0)]);
+        st.apply(4, 5).unwrap();
+        st.apply(3, 5).unwrap();
+        let valid = "( low ( low f t ) ( lower t f ) )";
+        assert_eq!(st.matches(4, valid, &names, false), Ok(()));
+        for changed in [
+            valid.replace("lower", "low"),
+            valid.replace("f t", "t f"),
+            valid.replace("t f", "t  f"),
+            valid.replace("f t", "f\tt"),
+            format!("{valid} t"),
+            format!("{valid} "),
+            valid[..valid.len() - 2].into(),
+        ] {
+            assert_eq!(
+                st.matches(4, &changed, &names, false),
+                Err(MATCH),
+                "{changed:?}"
+            );
+        }
     }
 
     #[test]
