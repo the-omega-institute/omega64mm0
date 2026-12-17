@@ -782,6 +782,7 @@ fn changed_target_cannot_reuse_a_proof() {
         ("meet00 ok bad", "meet00 bad ok"),
         ("board ok", "board bad"),
         ("example:", "low:"),
+        ("example:", "_:"),
         ("example:", "abc_witness:"),
         ("example:", "abc_sound:"),
         ("theorem example", "axiom example"),
@@ -795,6 +796,8 @@ fn changed_target_cannot_reuse_a_proof() {
             "{from} => {to}"
         );
     }
+    let legal = target.replacen("example:", "__:", 1);
+    assert_eq!(verify_strict(GENESIS, legal.as_bytes(), &bytes), Ok(1));
     for tail in ["axiom hidden: $ ok $;\n", "\n", "-- trailing\n"] {
         assert!(verify_strict(GENESIS, format!("{target}{tail}").as_bytes(), &bytes).is_err());
     }

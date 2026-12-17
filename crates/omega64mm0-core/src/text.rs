@@ -499,7 +499,7 @@ spec fn letter(c:u8)->bool {
     65<=c<=90 || 97<=c<=122 || c==95
 }
 spec fn identifier(s:Seq<u8>)->bool {
-    &&& s.len()>0 && letter(s[0])
+    &&& s.len()>0 && letter(s[0]) && s!=b"_"@
     &&& forall |j:int| 1<=j<s.len() ==> letter(#[trigger] s[j]) || 48<=s[j]<=57
     &&& s!=OK@ && s!=BAD@ && s!=BOARD@ && s!=b"prop"@ && s!=b"bit"@
     &&& s!=b"f"@ && s!=b"t"@
@@ -817,6 +817,7 @@ fn check_identifier(s: &[u8]) -> Check<()> {
     if s[0] == b'b' && !another_letter {
         return Err(MATCH);
     }
+    distinct(s, b"_", false)?;
     distinct(s, &OK, false)?;
     distinct(s, &BAD, false)?;
     distinct(s, &BOARD, false)?;

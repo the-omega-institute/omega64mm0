@@ -17,7 +17,8 @@ A suffix may declare binary bit definitions followed by at least one theorem.
 Definitions may reference only earlier terms. The checker consumes the exact
 prefix, canonical spaces and line breaks and the complete proof stream.
 Identifiers use ASCII letters, underscores and digits subject to the profile's
-reserved names and formal binding rules. A name ending in `_witness` opens a
+reserved names and formal binding rules. A lone underscore is an anonymous
+placeholder and cannot name a declaration. A name ending in `_witness` opens a
 pair. The corresponding `_sound` must close it before the next witness.
 Unpaired names without these suffixes are legal, as in the original profile.
 
