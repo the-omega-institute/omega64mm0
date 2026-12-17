@@ -944,16 +944,11 @@ proof fn same_expression(x:Seq<u8>,y:Seq<u8>,r:Seq<u8>,s:Seq<u8>)
 {
     body_delimiter(x);
     body_delimiter(y);
-    let a=interior(x)+seq![32u8];
-    let b=interior(y)+seq![32u8];
     let t=seq![59u8,10u8]+r;
     let u=seq![59u8,10u8]+s;
-    assert(free(a,36) && free(b,36));
-    assert(ext_equal(a+(seq![36u8]+t),interior(x)+(seq![32u8,36u8,59u8,10u8]+r)));
-    assert(ext_equal(b+(seq![36u8]+u),interior(y)+(seq![32u8,36u8,59u8,10u8]+s)));
-    split(a,b,36,t,u);
-    assert(ext_equal(a.take(a.len()-1),interior(x)));
-    assert(ext_equal(b.take(b.len()-1),interior(y)));
+    assert(ext_equal(interior(x)+(seq![32u8,36u8]+t),interior(x)+(seq![32u8,36u8,59u8,10u8]+r)));
+    assert(ext_equal(interior(y)+(seq![32u8,36u8]+u),interior(y)+(seq![32u8,36u8,59u8,10u8]+s)));
+    split_dollar(interior(x),interior(y),t,u);
     assert(ext_equal(t.skip(2),r));
     assert(ext_equal(u.skip(2),s));
 }
@@ -1125,7 +1120,6 @@ proof fn cut_prefix(t:Expected,i:int,b:Seq<u8>)
     ensures ({
         let k=b.len()+GENESIS@.len()-t.source.0@.len();
         &&& 0<=k<=b.len() && prefix_lines(t,i,b.take(k))
-        &&& lines(t,126,b.skip(k))
     }),
     decreases 125-i,
 {
@@ -1134,8 +1128,6 @@ proof fn cut_prefix(t:Expected,i:int,b:Seq<u8>)
     let a=r.len()+GENESIS@.len()-t.source.0@.len();
     if i<125 {cut_prefix(t,i+1,r);}
     else {assert(a==0 && prefix_lines(t,126,r.take(a)));}
-    assert(ext_equal(b.skip(k),r.skip(a)));
-    if i==125 {assert(ext_equal(r.skip(a),r));}
     let p=r.take(a);
     assert(ext_equal(b.take(k),start(t,i)+(l+(seq![36u8,32u8]+(content(t,i)+(seq![32u8,36u8,59u8,10u8]+p))))));
     assert(entry(t,i,b.take(k),l,p));
@@ -1192,6 +1184,22 @@ pub closed spec fn remaining(t:Expected,k:int,b:Seq<u8>)->bool {
     lines(t,126+k,b)
 }
 
+proof fn after_prefix(t:Expected,i:int,b:Seq<u8>)
+    requires canonical_text(t),0<=i<=125,lines(t,i,b),
+    ensures ({
+        let k=b.len()+GENESIS@.len()-t.source.0@.len();
+        &&& 0<=k<=b.len() && lines(t,126,b.skip(k))
+    }),
+    decreases 125-i,
+{
+    let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
+    let k=b.len()+GENESIS@.len()-t.source.0@.len();
+    let a=r.len()+GENESIS@.len()-t.source.0@.len();
+    if i<125 {after_prefix(t,i+1,r);}
+    else {assert(a==0);assert(ext_equal(r.skip(a),r));}
+    assert(ext_equal(b.skip(k),r.skip(a)));
+}
+
 pub proof fn begin_rows(t:Expected)
     requires canonical_text(t),
     ensures remaining(t,0,t.source.0@.skip(GENESIS@.len() as int)),
@@ -1199,7 +1207,7 @@ pub proof fn begin_rows(t:Expected)
 {
     let n=preamble().len() as int;
     let b=t.source.0@.skip(n);
-    cut_prefix(t,0,b);
+    after_prefix(t,0,b);
     assert(ext_equal(b.skip(GENESIS@.len()-n),t.source.0@.skip(GENESIS@.len() as int)));
 }
 
