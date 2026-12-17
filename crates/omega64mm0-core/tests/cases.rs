@@ -13,6 +13,48 @@ fn literal(op: u64, x: u64, y: u64, z: u64, out: u64) -> Result<(), Failure> {
 }
 
 #[test]
+fn complete_word_columns_and_flags() {
+    use omega64mm0_core::conversion::word;
+    for n in 0..=64 {
+        let mask = ((1u128 << n) - 1) as u64;
+        for (x, y) in [
+            (mask, 1),
+            (0, mask),
+            (mask, mask),
+            (mask, !mask),
+            (1 << 63, mask),
+        ] {
+            for sub in [false, true] {
+                let trace = word(x, y, sub);
+                let (v, top) = if sub {
+                    x.overflowing_sub(y)
+                } else {
+                    x.overflowing_add(y)
+                };
+                assert_eq!((trace.value, trace.overflow), (v, top));
+                let mut flag = 0;
+                for j in 0..64 {
+                    let a = x >> j & 1;
+                    let b = y >> j & 1;
+                    let suffix = (a << 2) | (b << 1) | flag;
+                    flag = if sub {
+                        u64::from(a < b + flag)
+                    } else {
+                        (a + b + flag) / 2
+                    };
+                    assert_eq!(
+                        trace.position(j),
+                        Some((suffix as u8, ((v >> j & 1) * 2 + flag) as usize))
+                    );
+                }
+                assert_eq!(trace.position(64), None);
+                assert_eq!(trace.position(u32::MAX), None);
+            }
+        }
+    }
+}
+
+#[test]
 fn every_closed_rule_requires_its_own_conclusion() {
     let max = u64::MAX;
     let examples = [

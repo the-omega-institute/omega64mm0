@@ -2,10 +2,19 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 mod alu;
+mod board;
+pub mod conversion;
 mod derivation;
+pub mod file;
+pub mod input;
+pub mod machine;
 mod proof;
+pub mod reader;
+pub mod text;
+pub mod unify;
+mod witness;
 pub use alu::eval;
-pub use derivation::{check_closed, Failure, Node, CLOSED};
+pub use derivation::{binds, check_closed, valid_lane_inputs, Failure, Node, CLOSED};
 pub use proof::{verify, Goal, MAGIC};
 
 pub const OPS: [&str; 33] = [

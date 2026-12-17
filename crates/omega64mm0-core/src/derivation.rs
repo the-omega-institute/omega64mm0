@@ -107,6 +107,13 @@ pub open spec fn updated(g: Goal, i: u32) -> bool {
     lane(g.out,i) == next_digit(g,i) && lane(g.out,i) <= 511
 }
 
+pub open spec fn lane_domain(g: Goal) -> bool {
+    g.y < 0x1000000000000000 && g.z < 0x1000000000000000
+    && (forall |i:u32| i<6 ==> #[trigger] legal(g,i))
+    && ((exists |i:u32| i<6 && #[trigger] lacks(g,i))
+        || (forall |i:u32| i<6 ==> #[trigger] next_digit(g,i) <= 511))
+}
+
 pub open spec fn lanes(g: Goal) -> bool {
     g.y < 0x1000000000000000 && g.z < 0x1000000000000000
     && (forall |i:u32| i<6 ==> #[trigger] legal(g,i))
@@ -344,16 +351,313 @@ pub proof fn radix_four(a: Goal, b: Goal, both: Goal, w: u64)
 pub proof fn binary_blocks(language: Goal, w: u64)
     requires w < 64, meaning(language), language.op == 19,
     ensures
+        ((language.out >> w) & 1 == 1) == (w & (w >> 1) == 0),
         (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1) == (w == 21 || w == 42),
         (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1 && w/8 > w%8) == (w == 42),
         (w/8 + w%8 == 7 && (language.out >> w) & 1 == 1 && w/8 < w%8) == (w == 21),
 {
     reveal(meaning);
     assert(at(language,w));
+    assert((w%4 != 3 && (w/2)%4 != 3 && (w/4)%4 != 3 &&
+        (w/8)%4 != 3 && w/16 != 3) == (w & (w>>1)==0))
+        by(bit_vector) requires w<64;
     assert((w/8 + w%8 == 7 &&
         w%4 != 3 && (w/2)%4 != 3 && (w/4)%4 != 3 &&
         (w/8)%4 != 3 && w/16 != 3) == (w == 21 || w == 42))
         by(bit_vector) requires w < 64;
+}
+
+// The semantic part of check_closed's success contract. Only the input
+// graph fixes the instructions. No result masks occur in the graph spec.
+pub open spec fn established(p: Seq<Node>, d: Seq<Goal>) -> bool {
+    &&& p.len() == d.len()
+    &&& forall |j:int| 0 <= j < p.len() ==>
+        d[j].op == (#[trigger] p[j]).op && inputs(d,j,p[j])
+        && arity(d[j],p[j].refs) && meaning(d[j])
+}
+
+// Both readers establish this fragment. Unrelated rows (including the
+// intervening count in the shifted example) supply no mathematical facts.
+pub open spec fn boards(p:Seq<Node>,d:Seq<Goal>)->bool {
+    &&& p.len()==d.len()
+    &&& forall |j:int| 0<=j<p.len() ==> ({
+        let n=#[trigger] p[j];
+        &&& n.op==d[j].op && inputs(d,j,n) && arity(d[j],n.refs)
+        &&& crate::board::covered(n.op) ==> meaning(d[j])
+    })
+}
+
+pub open spec fn literal(n: Node, op: u64, x: u64, y: u64) -> bool {
+    n.op == op && n.refs == 0 && n.x == x && n.y == y && n.z == 0
+}
+
+pub open spec fn pair(n: Node, op: u64, left: int, right: int) -> bool {
+    n.op == op && n.refs == 3 && n.x == left && n.y == right && n.z == 0
+}
+
+pub open spec fn member(d: Seq<Goal>, i: int, w: u64) -> bool {
+    ((d[i].out >> w) & 1) == 1
+}
+
+// Eliminate one verified plane, intersection or union at any address.
+// The edge case reads the output of the named predecessor, not a literal
+// of equal value. Substitution is justified by inputs and the prefix bound.
+proof fn board_step(p: Seq<Node>, d: Seq<Goal>, i: int, w: u64)
+    requires boards(p,d), 0 <= i < p.len(), w < 64,
+        p[i].op==15 || p[i].op==21 || p[i].op==26,
+    ensures
+        p[i].op == 15 && p[i].refs == 0 ==>
+            (member(d,i,w) == (w & p[i].x == p[i].y)),
+        p[i].op == 21 && p[i].refs == 3 ==>
+            (member(d,i,w) == (member(d,p[i].x as int,w) && member(d,p[i].y as int,w))),
+        p[i].op == 26 && p[i].refs == 3 ==>
+            (member(d,i,w) == (member(d,p[i].x as int,w) || member(d,p[i].y as int,w))),
+{
+    reveal(meaning);
+    let g = d[i];
+    let n = p[i];
+    assert(inputs(d,i,n) && meaning(g));
+    let refs=n.refs;
+    assert((refs == 0 ==> refs & 1 == 0 && refs & 2 == 0) &&
+        (refs == 3 ==> refs & 1 != 0 && refs & 2 != 0)) by(bit_vector);
+    if n.op == 15 {
+        assert(at(g,w));
+    } else if (n.op == 21 || n.op == 26) && n.refs == 3 {
+        let x=g.x;
+        let y=g.y;
+        assert(n.x < i && n.y < i);
+        assert(x == d[n.x as int].out && y == d[n.y as int].out);
+        assert((((x & y) >> w) & 1 == 1) == (((x >> w) & 1 == 1) && ((y >> w) & 1 == 1)))
+            by(bit_vector);
+        assert((((x | y) >> w) & 1 == 1) == (((x >> w) & 1 == 1) || ((y >> w) & 1 == 1)))
+            by(bit_vector);
+    }
+}
+
+// The eleven rows beginning at 49 in the science program. The origin is
+// arbitrary so that a standalone, renumbered subprogram has the same proof.
+pub open spec fn interleaved_graph(p: Seq<Node>, k: int) -> bool {
+    &&& 0 <= k && k+11 <= p.len()
+    &&& literal(p[k],15,1,0)
+    &&& literal(p[k+1],15,2,2)
+    &&& literal(p[k+2],15,4,0)
+    &&& literal(p[k+3],15,8,8)
+    &&& literal(p[k+4],15,16,0)
+    &&& literal(p[k+5],15,32,32)
+    &&& pair(p[k+6],21,k,k+2)
+    &&& pair(p[k+7],21,k+6,k+4)
+    &&& pair(p[k+8],21,k+1,k+3)
+    &&& pair(p[k+9],21,k+8,k+5)
+    &&& pair(p[k+10],21,k+7,k+9)
+}
+
+pub proof fn interleaved_rows(p: Seq<Node>, d: Seq<Goal>, k: int, w: u64)
+    requires boards(p,d), interleaved_graph(p,k), w < 64,
+    ensures
+        member(d,k+7,w) == (w & 21 == 0),
+        member(d,k+9,w) == (w & 42 == 42),
+        member(d,k+10,w) == (w % 4 == 2 && w/4 % 4 == 2 && w/16 == 2),
+        member(d,k+10,w) == (w == 42),
+{
+    board_step(p,d,k+0,w);
+    board_step(p,d,k+1,w);
+    board_step(p,d,k+2,w);
+    board_step(p,d,k+3,w);
+    board_step(p,d,k+4,w);
+    board_step(p,d,k+5,w);
+    board_step(p,d,k+6,w);
+    board_step(p,d,k+7,w);
+    board_step(p,d,k+8,w);
+    board_step(p,d,k+9,w);
+    board_step(p,d,k+10,w);
+    assert((w & 1 == 0 && w & 4 == 0 && w & 16 == 0) == (w & 21 == 0)) by(bit_vector);
+    assert((w & 2 == 2 && w & 8 == 8 && w & 32 == 32) == (w & 42 == 42)) by(bit_vector);
+    assert((w & 21 == 0 && w & 42 == 42) == (w == 42)) by(bit_vector) requires w<64;
+    assert((w % 4 == 2 && w/4 % 4 == 2 && w/16 == 2) == (w == 42)) by(bit_vector);
+}
+
+// The complement and No11 rows are sufficient to determine the two
+// survivors without assuming a direction or a result for the other graph.
+pub open spec fn complement_graph(p: Seq<Node>, k: int) -> bool {
+    &&& 0 <= k && k+13 <= p.len()
+    &&& literal(p[k],15,9,1)
+    &&& literal(p[k+1],15,9,8)
+    &&& pair(p[k+2],26,k,k+1)
+    &&& literal(p[k+3],15,18,2)
+    &&& literal(p[k+4],15,18,16)
+    &&& pair(p[k+5],26,k+3,k+4)
+    &&& literal(p[k+6],15,36,4)
+    &&& literal(p[k+7],15,36,32)
+    &&& pair(p[k+8],26,k+6,k+7)
+    &&& pair(p[k+9],21,k+2,k+5)
+    &&& pair(p[k+10],21,k+9,k+8)
+    &&& literal(p[k+11],19,0,0)
+    &&& pair(p[k+12],21,k+10,k+11)
+}
+
+pub proof fn complement_rows(p: Seq<Node>, d: Seq<Goal>, k: int, w: u64)
+    requires boards(p,d), complement_graph(p,k), w < 64,
+    ensures
+        member(d,k+10,w) == (w/8 + w%8 == 7),
+        member(d,k+12,w) == (w/8 + w%8 == 7 && w & (w>>1)==0),
+        member(d,k+12,w) == (w == 21 || w == 42),
+{
+    board_step(p,d,k+0,w);
+    board_step(p,d,k+1,w);
+    board_step(p,d,k+2,w);
+    board_step(p,d,k+3,w);
+    board_step(p,d,k+4,w);
+    board_step(p,d,k+5,w);
+    board_step(p,d,k+6,w);
+    board_step(p,d,k+7,w);
+    board_step(p,d,k+8,w);
+    board_step(p,d,k+9,w);
+    board_step(p,d,k+10,w);
+    binary_blocks(d[k+11],w);
+    board_step(p,d,k+12,w);
+    assert(((w & 9 == 1 || w & 9 == 8) &&
+        (w & 18 == 2 || w & 18 == 16) &&
+        (w & 36 == 4 || w & 36 == 32)) == (w/8 + w%8 == 7))
+        by(bit_vector) requires w<64;
+}
+
+// Row 74 takes the forward branch. The extended example uses 79 and
+// 80 for the reverse branch, still pointing at the undirected row 72.
+pub open spec fn directed_graph(p:Seq<Node>,k:int,j:int)->bool {
+    &&& complement_graph(p,k)
+    &&& k+13 <= j && j+1 < p.len()
+    &&& literal(p[j],15,32,32) || literal(p[j],15,32,0)
+    &&& pair(p[j+1],21,k+12,j)
+}
+
+pub proof fn directed_rows(p: Seq<Node>, d: Seq<Goal>, k: int, j: int, w: u64)
+    requires boards(p,d), directed_graph(p,k,j), w < 64,
+    ensures
+        member(d,j+1,w) == (member(d,k+12,w) &&
+            (if p[j].y == 32 { w/8 > w%8 } else { w/8 < w%8 })),
+        member(d,j+1,w) == (if p[j].y == 32 { w == 42 } else { w == 21 }),
+{
+    complement_rows(p,d,k,w);
+    board_step(p,d,j,w);
+    board_step(p,d,j+1,w);
+    assert(w/8 + w%8 == 7 ==> ((w & 32 == 32) == (w/8 > w%8))
+        && ((w & 32 == 0) == (w/8 < w%8))) by(bit_vector) requires w<64;
+    assert((w == 21 || w == 42) ==>
+        ((w & 32 == 32) == (w == 42)) && ((w & 32 == 0) == (w == 21))) by(bit_vector);
+}
+
+// Equality of all 64 membership decisions determines the whole word.
+proof fn matching_suffix(d: Seq<Goal>, i: int, mask: u64, w: u64)
+    requires 0 <= i < d.len(), w < 64,
+        forall |v:u64| v < 64 ==> (#[trigger] member(d,i,v) == (mask >> v & 1 == 1)),
+    ensures d[i].out >> w == mask >> w,
+    decreases 64-w,
+{
+    let a=d[i].out;
+    assert(member(d,i,w) == (mask >> w & 1 == 1));
+    if w < 63 {
+        matching_suffix(d,i,mask,(w+1) as u64);
+        assert(a >> w == mask >> w) by(bit_vector)
+            requires w<63, a >> (w+1) == mask >> (w+1),
+                (a >> w & 1 == 1) == (mask >> w & 1 == 1);
+    } else {
+        assert(a >> w == mask >> w) by(bit_vector)
+            requires w==63, (a >> w & 1 == 1) == (mask >> w & 1 == 1);
+    }
+}
+
+pub(crate) proof fn exact_mask(d: Seq<Goal>, i: int, mask: u64)
+    requires 0 <= i < d.len(),
+        forall |v:u64| v < 64 ==> (#[trigger] member(d,i,v) == (mask >> v & 1 == 1)),
+    ensures d[i].out == mask,
+{
+    matching_suffix(d,i,mask,0);
+    let a=d[i].out;
+    assert(a==mask) by(bit_vector) requires a >> 0 == mask >> 0;
+}
+
+pub proof fn interleaved_mask(p: Seq<Node>, d: Seq<Goal>, k: int)
+    requires boards(p,d), interleaved_graph(p,k),
+    ensures d[k+10].out == 1u64 << 42,
+{
+    assert forall |w:u64| w<64 implies
+        (#[trigger] member(d,k+10,w) == ((1u64 << 42) >> w & 1 == 1)) by {
+        interleaved_rows(p,d,k,w);
+        assert(((1u64 << 42) >> w & 1 == 1) == (w==42)) by(bit_vector);
+    }
+    exact_mask(d,k+10,1u64 << 42);
+}
+
+pub proof fn complement_mask(p: Seq<Node>, d: Seq<Goal>, k: int)
+    requires boards(p,d), complement_graph(p,k),
+    ensures d[k+12].out == ((1u64 << 21) | (1u64 << 42)),
+{
+    let mask=(1u64 << 21) | (1u64 << 42);
+    assert forall |w:u64| w<64 implies
+        (#[trigger] member(d,k+12,w) == (mask >> w & 1 == 1)) by {
+        complement_rows(p,d,k,w);
+        assert((mask >> w & 1 == 1) == (w==21 || w==42)) by(bit_vector)
+            requires mask==((1u64 << 21) | (1u64 << 42));
+    }
+    exact_mask(d,k+12,mask);
+}
+
+pub proof fn directed_mask(p: Seq<Node>, d: Seq<Goal>, k: int, j: int)
+    requires boards(p,d), directed_graph(p,k,j),
+    ensures d[j+1].out == (if p[j].y == 32 {1u64 << 42} else {1u64 << 21}),
+{
+    let forward=p[j].y == 32;
+    let mask=if forward {1u64 << 42} else {1u64 << 21};
+    assert forall |w:u64| w<64 implies
+        (#[trigger] member(d,j+1,w) == (mask >> w & 1 == 1)) by {
+        directed_rows(p,d,k,j,w);
+        assert((mask >> w & 1 == 1) == (if forward {w==42} else {w==21})) by(bit_vector)
+            requires mask==(if forward {1u64 << 42} else {1u64 << 21});
+    }
+    exact_mask(d,j+1,mask);
+}
+
+// Rows 40..46 of the original and weakened programs. The intervening
+// count is not a premise. Reading only the last row loses the extra cell.
+pub open spec fn shifted_graph(p:Seq<Node>,k:int)->bool {
+    &&& 0 <= k && k+7 <= p.len()
+    &&& literal(p[k],15,21,0)
+    &&& literal(p[k+1],15,42,42) || literal(p[k+1],15,40,40)
+    &&& pair(p[k+2],21,k,k+1)
+    &&& literal(p[k+3],19,0,0)
+    &&& pair(p[k+5],21,k+2,k+3)
+    &&& p[k+6].op == 29 && p[k+6].refs == 1 && p[k+6].x == k+5
+    &&& p[k+6].y == 42 && p[k+6].z == 0
+}
+
+pub proof fn shifted_counterexample(p: Seq<Node>, d: Seq<Goal>, k: int)
+    requires boards(p,d), shifted_graph(p,k),
+    ensures
+        d[k+5].out == (if p[k+1].x==42 {1u64 << 42} else {(1u64 << 40) | (1u64 << 42)}),
+        d[k+6].out == 1,
+{
+    let x=p[k+1].x;
+    let mask=if x==42 {1u64 << 42} else {(1u64 << 40) | (1u64 << 42)};
+    assert forall |w:u64| w<64 implies
+        (#[trigger] member(d,k+5,w) == (mask >> w & 1 == 1)) by {
+        board_step(p,d,k,w);
+        board_step(p,d,k+1,w);
+        board_step(p,d,k+2,w);
+        board_step(p,d,k+5,w);
+        reveal(meaning);
+        assert(at(d[k+3],w));
+        assert((w & 21 == 0 && w & x == x && w%4 != 3 && (w/2)%4 != 3
+            && (w/4)%4 != 3 && (w/8)%4 != 3 && w/16 != 3) == (mask >> w & 1 == 1))
+            by(bit_vector) requires w<64, x==40 || x==42,
+            mask==(if x==42 {1u64 << 42} else {(1u64 << 40) | (1u64 << 42)});
+    }
+    exact_mask(d,k+5,mask);
+    reveal(meaning);
+    let n=p[k+6];
+    assert(inputs(d,k+6,n) && meaning(d[k+6]));
+    assert(1u64 & 1 != 0 && 1u64 & 2 == 0) by(bit_vector);
+    assert(mask >> 42 == 1) by(bit_vector)
+        requires mask==(if x==42 {1u64 << 42} else {(1u64 << 40) | (1u64 << 42)});
 }
 }
 
@@ -370,6 +674,21 @@ fn resolves(goals: &[Goal], i: usize, edge: bool, raw: u64, value: u64) -> bool 
     } else {
         raw == value
     }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok == (i<goals.len() && node.op==goals@[i as int].op &&
+        node.refs<8 && inputs(goals@,i as int,*node)),
+))]
+pub fn binds(goals: &[Goal], i: usize, node: &Node) -> bool {
+    if i >= goals.len() || node.refs >= 8 {
+        return false;
+    }
+    let g = &goals[i];
+    node.op == g.op
+        && resolves(goals, i, node.refs & 1 != 0, node.x, g.x)
+        && resolves(goals, i, node.refs & 2 != 0, node.y, g.y)
+        && resolves(goals, i, node.refs & 4 != 0, node.z, g.z)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
@@ -416,9 +735,9 @@ fn points(g: &Goal) -> bool {
 // Check all digits for admissibility even after a miss. Only a global
 // hit is subject to the output overflow test.
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
-    ensures ok ==> lanes(*g),
+    ensures ok ==> lane_domain(*g), ok && check_output ==> lanes(*g),
 ))]
-fn step(g: &Goal) -> bool {
+fn step(g: &Goal, check_output: bool) -> bool {
     if g.y >= 0x1000000000000000 || g.z >= 0x1000000000000000 {
         return false;
     }
@@ -456,11 +775,17 @@ fn step(g: &Goal) -> bool {
         }
         lane += 1;
     }
+    if !miss && !bounded {
+        return false;
+    }
+    if !check_output {
+        return true;
+    }
     if g.op == 8 {
         if miss {
             g.out == 0
         } else {
-            bounded && g.out == 1
+            g.out == 1
         }
     } else if miss {
         g.out == g.x
@@ -469,11 +794,27 @@ fn step(g: &Goal) -> bool {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok ==> lane_domain(Goal{op:7,x,y,z,out:0}),
+))]
+pub fn valid_lane_inputs(x: u64, y: u64, z: u64) -> bool {
+    step(
+        &Goal {
+            op: 7,
+            x,
+            y,
+            z,
+            out: 0,
+        },
+        false,
+    )
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires n<=64, base>=2, target<base,
     ensures r<=n, r==digits(original, base, n as int, target),
 ))]
-fn occurrences(original: u64, base: u64, n: u64, target: u64) -> u64 {
+pub(crate) fn occurrences(original: u64, base: u64, n: u64, target: u64) -> u64 {
     let mut w = original;
     let mut count = 0;
     let mut i = 0;
@@ -642,6 +983,22 @@ fn component(g: &Goal) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok == arity(*g, refs),
+))]
+pub(crate) fn canonical(g: &Goal, refs: u64) -> bool {
+    if refs > 7 || g.op == 0 || g.op > 33 {
+        return false;
+    }
+    let (x, y, z) = (g.x, g.y, g.z);
+    match g.op {
+        19 => refs == 0 && x == 0 && y == 0 && z == 0,
+        1..=4 | 6 | 17 | 18 | 20 | 32 => refs < 2 && y == 0 && z == 0,
+        7 | 8 | 10 | 13 | 33 => true,
+        _ => refs < 4 && z == 0,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     ensures ok ==> arity(*g, refs) && meaning(*g),
         ok && g.op==22 ==> g.out == ((g.x as int + g.y as int) % 0x10000000000000000) as u64,
         ok && g.op==21 ==> g.out == (g.x & g.y),
@@ -650,17 +1007,8 @@ fn component(g: &Goal) -> bool {
 fn rule(g: &Goal, refs: u64) -> bool {
     #[cfg(verus_keep_ghost)]
     proof! { reveal(meaning); }
-    if refs > 7 {
-        return false;
-    }
     let (x, y, z, v) = (g.x, g.y, g.z, g.out);
-    let canonical = match g.op {
-        19 => refs == 0 && x == 0 && y == 0 && z == 0,
-        1..=4 | 6 | 17 | 18 | 20 | 32 => refs < 2 && y == 0 && z == 0,
-        7 | 8 | 10 | 13 | 33 => true,
-        _ => refs < 4 && z == 0,
-    };
-    if !canonical {
+    if !canonical(g, refs) {
         return false;
     }
     match g.op {
@@ -673,7 +1021,7 @@ fn rule(g: &Goal, refs: u64) -> bool {
                 && (v >> 6) % 0x40000000000000 == x % 0x40000000000000
         }
         6 => v == occurrences(x, 4, 30, 0),
-        7 | 8 => step(g),
+        7 | 8 => step(g, true),
         9 | 10 | 33 => component(g),
         11 | 12 | 30 | 31 => divide(g),
         13 => v < 60 && v % 3 == x && v % 4 == y && v % 5 == z,
@@ -713,6 +1061,7 @@ fn rule(g: &Goal, refs: u64) -> bool {
                 (goals@[i as int].x ^ p@[7+6*i]) != goals@[i as int].out,
             _ => true,
         },
+        result.is_ok() ==> established(program@,goals@) && boards(program@,goals@),
         result.is_ok() ==> 0<program.len()<=4096 &&
         goals.len()==program.len() && p.len()==2+6*program.len() &&
         p@[0]==CLOSED && p@[1]==program.len(),

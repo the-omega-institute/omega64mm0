@@ -1,0 +1,317 @@
+//! Ordered MM0 applications and prefix unification. All storage is caller-owned.
+use crate::conversion::{arity, App, Entry, VAR};
+#[cfg(verus_keep_ghost)]
+use crate::reader::{canonical, operand, width};
+use crate::reader::{Cursor, CODE};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+pub const LIMIT: &str = "resource limit: MM0 proof work";
+pub const MATCH: &str = "MMB expression mismatch";
+pub const CAP: usize = 262144;
+type Check<T> = Result<T, &'static str>;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn ordered(a: Seq<App>, stack: Seq<Entry>, base: int, args: Seq<usize>, n: int) -> bool {
+    forall |j:int| 0<=j<n ==> {
+        let e = #[trigger] args[j];
+        &&& stack[base+j] == Entry::Expr(e)
+        &&& e < a.len()
+        &&& a[e as int].id != 2
+    }
+}
+}
+
+// The stack remains immutable until the entire suffix is accepted.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> term < prior && final(args)@.len() == (
+            if term < 2 {0int} else if term == 2 || 25<=term<89 {64int}
+            else if 113<=term<129 {4int} else {2int})
+        && r.unwrap() + final(args)@.len() == stack@.len()
+        && ordered(arena@,stack@,r.unwrap() as int,final(args)@,final(args)@.len() as int),
+))]
+pub fn arguments(
+    arena: &[App],
+    stack: &[Entry],
+    term: usize,
+    prior: usize,
+    args: &mut [usize],
+) -> Check<usize> {
+    let n = arity(term, prior).ok_or("MMB forward reference")?;
+    if args.len() != n {
+        return Err(CODE);
+    }
+    if stack.len() < n {
+        return Err("MMB stack underflow");
+    }
+    let base = stack.len() - n;
+    let mut j = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant j<=n, args.len()==n, base+n==stack.len(),
+            ordered(arena@,stack@,base as int,args@,j as int),
+        decreases n-j,
+    ))]
+    while j < n {
+        let Entry::Expr(e) = stack[base + j] else {
+            return Err("expected expression");
+        };
+        if e >= arena.len() || arena[e].id == 2 {
+            return Err("expected bit");
+        }
+        args[j] = e;
+        j += 1;
+    }
+    Ok(base)
+}
+
+// The heap grows from the left. The pending queue starts at first and
+// grows towards the heap. Bytes between both ends are never inspected.
+#[derive(Clone, Copy)]
+struct Ends {
+    heap: usize,
+    first: usize,
+    hyp: Option<usize>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+// A declarative relation on the input prefix. A reference names a particular
+// allocation, not merely a term with an equal value.
+pub open spec fn accepts(a: Seq<App>, b: Seq<u8>, heap: Seq<usize>,
+    todo: Seq<usize>, hyp: Option<usize>, used: int) -> bool
+    decreases b.len(),
+{
+    if !canonical(b) {false} else {
+        let op = b[0] % 64;
+        let x = operand(b);
+        let n = 1 + width(b[0]);
+        let rest = b.skip(n);
+        if op == 0 {
+            x==0 && todo.len()==0 && hyp.is_none() && used==n
+        } else if op==0x36 {
+            x==0 && todo.len()==0 && hyp.is_some()
+                && accepts(a,rest,heap,seq![hyp.unwrap()],None,used-n)
+        } else if todo.len()==0 || todo[0]>=a.len() {
+            false
+        } else {
+            let e=todo[0];
+            let node=a[e as int];
+            if op==0x32 {
+                0<=x<heap.len() && heap[x]==e
+                    && accepts(a,rest,heap,todo.skip(1),hyp,used-n)
+            } else {
+                (op==0x30 || op==0x31) && node.id==x && node.id!=VAR
+                    && accepts(a,rest,if op==0x31 {heap.push(e)} else {heap},
+                        node.args@ + todo.skip(1),hyp,used-n)
+            }
+        }
+    }
+}
+
+spec fn pending(a: Seq<App>, b: Seq<u8>, work: Seq<usize>, s: Ends, used: int) -> bool {
+    accepts(a,b,work.take(s.heap as int),work.skip(s.first as int),s.hyp,used)
+}
+}
+
+// Replace the next goal by the children in their original order.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires heap <= next <= old(work).len(),
+    ensures r.is_ok() ==> heap <= r.unwrap() <= final(work).len()
+        && final(work)@.take(heap as int) == old(work)@.take(heap as int)
+        && final(work)@.skip(r.unwrap() as int) == args@ + old(work)@.skip(next as int),
+))]
+pub(crate) fn prepend(
+    work: &mut [usize],
+    heap: usize,
+    next: usize,
+    args: &[usize],
+) -> Check<usize> {
+    if next - heap < args.len() {
+        return Err(LIMIT);
+    }
+    let first = next - args.len();
+    let mut j = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant heap <= first, first + args.len() == next, next <= work.len(),
+            j <= args.len(), work.len()==old(work).len(),
+            work@.take(heap as int) == old(work)@.take(heap as int),
+            work@.skip(next as int) == old(work)@.skip(next as int),
+            forall |i:int| 0<=i<j ==> #[trigger] work@[first+i] == args@[i],
+        decreases args.len()-j,
+    ))]
+    while j < args.len() {
+        work[first + j] = args[j];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(work@.take(heap as int),old(work)@.take(heap as int)));
+            assert(ext_equal(work@.skip(next as int),old(work)@.skip(next as int)));
+        }
+        j += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let tail=old(work)@.skip(next as int);
+        let result=work@.skip(first as int);
+        assert forall |k:int| 0<=k<result.len() implies
+            #[trigger] result[k] == (args@ + tail)[k] by {
+            assert(result[k] == work@[first+k]);
+            if k < args.len() {
+                assert(work@[first+k] == args@[k]);
+            } else {
+                assert(work@.skip(next as int)[k-args.len()] == work@[first+k]);
+            }
+        }
+        assert(ext_equal(work@.skip(first as int),args@ + old(work)@.skip(next as int)));
+    }
+    Ok(first)
+}
+
+// A step discharges the current prefix if the residual problem is solved.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires s.heap <= s.first <= old(work).len(),
+    ensures r.is_ok() ==> {
+        let b=old(input).0@;
+        let n=b.len()-final(input).0@.len();
+        &&& n>0
+        &&& match r.unwrap() {
+            None => pending(arena@,b,old(work)@,s,n),
+            Some(t) => t.heap <= t.first <= final(work).len()
+                && forall |k:int| #[trigger] pending(arena@,final(input).0@,final(work)@,t,k)
+                    ==> pending(arena@,b,old(work)@,s,k+n)
+        }
+    },
+))]
+fn step(arena: &[App], input: &mut Cursor, work: &mut [usize], s: Ends) -> Check<Option<Ends>> {
+    let (op, x) = input.command()?;
+    match (op, x) {
+        (0, 0) if s.first == work.len() && s.hyp.is_none() => Ok(None),
+        (0x36, 0) if s.first == work.len() => {
+            let e = s.hyp.ok_or(MATCH)?;
+            if s.first == s.heap {
+                return Err(LIMIT);
+            }
+            let first = s.first - 1;
+            work[first] = e;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ext_equal(old(work)@.skip(s.first as int),Seq::<usize>::empty()));
+                assert(ext_equal(work@.skip(first as int),seq![e]));
+                assert(ext_equal(work@.take(s.heap as int),old(work)@.take(s.heap as int)));
+            }
+            Ok(Some(Ends {
+                heap: s.heap,
+                first,
+                hyp: None,
+            }))
+        }
+        (0x30 | 0x31 | 0x32, _) => {
+            if s.first == work.len() {
+                return Err(MATCH);
+            }
+            let e = work[s.first];
+            if e >= arena.len() {
+                return Err(MATCH);
+            }
+            let next = s.first + 1;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ext_equal(work@.skip(next as int),old(work)@.skip(s.first as int).skip(1)));
+            }
+            if op == 0x32 {
+                if x >= s.heap || work[x] != e {
+                    return Err(MATCH);
+                }
+                return Ok(Some(Ends {
+                    heap: s.heap,
+                    first: next,
+                    hyp: s.hyp,
+                }));
+            }
+            let node = &arena[e];
+            if node.id != x || node.id == VAR {
+                return Err(MATCH);
+            }
+            let mut heap = s.heap;
+            if op == 0x31 {
+                work[heap] = e;
+                heap += 1;
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(ext_equal(work@.take(heap as int),old(work)@.take(s.heap as int).push(e)));
+                    assert(ext_equal(work@.skip(next as int),old(work)@.skip(next as int)));
+                }
+            }
+            let first = prepend(work, heap, next, &node.args)?;
+            Ok(Some(Ends {
+                heap,
+                first,
+                hyp: s.hyp,
+            }))
+        }
+        _ => Err(CODE),
+    }
+}
+
+// Only the two live ranges are visible across steps. Every call starts
+// with exactly the supplied parameters and one pending allocation.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures *final(fuel) <= *old(fuel),
+        r.is_ok() ==> 0 < r.unwrap() <= input.0@.len()
+            && *final(fuel) < *old(fuel)
+            && accepts(arena@,input.0@,params@,seq![root],hyp,r.unwrap() as int),
+))]
+pub fn unify(
+    arena: &[App],
+    input: Cursor,
+    params: &[usize],
+    root: usize,
+    hyp: Option<usize>,
+    fuel: &mut usize,
+    work: &mut [usize],
+) -> Check<usize> {
+    if work.len() > CAP || params.len() >= work.len() {
+        return Err(LIMIT);
+    }
+    let first = work.len() - 1;
+    work[first] = root;
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=params.len(), params.len()<=first, first+1==work.len(),
+            work@[first as int]==root,
+            forall |j:int| 0<=j<i ==> #[trigger] work@[j]==params@[j],
+        decreases params.len()-i,
+    ))]
+    while i < params.len() {
+        work[i] = params[i];
+        i += 1;
+    }
+    let mut s = Ends {
+        heap: params.len(),
+        first,
+        hyp,
+    };
+    let mut u = input;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(work@.take(params.len() as int),params@));
+        assert(ext_equal(work@.skip(first as int),seq![root]));
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant s.heap<=s.first<=work.len(),
+            u.0.len()<=input.0.len(), *fuel<=*old(fuel),
+            forall |k:int| #[trigger] pending(arena@,u.0@,work@,s,k)
+                ==> accepts(arena@,input.0@,params@,seq![root],hyp,k+input.0.len()-u.0.len()),
+        decreases *fuel,
+    ))]
+    loop {
+        if *fuel == 0 {
+            return Err(LIMIT);
+        }
+        *fuel -= 1;
+        match step(arena, &mut u, work, s)? {
+            None => return Ok(input.0.len() - u.0.len()),
+            Some(t) => s = t,
+        }
+    }
+}
