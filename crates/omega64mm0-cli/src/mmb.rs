@@ -119,7 +119,14 @@ fn views(strings: &[String]) -> Vec<Cursor<'_>> {
     strings.iter().map(|s| Cursor(s.as_bytes())).collect()
 }
 
-// verus-boundary 006a5b57dd7922591b5a59df7bac5694d9b1ea0220cc8e16c4e4a82f65f2c852 Borrows target, graph, goal and auxiliary buffers for core verification.
+// verus-boundary 5fa263f595edd8f88129e63b4df58819de23826ceb4fd8b2c9c608584569d507 Supplies an untrusted permutation that the core checks and clears before reading projections.
+fn name_order(names: &[Cursor]) -> Vec<usize> {
+    let mut ids: Vec<_> = (0..names.len()).collect();
+    ids.sort_unstable_by_key(|&i| names[i].0);
+    ids
+}
+
+// verus-boundary 2ba001fbf30b86ed1b2fd6c6509b720d91d759e80c443188f59980a58a7c01d0 Borrows target, graph, goal and auxiliary buffers for core verification.
 pub(super) fn verify(
     target: &Target,
     graph: &[omega64mm0_core::Node],
@@ -144,7 +151,7 @@ pub(super) fn verify(
         expected,
         target,
         Vec::with_capacity(names.len()),
-        Vec::with_capacity(names.len()),
+        name_order(&names),
         &mut vec![0; CAP],
     )
 }
@@ -435,7 +442,11 @@ mod tests {
                 aux: &t.aux,
                 hyp: Cursor(t.hyp.as_bytes()),
             };
-            assert_eq!(spec.check_source(), Ok(()), "{source}");
+            assert_eq!(
+                spec.check_source(&name_order(spec.names)),
+                Ok(()),
+                "{source}"
+            );
             let last = t.aux.len() - 1;
             let mut truncated = rows.clone();
             truncated.remove(last);
@@ -446,7 +457,7 @@ mod tests {
             bad.source = Cursor(edited.as_bytes());
             bad.aux = &t.aux[..last];
             bad.rows = &truncated;
-            if bad.check_source() != Err(MATCH) {
+            if bad.check_source(&name_order(bad.names)) != Err(MATCH) {
                 accepted.push(source);
             }
         }
@@ -621,7 +632,26 @@ mod tests {
             aux: &target.aux,
             hyp: Cursor(target.hyp.as_bytes()),
         };
-        assert_eq!(spec.check_source(), Ok(()));
+        assert_eq!(spec.check_source(&name_order(spec.names)), Ok(()));
+        let ids = name_order(&names);
+        let n = ids.len();
+        assert_eq!(spec.check_source(&ids[..n - 1]), Err(MATCH));
+        let mut forged = ids.clone();
+        forged.push(ids[0]);
+        assert_eq!(spec.check_source(&forged), Err(MATCH));
+        for (position, replacement) in [
+            (0, ids[1]),
+            (n - 1, ids[n - 2]),
+            (n / 2, n),
+            (0, usize::MAX),
+        ] {
+            let mut forged = ids.clone();
+            forged[position] = replacement;
+            assert_eq!(spec.check_source(&forged), Err(MATCH));
+        }
+        let mut descending = ids.clone();
+        descending.swap(n - 1, n - 2);
+        assert_eq!(spec.check_source(&descending), Err(MATCH));
         let mut mismatches = Vec::new();
         for (from, to) in [
             ("provable sort prop;", "sort prop;"),
@@ -637,7 +667,7 @@ mod tests {
             assert_ne!(altered, target.text);
             let mut bad = spec;
             bad.source = Cursor(altered.as_bytes());
-            if bad.check_source() != Err(MATCH) {
+            if bad.check_source(&name_order(bad.names)) != Err(MATCH) {
                 mismatches.push(from);
             }
         }
@@ -646,7 +676,7 @@ mod tests {
             altered[k] = Cursor(name.as_bytes());
             let mut bad = spec;
             bad.names = &altered;
-            if bad.check_source() != Err(MATCH) {
+            if bad.check_source(&name_order(bad.names)) != Err(MATCH) {
                 mismatches.push(*name);
             }
         }
@@ -663,7 +693,7 @@ mod tests {
             let mut bad = spec;
             bad.source = Cursor(altered.as_bytes());
             bad.names = &revised;
-            if bad.check_source() != Err(MATCH) {
+            if bad.check_source(&name_order(bad.names)) != Err(MATCH) {
                 mismatches.push(alias);
             }
         }
@@ -679,11 +709,34 @@ mod tests {
             let mut bad = spec;
             bad.source = Cursor(altered.as_bytes());
             bad.hyp = Cursor(hyp.as_bytes());
-            if bad.check_source() != Err(MATCH) {
+            if bad.check_source(&name_order(bad.names)) != Err(MATCH) {
                 mismatches.push(case);
             }
         }
         assert!(mismatches.is_empty(), "{mismatches:?}");
+        let mut duplicates = Vec::new();
+        for (idx, other) in [
+            (4, 3),
+            (25, 5),
+            (names.len() - 1, 4),
+            (names.len() - 1, names.len() - 2),
+        ] {
+            let mut revised = names.clone();
+            revised[idx] = names[other];
+            let from = &target.names[idx];
+            let to = &target.names[other];
+            let altered = target
+                .text
+                .replacen(&format!("def {from} "), &format!("def {to} "), 1);
+            assert_ne!(altered, target.text);
+            let mut bad = spec;
+            bad.names = &revised;
+            bad.source = Cursor(altered.as_bytes());
+            if bad.check_source(&name_order(bad.names)) != Err(MATCH) {
+                duplicates.push((from, to));
+            }
+        }
+        assert!(duplicates.is_empty(), "{duplicates:?}");
         for (from, to) in [
             ("_b7 b8 _b9", "b7 _b8 _b9"),
             ("b0 b1 b2 b3:", "b0 b2 b1 b3:"),
@@ -702,16 +755,20 @@ mod tests {
             assert!(changed != target.text, "{from}");
             let mut bad = spec;
             bad.source = Cursor(changed.as_bytes());
-            assert_eq!(bad.check_source(), Err(MATCH), "{from}");
+            assert_eq!(
+                bad.check_source(&name_order(bad.names)),
+                Err(MATCH),
+                "{from}"
+            );
         }
         let mut changed = graph.clone();
         let mut bad = spec;
         changed[1].refs = 0;
         bad.graph = &changed;
-        assert_eq!(bad.check_source(), Err(MATCH));
+        assert_eq!(bad.check_source(&name_order(bad.names)), Err(MATCH));
         let mut bad = spec;
         bad.aux = &target.aux[1..];
-        assert_eq!(bad.check_source(), Err(MATCH));
+        assert_eq!(bad.check_source(&name_order(bad.names)), Err(MATCH));
         let mut accepted = vec![];
         // Both top bits of the preceding result are set. The row and bit
         // still have to match, even if the two applications select the same leaf.
@@ -792,7 +849,7 @@ mod tests {
             bad.source = Cursor(edited.as_bytes());
             bad.rows = &ordered;
             bad.aux = &aux;
-            if bad.check_source().is_ok() {
+            if bad.check_source(&name_order(bad.names)).is_ok() {
                 accepted.push((a, b));
             }
         }
@@ -940,6 +997,20 @@ mod tests {
         b.extend([0; 6]);
         assert_eq!(verify(&target, &b), Ok(()));
         let source = target.text.clone();
+        // Rename the unused high definition without altering the stripped proof.
+        for alias in [
+            "low",
+            "meet00",
+            "row0op21ref0x0y0z0",
+            "link1s0r0",
+            "calc0n0addx0y0v0",
+        ] {
+            target.names[4] = alias.to_string();
+            target.text = source.replace("def high ", &format!("def {alias} "));
+            assert_eq!(verify(&target, &b), Err(MATCH), "{alias}");
+        }
+        target.names[4] = "high".into();
+        target.text = source.clone();
         let mut accepted = vec![];
         for (from, to) in [
             ("f _t", "_t f"),

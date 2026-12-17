@@ -531,8 +531,11 @@ impl<'a, 't> Scan<'a, 't> {
     }
 }
 
+/// The order buffer initially holds term IDs sorted by name. It is checked
+/// before this function clears it and uses it for definition projections.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> accepted(bytes@,target) && judgments(target)
+        && crate::text::unique_names(target.names@)
         && crate::derivation::boards(target.graph@,target.goals@)
         && crate::derivation::established(target.graph@,target.goals@),
 ))]
@@ -541,7 +544,7 @@ pub fn verify<'a, H: Host>(
     target: Expected,
     host: &H,
     defs: Vec<Cursor<'a>>,
-    proj: Vec<usize>,
+    mut order: Vec<usize>,
     work: &mut [usize],
 ) -> Check<()> {
     let nt = target.names.len();
@@ -550,8 +553,10 @@ pub fn verify<'a, H: Host>(
         return Err(crate::unify::MATCH);
     }
     let file = open(bytes, nt, nh)?;
-    target.check_source()?;
-    if !defs.is_empty() || !proj.is_empty() || nt > usize::MAX - nh {
+    target.check_source(&order)?;
+    // Reuse the checked permutation's allocation for the fresh projection table.
+    order.clear();
+    if !defs.is_empty() || nt > usize::MAX - nh {
         return Err(CODE);
     }
     let total = nt + nh;
@@ -560,7 +565,7 @@ pub fn verify<'a, H: Host>(
         target,
         file,
         defs,
-        proj,
+        proj: order,
     };
     #[cfg(verus_keep_ghost)]
     proof! {

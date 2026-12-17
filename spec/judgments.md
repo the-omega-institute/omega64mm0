@@ -395,8 +395,18 @@ Each definition names the matching term. A selector name starts with an
 ASCII letter and continues with ASCII letters or decimal digits. Reserve
 the two sorts, the three primitives and the parameters f and t. Reserve b
 and b followed only by digits for indexed parameters. A wire such as b1w0
-is distinct from b1. This lexical check leaves the origin and uniqueness
-of the full definition table open. The ordered expressions must match
+is distinct from b1. Reserve the prefixes row, link and calc for theorem
+names. The origin of the full table remains an external assumption.
+
+Term names must be pairwise distinct, including unused definitions. The
+caller supplies a list of term IDs sorted by the bytes of their names.
+Require exactly as many IDs as terms and check every index before use.
+For each adjacent pair require a smaller byte at the first difference or
+a proper prefix on the left. Transitivity gives strict order at every
+pair of positions. Distinct IDs drawn from a range of the same size
+cover that range. This proves uniqueness independently of the sort.
+Clear the list before reusing its storage for projections. Check the MM0
+and MMB declarations in their original order. The expressions must match
 the source. Only the outer parentheses of a complete application are
 omitted between dollar delimiters. Each theorem uses the same hypothesis
 text and its own conclusion. Consume every line. Require the exact bit
