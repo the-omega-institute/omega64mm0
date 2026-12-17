@@ -612,6 +612,57 @@ mod tests {
     }
 
     #[test]
+    fn generated_terms_follow_references_and_result_columns() {
+        let graph = crate::program("meet 0 0 0\nmeet 0 $0 0\nmeet 0 0 0").unwrap();
+        let goals = crate::goals("meet 0 0 0 0\nmeet 0 0 0 0\nmeet 0 0 0 0").unwrap();
+        let make = || Target::new(&graph, &goals).unwrap();
+        let check = |t: &Target| {
+            let names = views(&t.names);
+            Expected {
+                source: Cursor(t.text.as_bytes()),
+                names: &names,
+                bodies: &views(&t.bodies),
+                rows: &views(&t.rows),
+                graph: &graph,
+                goals: &goals,
+                aux: &t.aux,
+                hyp: Cursor(t.hyp.as_bytes()),
+            }
+            .check_source(&name_order(&names))
+        };
+        let mut t = make();
+        assert_eq!(check(&t), Ok(()));
+        assert_eq!(t.names.len(), 129 + 2 * 64);
+        // Keep the views and source in agreement on every mutation.
+        let mut lines = t.text.lines().collect::<Vec<_>>();
+        lines.swap(131, 132);
+        t.text = lines.join("\n") + "\n";
+        t.names.swap(129, 130);
+        t.bodies.swap(126, 127);
+        assert_eq!(check(&t), Err(MATCH));
+        let mut t = make();
+        let last = t
+            .text
+            .lines()
+            .find(|s| s.starts_with("def r1w63 "))
+            .unwrap();
+        t.text = t.text.replace(&format!("{last}\n"), "");
+        t.names.pop();
+        t.bodies.pop();
+        assert_eq!(check(&t), Err(MATCH));
+        for (i, from, to) in [(0, "r0w63", "meet00"), (2, "meet00", "r0w0")] {
+            let mut t = make();
+            let old = t.rows[i].clone();
+            t.rows[i] = old.replacen(from, to, 1);
+            assert_ne!(old, t.rows[i]);
+            t.text = t
+                .text
+                .replace(&old[2..old.len() - 2], &t.rows[i][2..t.rows[i].len() - 2]);
+            assert_eq!(check(&t), Err(MATCH));
+        }
+    }
+
+    #[test]
     fn source_signatures_and_auxiliary_names_use_the_original_graph() {
         let graph = crate::program("times 18446744073709551615 3 0\ndiv 1 $0 0").unwrap();
         let goals = crate::goals(
@@ -975,14 +1026,15 @@ mod tests {
         }
         let mut b = short[..96].to_vec();
         let mut proofs = short[938..965].to_vec();
-        b[8..12].copy_from_slice(&129u32.to_le_bytes());
+        let nt = target.names.len();
+        b[8..12].copy_from_slice(&(nt as u32).to_le_bytes());
         for at in (52..96).step_by(8) {
             let offset = u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
-            b[at..at + 4].copy_from_slice(&(offset + 123 * 8).to_le_bytes());
+            b[at..at + 4].copy_from_slice(&(offset + (nt as u32 - 6) * 8).to_le_bytes());
         }
-        b.resize(48 + 8 * 129, 0);
+        b.resize(48 + 8 * nt, 0);
         b.extend(&short[96..728]);
-        for id in 6..129 {
+        for id in 6..nt {
             let n = match id {
                 25..=88 => 64,
                 113..=128 => 4,
@@ -1143,6 +1195,16 @@ mod tests {
         assert_eq!(verify(&target, &b), Err(MATCH));
         let mut target = Target::new(&graph, &goals).unwrap();
         assert_eq!(target.names.len(), 129);
+        // Give the unused wire a matching MM0 definition and binary proof.
+        let mut extra = Target::new(&graph, &goals).unwrap();
+        extra.names.push("r0w0".into());
+        extra.bodies.push("( low f t )".into());
+        extra.text = extra.text.replacen(
+            "theorem ",
+            "def r0w0 (f t: bit): bit = $ low f t $;\ntheorem ",
+            1,
+        );
+        assert_eq!(verify(&extra, &complete_meet(&extra, &b).0), Err(MATCH));
         let (mut b, theorem, proof, statement) = complete_meet(&target, &b);
         assert_eq!(verify(&target, &b), Ok(()));
         let source = target.text.clone();

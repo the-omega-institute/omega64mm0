@@ -238,7 +238,7 @@ The file postcondition established covers every row of all 33 operations.
 It does not call check_closed or the native dispatcher. The readers share
 the occurrence counter. The file reader checks step and hit separately.
 The MM0 conversions retain their board hypothesis. The file theorem
-does not establish the CLI parser, the origin of every generated term
+does not establish the CLI parser, equivalence to the entire serializer
 or general MM0 soundness.
 
 ### Board judgments
@@ -248,9 +248,8 @@ check all 64 applications of the
 output theorem. For a named result check its row and column, its
 definition body and both arguments, then compare the selected bit to
 the corresponding bit of the supplied goal. For a literal Boolean pair
-the CLI can omit the result definitions on a terminal row. Check the
-operation table and suffix directly on every actual application in that
-case. The CLI determines whether a row is terminal.
+the core requires direct table applications exactly when the row is
+terminal. Check the table and suffix on all 64 applications in that case.
 
 For plane and no11, derive each gate index from the inputs and address.
 The last active gate is outermost. The chain ends in high applied to f
@@ -401,7 +400,25 @@ ASCII letter and continues with ASCII letters or decimal digits. Reserve
 the two sorts, the three primitives and the parameters f and t. Reserve b
 and b followed only by digits for indexed parameters. A wire such as b1w0
 is distinct from b1. Reserve the prefixes row, link and calc for theorem
-names. The origin of the generated suffix remains an external assumption.
+names.
+
+After fixed term 128, derive one contiguous range per typed program row.
+Scan the three masked reference slots of at most 4096 rows. Each active
+slot points to an earlier row. Only opcodes 21 and 25 through 27 with
+no references, zero third operand and no consumer have empty ranges.
+For each such row the result names the fixed table for its two literal
+input bits. Otherwise it names rIwW for row I and column W in order
+from 0 to 63. The goal bit selects the order of ok and bad.
+
+For counters, check the 30 nonzero and zero pairs first for opcode 6.
+Require consecutive ct serials for each counter, one for every live
+position across its power-of-two spans. For step and hit, consume the
+six lane groups starting at the previous range end. For each sum column,
+consume the inverse for subtraction or negation, then parity, carry
+except on column 63, and the output. Other outputs are contiguous.
+The final range ends exactly at the term count. This judgment binds
+the generated names, their positions and the result text to the typed
+inputs. The separate application judgments check the referenced bodies.
 
 Term names must be pairwise distinct, including unused definitions. The
 caller supplies a list of term IDs sorted by the bytes of their names.

@@ -536,6 +536,7 @@ impl<'a, 't> Scan<'a, 't> {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> accepted(bytes@,target) && judgments(target)
         && crate::text::fixed(target)
+        && crate::board::generated(target)
         && crate::text::unique_names(target.names@)
         && crate::derivation::boards(target.graph@,target.goals@)
         && crate::derivation::established(target.graph@,target.goals@),

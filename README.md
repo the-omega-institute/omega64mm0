@@ -38,7 +38,11 @@ term names are distinct. The CLI reconstructs the complete specification
 and compares it with the submitted bytes. The core independently requires
 the exact 25,993 bytes of [selectors.mm0](spec/selectors.mm0) and checks
 that term 128 ends there. This binds all 129 fixed terms, including unused
-definitions. The origin of the generated suffix remains open.
+definitions. From term 129 onward the [board checker](crates/omega64mm0-core/src/board.rs)
+derives declaration order and result applications from the typed graph and
+goals. It checks all three reference slots. Only unreferenced literal pairs
+for meet, and, or and xor use the fixed tables directly. All other rows
+publish 64 named results. The final row must exhaust the term table.
 The core checks each bit signature and matches output theorem names to
 the supplied program nodes. It checks link names against earlier references
 and recomputes each named arithmetic residue. The [witness checker](crates/omega64mm0-core/src/witness.rs)

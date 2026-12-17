@@ -1739,7 +1739,7 @@ spec fn lane_prefix(t:Expected,i:usize,g:Goal,l:u64,j:u64,first:int,end:int)->bo
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires l<6,j<9,
-    ensures r.is_ok() ==> lane_bit(t,i,g,l,j,at as int,r.unwrap() as int),
+    ensures r.is_ok() ==> at<=r.unwrap() && lane_bit(t,i,g,l,j,at as int,r.unwrap() as int),
 ))]
 fn channel_bit(t: Expected, i: usize, g: Goal, l: u64, j: u64, at: usize) -> Check<usize> {
     if at > usize::MAX - 4 {
@@ -1790,13 +1790,13 @@ fn channel_bit(t: Expected, i: usize, g: Goal, l: u64, j: u64, at: usize) -> Che
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires l<6,
-    ensures r.is_ok() ==> lane_prefix(t,i,g,l,9,first as int,r.unwrap() as int),
+    ensures r.is_ok() ==> first<=r.unwrap() && lane_prefix(t,i,g,l,9,first as int,r.unwrap() as int),
 ))]
 fn channel_bits(t: Expected, i: usize, g: Goal, l: u64, first: usize) -> Check<usize> {
     let mut j = 0u64;
     let mut at = first;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant l<6,j<=9,lane_prefix(t,i,g,l,j,first as int,at as int),
+        invariant l<6,j<=9,first<=at,lane_prefix(t,i,g,l,j,first as int,at as int),
         decreases 9-j,
     ))]
     while j < 9 {
@@ -1828,13 +1828,13 @@ spec fn group(t:Expected,i:usize,g:Goal,l:u64,prior:Signal,next:Signal,first:int
     }
 }
 
-spec fn groups(t:Expected,i:usize,g:Goal,l:u64,miss:Signal,end:int)->bool
+spec fn groups(t:Expected,i:usize,g:Goal,l:u64,miss:Signal,first:int,end:int)->bool
     decreases l,
 {
-    if l==0 {miss==Signal::Pin(0,false,0) && end>=3}
+    if l==0 {miss==Signal::Pin(0,false,0) && end==first && first>=3}
     else {
         exists |p:Signal,k:int| #[trigger] group(t,i,g,(l-1) as u64,p,miss,k,end)
-            && groups(t,i,g,(l-1) as u64,p,k)
+            && groups(t,i,g,(l-1) as u64,p,first,k)
     }
 }
 }
@@ -1862,18 +1862,32 @@ fn channel_size(g: Goal) -> usize {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> groups(t,i,g,6,r.unwrap(),end as int) && valid(r.unwrap()),
+    ensures r.is_ok() ==> valid(r.unwrap().0) &&
+        groups(t,i,g,6,r.unwrap().0,r.unwrap().1 as int,end as int),
 ))]
-fn channel_gates(t: Expected, i: usize, g: Goal, end: usize) -> Check<Signal> {
+fn channel_gates(t: Expected, i: usize, g: Goal, end: usize) -> Check<(Signal, usize)> {
     let size = channel_size(g);
     if end < size + 3 {
         return Err(MATCH);
     }
-    let mut at = end - size;
+    let (miss, at) = channel_block(t, i, g, end - size)?;
+    if at != end {
+        return Err(MATCH);
+    }
+    Ok((miss, end - size))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires first>=3,
+    ensures r.is_ok() ==> valid(r.unwrap().0) && first<=r.unwrap().1 &&
+        groups(t,i,g,6,r.unwrap().0,first as int,r.unwrap().1 as int),
+))]
+fn channel_block(t: Expected, i: usize, g: Goal, first: usize) -> Check<(Signal, usize)> {
+    let mut at = first;
     let mut miss = Signal::Pin(0, false, 0);
     let mut l = 0u64;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant l<=6,valid(miss),groups(t,i,g,l,miss,at as int),
+        invariant l<=6,valid(miss),first<=at,groups(t,i,g,l,miss,first as int,at as int),
         decreases 6-l,
     ))]
     while l < 6 {
@@ -1892,16 +1906,13 @@ fn channel_gates(t: Expected, i: usize, g: Goal, end: usize) -> Check<Signal> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(group(t,i,g,l,miss,next,at as int,after as int));
-            append_group(t,i,g,l,miss,next,at as int,after as int);
+            append_group(t,i,g,l,miss,next,first as int,at as int,after as int);
         }
         at = after;
         miss = next;
         l += 1;
     }
-    if at != end {
-        return Err(MATCH);
-    }
-    Ok(miss)
+    Ok((miss, at))
 }
 
 #[cfg(verus_keep_ghost)]
@@ -1976,7 +1987,7 @@ pub(crate) closed spec fn channel_result(t:Expected,i:usize,a:Seq<App>,root:int)
     &&& i<t.goals@.len() && (g.op==7 || g.op==8)
     &&& exists |a:LaneTables| #[trigger] bound_tables(t,a)
     &&& k0::lanes(g)
-    &&& exists |base:usize,miss:Signal| groups(t,i,g,6,miss,base as int)
+    &&& exists |base:usize,miss:Signal| (exists |first:int| #[trigger] groups(t,i,g,6,miss,first,base as int))
         && #[trigger] outputs(t,i,g,a,root,base,miss,64)
 }
 
@@ -2010,7 +2021,7 @@ pub(crate) fn channels(t: Expected, i: usize, a: &[App], root: usize) -> Check<(
     if base < 3 || base > usize::MAX - 64 {
         return Err(MATCH);
     }
-    let miss = channel_gates(t, i, g, base)?;
+    let (miss, _) = channel_gates(t, i, g, base)?;
     let mut w = 0u64;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant w<=64,3<=base<=usize::MAX-64,valid(miss),
@@ -2051,16 +2062,395 @@ proof fn append_bit(t:Expected,i:usize,g:Goal,l:u64,j:u64,first:int,k:int,end:in
         && lane_prefix(t,i,g,l,(m-1) as u64,first,q));
     reveal_with_fuel(lane_prefix,2);
 }
-proof fn append_group(t:Expected,i:usize,g:Goal,l:u64,p:Signal,next:Signal,q:int,end:int)
-    requires l<6,groups(t,i,g,l,p,q),group(t,i,g,l,p,next,q,end),
-    ensures groups(t,i,g,(l+1) as u64,next,end),
+proof fn append_group(t:Expected,i:usize,g:Goal,l:u64,p:Signal,next:Signal,first:int,q:int,end:int)
+    requires l<6,groups(t,i,g,l,p,first,q),group(t,i,g,l,p,next,q,end),
+    ensures groups(t,i,g,(l+1) as u64,next,first,end),
 {
     let m=(l+1) as u64;
     assert((m-1) as u64==l);
     assert(exists |old:Signal,k:int| #[trigger] group(t,i,g,(m-1) as u64,old,next,k,end)
-        && groups(t,i,g,(m-1) as u64,old,k));
+        && groups(t,i,g,(m-1) as u64,old,first,k));
     reveal_with_fuel(groups,2);
 }
+}
+
+// Work out which literal pairs must publish wires before reading the suffix.
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn uses(n:Node,j:int)->bool {
+    (n.refs&1!=0 && n.x==j) || (n.refs&2!=0 && n.y==j) || (n.refs&4!=0 && n.z==j)
+}
+
+spec fn used(p:Seq<Node>,n:int,j:int)->bool {
+    exists |k:int| 0<=k<n && uses(#[trigger] p[k],j)
+}
+
+spec fn direct(p:Seq<Node>,i:int)->bool {
+    let n=p[i];
+    &&& n.refs==0 && n.z==0 && (n.op==21 || 25<=n.op<=27)
+    &&& !used(p,p.len() as int,i)
+}
+
+proof fn extend_usage(p:Seq<Node>,i:usize,j:int)
+    requires i<p.len(),
+    ensures used(p,i+1,j)==(used(p,i as int,j) || uses(p[i as int],j)),
+{
+    if used(p,i+1,j) {
+        let k=choose |k:int| 0<=k<i+1 && uses(#[trigger] p[k],j);
+        if k<i {assert(used(p,i as int,j));}
+    }
+    if used(p,i as int,j) {
+        let k=choose |k:int| 0<=k<i && uses(#[trigger] p[k],j);
+        assert(used(p,i+1,j));
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i<=4096,
+    ensures r.is_ok() ==> forall |j:int| 0<=j<4096 ==>
+        #[trigger] final(a)@[j]==(old(a)@[j] || (edge && slot==j)),
+))]
+fn mark(a: &mut [bool; 4096], i: usize, slot: u64, edge: bool) -> Check<()> {
+    if edge {
+        if slot >= i as u64 {
+            return Err(MATCH);
+        }
+        a[slot as usize] = true;
+    }
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires p.len()<=4096,
+    ensures r.is_ok() ==> forall |j:int| 0<=j<4096 ==>
+        #[trigger] r.unwrap()@[j]==used(p@,p.len() as int,j),
+))]
+fn references(p: &[Node]) -> Check<[bool; 4096]> {
+    let mut a = [false; 4096];
+    let mut i = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=p.len()<=4096,
+            forall |j:int| 0<=j<4096 ==> #[trigger] a@[j]==used(p@,i as int,j),
+        decreases p.len()-i,
+    ))]
+    while i < p.len() {
+        let n = p[i];
+        mark(&mut a, i, n.x, n.refs & 1 != 0)?;
+        mark(&mut a, i, n.y, n.refs & 2 != 0)?;
+        mark(&mut a, i, n.z, n.refs & 4 != 0)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall |j:int| 0<=j<4096 implies #[trigger] a@[j]==used(p@,i+1,j)
+                by {extend_usage(p@,i,j);}
+        }
+        i += 1;
+    }
+    Ok(a)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn count_block(t:Expected,i:usize,op:u64,at:int,base:int)->bool {
+    &&& op==6 ==> forall |j:int| 0<=j<30 ==> #[trigger] zeros(t,i,at,j)
+    &&& base==at+segments(length(op) as int,1,65)
+    &&& forall |j:int| at<=j<base ==>
+        (#[trigger] t.names@[j]).0@==name(Signal::Count(i,(j-at) as u64))
+}
+
+spec fn helpers(t:Expected,i:usize,g:Goal,first:int,base:int)->bool {
+    if counted(g.op) {
+        count_block(t,i,g.op,first+(if g.op==6 {60int} else {0int}),base)
+    } else if g.op==7 || g.op==8 {
+        exists |m:Signal| #[trigger] groups(t,i,g,6,m,first,base)
+    } else {first==base}
+}
+
+// Sums place the parity and carry immediately before their output.
+// The last column drops the carry. Subtraction also inverts one input.
+spec fn offset(op:u64,w:int)->int {
+    if sum(op) {w*(if op==22 {3int} else {4int})-(if w==64 {1int} else {0int})}
+    else {w}
+}
+
+spec fn output_gate(t:Expected,i:usize,base:int,w:int)->bool {
+    let op=t.graph@[i as int].op;
+    let id=base+offset(op,w+1)-1;
+    &&& 3<=id<t.names@.len() && id-3<t.bodies@.len()
+    &&& witness::wire(t.names@[id].0@,i as u64,w as u64)
+    &&& sum(op) ==> sum_gates(t,i,w as u64,id)
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i<t.graph.len(),first>=129,
+    ensures r.is_ok() ==> first<=r.unwrap() && helpers(t,i,g,first as int,r.unwrap() as int),
+))]
+fn helper_end(t: Expected, i: usize, g: Goal, first: usize) -> Check<usize> {
+    let len = match g.op {
+        7 | 8 => {
+            let (_miss, end) = channel_block(t, i, g, first)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {assert(groups(t,i,g,6,_miss,first as int,end as int));}
+            return Ok(end);
+        }
+        4 => 64,
+        6 => 30,
+        17 => 3usize,
+        _ => return Ok(first),
+    };
+    if first > usize::MAX - 60 {
+        return Err(MATCH);
+    }
+    let at = if g.op == 6 {
+        zero_pairs(t, i, first + 60)?;
+        first + 60
+    } else {
+        first
+    };
+    let (total, _) = positions(len, 1);
+    if at > t.names.len() || total > t.names.len() - at {
+        return Err(MATCH);
+    }
+    let mut id = at;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant at<=id<=at+total<=t.names.len(),
+            forall |j:int| at<=j<id ==>
+                (#[trigger] t.names@[j]).0@==name(Signal::Count(i,(j-at) as u64)),
+        decreases at+total-id,
+    ))]
+    while id < at + total {
+        definition(t, id, Signal::Count(i, (id - at) as u64))?;
+        id += 1;
+    }
+    Ok(id)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i<t.graph.len(),base>=129,
+    ensures r.is_ok() ==> base<=r.unwrap() &&
+        r.unwrap()==base+offset(t.graph@[i as int].op,64) &&
+        forall |w:int| 0<=w<64 ==> #[trigger] output_gate(t,i,base as int,w),
+))]
+fn output_end(t: Expected, i: usize, base: usize) -> Check<usize> {
+    let op = t.graph[i].op;
+    let mut at = base;
+    let mut w = 0u64;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant w<=64,129<=base<=at,at==base+offset(op,w as int),
+            i<t.graph.len(),op==t.graph@[i as int].op,
+            forall |k:int| 0<=k<w ==> #[trigger] output_gate(t,i,base as int,k),
+        decreases 64-w,
+    ))]
+    while w < 64 {
+        if at > usize::MAX - 4 {
+            return Err(MATCH);
+        }
+        let count = match op {
+            22 => {
+                if w == 63 {
+                    2
+                } else {
+                    3
+                }
+            }
+            24 | 32 => {
+                if w == 63 {
+                    3
+                } else {
+                    4
+                }
+            }
+            _ => 1usize,
+        };
+        at += count;
+        let id = at - 1;
+        if id >= t.names.len() || id - 3 >= t.bodies.len() {
+            return Err(MATCH);
+        }
+        wire_name(t.names[id], i as u64, w)?;
+        if matches!(op, 22 | 24 | 32) {
+            sum_wires(t, i, w, id)?;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(output_gate(t,i,base as int,w as int));}
+        w += 1;
+    }
+    Ok(at)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn application(i:usize,g:Goal,d:bool,w:u64)->Seq<u8> {
+    let id=base(g.op)+2*((g.x>>w)&1)+((g.y>>w)&1);
+    let x=if d {label(id)} else {pin(i as u64,true,w)};
+    seq![32u8]+prefix(x)+(if set(g.out,w) {seq![98u8,97u8,100u8,32u8,111u8,107u8]}
+        else {seq![111u8,107u8,32u8,98u8,97u8,100u8]})+seq![32u8,41u8]
+}
+
+spec fn result_text(i:usize,g:Goal,d:bool,w:int)->Seq<u8>
+    decreases w,
+{
+    if w<=0 {seq![40u8,32u8,98u8,111u8,97u8,114u8,100u8]}
+    else {result_text(i,g,d,w-1)+application(i,g,d,(w-1) as u64)}
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires w<64, d ==> g.op==21 || 25<=g.op<=27,
+    ensures r.is_ok() ==> old(b).0@==application(i,g,d,w)+final(b).0@,
+))]
+fn result_column(b: &mut Cursor, i: usize, g: Goal, d: bool, w: u64) -> Check<()> {
+    eat(b, &[b' '])?;
+    if d {
+        let k = truth(g, w)?;
+        let x = g.x;
+        let y = g.y;
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(x>>w&1<=1 && y>>w&1<=1) by(bit_vector);}
+        gate(b, k + 2 * ((x >> w) & 1) as u8 + ((y >> w) & 1) as u8)?;
+    } else {
+        operand(b, i as u64, true, w)?;
+    }
+    if g.out >> w & 1 == 1 {
+        eat(b, &[b'b', b'a', b'd', b' ', b'o', b'k'])?;
+    } else {
+        eat(b, &[b'o', b'k', b' ', b'b', b'a', b'd'])?;
+    }
+    eat(b, &[b' ', b')'])?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(b).0@,application(i,g,d,w)+b.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires d ==> g.op==21 || 25<=g.op<=27,
+    ensures r.is_ok() ==> row.0@==result_text(i,g,d,64)+seq![32u8,41u8],
+))]
+fn result_row(row: Cursor, i: usize, g: Goal, d: bool) -> Check<()> {
+    let mut b = row;
+    eat(&mut b, &[b'(', b' ', b'b', b'o', b'a', b'r', b'd'])?;
+    let mut w = 0u64;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant w<=64,row.0@==result_text(i,g,d,w as int)+b.0@,
+            d ==> g.op==21 || 25<=g.op<=27,
+        decreases 64-w,
+    ))]
+    while w < 64 {
+        result_column(&mut b, i, g, d, w)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(result_text(i,g,d,w+1)==result_text(i,g,d,w as int)+application(i,g,d,w));
+            assert(ext_equal(row.0@,result_text(i,g,d,w+1)+b.0@));
+        }
+        w += 1;
+    }
+    eat(&mut b, &[b' ', b')'])?;
+    if !b.0.is_empty() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(row.0@,result_text(i,g,d,64)+seq![32u8,41u8]));}
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn segment(t:Expected,i:usize,first:int,end:int)->bool {
+    let g=t.goals@[i as int];
+    let d=direct(t.graph@,i as int);
+    &&& g.op==t.graph@[i as int].op
+    &&& t.rows@[t.aux@.len()+i].0@==result_text(i,g,d,64)+seq![32u8,41u8]
+    &&& if d {first==end} else {
+        exists |base:int| #[trigger] helpers(t,i,g,first,base)
+            && first<=base && end==base+offset(g.op,64)
+            && forall |w:int| 0<=w<64 ==> #[trigger] output_gate(t,i,base,w)
+    }
+}
+
+spec fn emitted(t:Expected,i:int,at:int)->bool
+    decreases t.graph@.len()-i,
+{
+    if i>=t.graph@.len() {at==t.names@.len()} else {
+        exists |end:int| #[trigger] segment(t,i as usize,at,end) && emitted(t,i+1,end)
+    }
+}
+
+pub closed spec fn generated(t:Expected)->bool {
+    &&& t.graph@.len()==t.goals@.len()<=4096
+    &&& t.rows@.len()==t.aux@.len()+t.graph@.len()
+    &&& emitted(t,0,129)
+}
+
+proof fn advance(t:Expected,i:usize,at:usize,end:usize)
+    requires i<t.graph@.len(),segment(t,i,at as int,end as int),
+    ensures emitted(t,i+1,end as int) ==> emitted(t,i as int,at as int),
+{
+    reveal_with_fuel(emitted,2);
+    if emitted(t,i+1,end as int) {
+        assert(segment(t,(i as int) as usize,at as int,end as int));
+        assert(exists |e:int| #[trigger] segment(t,i,at as int,e) && emitted(t,i+1,e));
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i<t.graph.len()==t.goals.len(),t.rows.len()==t.aux.len()+t.graph.len(),
+        first>=129,referenced==used(t.graph@,t.graph@.len() as int,i as int),
+    ensures r.is_ok() ==> first<=r.unwrap() && segment(t,i,first as int,r.unwrap() as int),
+))]
+fn check_segment(t: Expected, i: usize, first: usize, referenced: bool) -> Check<usize> {
+    let n = t.graph[i];
+    let g = t.goals[i];
+    if n.op != g.op {
+        return Err(MATCH);
+    }
+    let d = !referenced && n.refs == 0 && n.z == 0 && matches!(n.op, 21 | 25..=27);
+    result_row(t.rows[t.aux.len() + i], i, g, d)?;
+    if d {
+        return Ok(first);
+    }
+    let base = helper_end(t, i, g, first)?;
+    let end = output_end(t, i, base)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(helpers(t,i,g,first as int,base as int));
+        assert(segment(t,i,first as int,end as int));
+    }
+    Ok(end)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires t.rows.len()==t.aux.len()+t.graph.len(),
+    ensures r.is_ok() ==> generated(t),
+))]
+pub(crate) fn check_generated(t: Expected) -> Check<()> {
+    if t.graph.len() != t.goals.len() || t.graph.len() > 4096 {
+        return Err(MATCH);
+    }
+    let used_rows = references(t.graph)?;
+    let mut i = 0usize;
+    let mut at = 129usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=t.graph.len()==t.goals.len()<=4096,at>=129,
+            t.rows.len()==t.aux.len()+t.graph.len(),
+            forall |j:int| 0<=j<4096 ==> #[trigger] used_rows@[j]==used(t.graph@,t.graph@.len() as int,j),
+            emitted(t,i as int,at as int) ==> generated(t),
+        decreases t.graph.len()-i,
+    ))]
+    while i < t.graph.len() {
+        let end = check_segment(t, i, at, used_rows[i])?;
+        #[cfg(verus_keep_ghost)]
+        proof! {advance(t,i,at,end);}
+        at = end;
+        i += 1;
+    }
+    if at != t.names.len() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(emitted(t,i as int,at as int));}
+    Ok(())
 }
 
 // Entries 0..4 select union. The next three blocks of eight are the

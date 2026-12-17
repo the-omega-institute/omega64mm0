@@ -711,6 +711,7 @@ pub closed spec fn source(t:Expected)->bool {
     let n=preamble().len() as int;
     &&& fixed(t)
     &&& crate::witness::schedule(t)
+    &&& crate::board::generated(t)
     &&& t.graph@.len()>0 && t.rows@.len()==t.aux@.len()+t.graph@.len()
     &&& primitives(t.names@) && t.hyp.0@==premise(64)+seq![32u8,41u8]
     &&& unique_names(t.names@)
@@ -1165,7 +1166,8 @@ impl Expected<'_> {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> source(*self) && unique_names(self.names@) && fixed(*self),
+        ensures r.is_ok() ==> source(*self) && unique_names(self.names@) && fixed(*self)
+            && crate::board::generated(*self),
     ))]
     /// Supply term IDs in strict byte order of their names. The source stays in declaration order.
     pub fn check_source(&self, order: &[usize]) -> Check<()> {
@@ -1181,6 +1183,7 @@ impl Expected<'_> {
         }
         let total = n + self.rows.len();
         crate::witness::check(*self)?;
+        crate::board::check_generated(*self)?;
         if self.names.len() < 129 {
             return Err(MATCH);
         }
