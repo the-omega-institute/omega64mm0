@@ -583,7 +583,7 @@ struct Terms {
     names: Vec<String>,
     bodies: Vec<String>,
 }
-fn fixture() -> (String, Vec<u8>, usize, usize, usize) {
+fn genesis_terms() -> Terms {
     let genesis = std::str::from_utf8(GENESIS).unwrap();
     let mut names = vec!["ok".into(), "bad".into(), "board".into()];
     let mut bodies = Vec::new();
@@ -601,7 +601,12 @@ fn fixture() -> (String, Vec<u8>, usize, usize, usize) {
             body.into()
         });
     }
-    let target = Terms { names, bodies };
+    Terms { names, bodies }
+}
+
+fn fixture() -> (String, Vec<u8>, usize, usize, usize) {
+    let genesis = std::str::from_utf8(GENESIS).unwrap();
+    let target = genesis_terms();
     let spec = format!(
         "{genesis}theorem example: $ board{} $ > $ board{} $;\n",
         " ok".repeat(64),
@@ -903,4 +908,54 @@ fn genesis_columns_match_the_exact_truth_tables() {
             assert_eq!(lines[id+k],format!("def {name}{bits} (b0 b1 b2 b3: bit): bit = $ sum{bits} ( {flag}{bits} b0 b1 ) ( {flag}{bits} b2 b3 ) $;"));
         }
     }
+}
+
+#[test]
+fn genesis_reference_checks_each_body_and_its_source() {
+    use omega64mm0_core::{reference::check, text::Expected};
+    let (target, proof, ..) = fixture();
+    let terms = genesis_terms();
+    let names: Vec<_> = terms.names.iter().map(|s| Cursor(s.as_bytes())).collect();
+    let bodies: Vec<_> = terms.bodies.iter().map(|s| Cursor(s.as_bytes())).collect();
+    let premise = format!("( board{} )", " ok".repeat(64));
+    let conclusion = format!("( board{} )", " ( meet00 ok bad )".repeat(64));
+    let t = Expected {
+        source: Cursor(target.as_bytes()),
+        names: &names,
+        bodies: &bodies,
+        rows: &[Cursor(conclusion.as_bytes())],
+        labels: &[Cursor(b"example")],
+        hyp: Cursor(premise.as_bytes()),
+    };
+    assert_eq!(check(t, &proof), Ok(()));
+    for i in (0..2).chain(86..126) {
+        let mut bad = bodies.clone();
+        // Each replacement is another well-formed expression of the same arity.
+        let body = &terms.bodies[i];
+        let altered = match i {
+            0 | 1 => terms.bodies[1 - i].clone(),
+            86..=109 if body.contains(" low ") => body.replace(" low ", " high "),
+            86..=109 => body.replace(" high ", " low "),
+            110..=117 => body.replace("carry", "borrow"),
+            _ => body.replace("borrow", "carry"),
+        };
+        assert_ne!(body, &altered);
+        bad[i] = Cursor(altered.as_bytes());
+        assert_eq!(
+            check(Expected { bodies: &bad, ..t }, &proof),
+            Err("ARITHMETIC_TABLE_MISMATCH"),
+            "body {i}"
+        );
+    }
+    let changed = target.replacen("$ low f t $", "$ high f t $", 1);
+    assert_ne!(target, changed);
+    assert!(check(
+        Expected {
+            source: Cursor(changed.as_bytes()),
+            ..t
+        },
+        &proof
+    )
+    .is_err());
+    assert!(check(t, &proof[..proof.len() - 1]).is_err());
 }

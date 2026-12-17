@@ -12,6 +12,7 @@ pub mod conversion;
 pub mod file;
 pub mod machine;
 pub mod reader;
+pub mod reference;
 pub mod text;
 pub mod unify;
 use reader::Cursor;

@@ -54,15 +54,21 @@ constructed word unfolds to 64 ok arguments.
 In the other direction, `from_checked` starts from the successful
 `verify_strict` postcondition. It takes two independently specified inputs.
 
-1. For a fixed version, one canonical reference file must establish
-   `table_sources` for the two selectors and 40 arithmetic definitions.
+1. For a fixed version, [reference::check](../crates/omega64mm0-core/src/reference.rs)
+   checks the two selectors and 40 arithmetic definitions against the
+   expected wires, then reuses the MM0 file checker on the same layout
+   and its proof. Verus proves that success establishes `table_sources`
+   and a canonical reference with the compiled genesis prefix.
    [The text proof](../crates/omega64mm0-core/src/text.rs) uses the checked
    offset after definition 126. Its `same_genesis` lemma proves that all
    canonical files share the three primitive names and all 126 definition
    names and bodies. Extensions and theorems may differ. `same_tables`
-   transfers the reference fact to each target. The fixture checks the
-   [actual prefix](genesis.mm0). A formal proof of the reference fact for
-   the embedded bytes is still required.
+   transfers this fact to each target. The [reference test](../crates/omega64mm0-core/tests/cases.rs)
+   executes that check on the [actual prefix](genesis.mm0) and a separate
+   meet proof. This execution is a required premise for these bytes. Verus
+   does not evaluate the embedded file at proof time. A changed build must
+   re-establish the premise. The kernel does not run the reference check
+   on user requests.
 2. For each request, the receiver supplies one canonical layout whose bytes
    equal the target, with the independently chosen sound row, operands and
    operation. `request` requires 65 binary flags with the first zero and one

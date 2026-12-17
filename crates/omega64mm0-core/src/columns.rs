@@ -743,9 +743,9 @@ pub proof fn same_tables(t:Expected,u:Expected)
 // The receiver supplies one independent canonical layout. The target
 // bytes must match exactly, but no expansion or derivation is required
 // of that layout. The proof stream supplies those facts separately.
-pub proof fn from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,reference:Expected,u:Expected,k:int,x:u64,y:u64,sub:bool,r:Word)
+pub proof fn from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,k:int,x:u64,y:u64,sub:bool,r:Word)
     requires crate::checked(target,mmb,n),u.source.0@==target,
-        crate::text::canonical_text(reference),table_sources(reference),
+        crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),request(u,k,x,y,sub,r),
     ensures n==u.rows@.len(),result(r),r==canonical(x,y,sub),
         sub && x==0 ==> r.value==(-(y as int))%18446744073709551616int,
@@ -758,6 +758,7 @@ pub proof fn from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,reference:Expected,
     crate::file::accepted_source(mmb,t);
     crate::text::checked_layout(t);
     crate::text::same_text(t,u);
+    let reference=choose |v:Expected| crate::text::canonical_text(v) && #[trigger] table_sources(v);
     same_tables(t,reference);
     same_cells(t,u,r,0);
     assert(t.names@[2].0@==u.names@[2].0@);
