@@ -250,6 +250,11 @@ pub fn close_board(
 
 #[cfg(verus_keep_ghost)]
 verus! {
+pub proof fn formal_marker()
+    ensures VAR==usize::MAX,
+{
+}
+
 pub struct Definition {
     pub arena:Seq<App>,
     pub root:usize,

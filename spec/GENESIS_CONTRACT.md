@@ -26,20 +26,55 @@ Each theorem has exactly one premise, a board with 64 literal ok arguments.
 Each conclusion must match the submitted text and unfold to the same board.
 The premise is explicit. This inference cannot prove its own premise or an
 arbitrary closed proposition. In [smoke.mm0](../tests/smoke.mm0) each example has two theorems. The first
-checks all 64 sum bits. The second checks both the sum and outgoing carry
-at every column. A term `addijk` selects argument number `2*sum + carry`
-starting from zero. Only the asserted pair has an ok argument. The
+checks all 64 result bits. The second checks both the result bit and outgoing
+flag at every column. A term `addijk` or `subijk` selects argument number
+`2*bit + flag` starting from zero. In the requested template only the
+asserted pair has an ok argument. The
 [script](../tests/smoke.mm1) uses the given premise for each conversion.
 
 * For 56 + 8, bits 0 to 2 have input 000. Bit 3 has 110, bits 4 and 5
   have 101, and bit 6 has 001. The only set result bit is 6.
 * For (2^64 - 1) + 1, bit 0 has 110 and bits 1 to 63 have 101.
   Each result bit is zero. Carry out of bit 63 is one.
+* For 64 - 8, the borrow propagates from bit 3 through bit 5. The result
+  is 56 and the final borrow is zero.
+* For 0 - 1, all 64 bits are set and the final borrow is one.
 
-The example fixes incoming carries in the term names. The Rust fixture
-independently checks column order and the linkage to the preceding carry.
-This sample does not prove the linkage for arbitrary compiler output.
-The receiver must verify the selected operands and linkage for each request.
+## From the proof to a word
+
+The [Verus lemmas](../crates/omega64mm0-core/src/columns.rs) are erased
+before execution. For every pair of unsigned 64-bit operands and either
+operation, `all_inputs` constructs the 64-bit residue and all 65 flags.
+The first flag is zero. Column i consumes flag i and supplies flag i+1.
+With M = 2^64, addition gives x + y = value + M * carry. Subtraction gives
+x - y = value - M * borrow. Setting x to zero covers modular negation.
+For a correctly wired board, `correct_columns_expand` shows that the
+constructed word unfolds to 64 ok arguments.
+
+In the other direction, `from_checked` starts from the successful
+`verify_strict` postcondition. It requires the following two facts for
+the same checked text.
+
+1. `table_sources` describes the two selector bodies and 40 arithmetic
+   bodies in the fixed declaration order. The fixture checks these against
+   the [actual prefix](genesis.mm0). Deriving this fact from the embedded
+   prefix alone remains a separate proof obligation.
+2. `request` binds the independently chosen sound row, operands and operation
+   to the exact board text. It requires 65 binary flags with the first zero
+   and one ok among the four arguments at each column. It assumes no result
+   equation or correct intermediate flags.
+
+`from_text` recovers the definitions and the wired columns from those
+spellings and the checked expansions. It proves the equations and uniqueness
+of both the result and the flag sequence. The receiver must still establish
+the two facts for the submitted bytes and bind prior references, the witness
+and the result to the original program. The proof does not construct an MMB
+stream or establish compiler termination.
+
+For example, replacing the first `add000 ok bad bad bad` of 56 + 8 with
+`add000 ok ok bad bad` leaves an unused second ok. Using
+`add001 bad bad ok bad` supplies an incoming one instead. Both new
+conclusions can have valid MM0 proofs. Neither matches the original request.
 
 ## Resource and trust limits
 

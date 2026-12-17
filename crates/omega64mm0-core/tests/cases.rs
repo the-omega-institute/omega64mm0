@@ -821,16 +821,24 @@ fn script_and_target_agree_on_every_conversion() {
 }
 
 #[test]
-fn both_additions_cover_the_word_and_final_carry() {
+fn arithmetic_examples_cover_the_word_and_final_flag() {
     let mut lines = TARGET
         .strip_prefix(std::str::from_utf8(GENESIS).unwrap())
         .unwrap()
         .lines();
-    for (name, left, right, result, overflow) in [
-        ("add56", 56u64, 8u64, 64u64, false),
-        ("wrap", u64::MAX, 1, 0, true),
+    for (name, op, left, right, result, overflow) in [
+        ("add56", "add", 56u64, 8u64, 64u64, false),
+        ("wrap", "add", u64::MAX, 1, 0, true),
+        ("sub64", "sub", 64, 8, 56, false),
+        ("neg1", "sub", 0, 1, u64::MAX, true),
     ] {
-        assert_eq!(left.overflowing_add(right), (result, overflow));
+        let sub = op == "sub";
+        let actual = if sub {
+            left.overflowing_sub(right)
+        } else {
+            left.overflowing_add(right)
+        };
+        assert_eq!(actual, (result, overflow));
         let mut carry = 0;
         let mut sum_board = String::new();
         let mut pair_board = String::new();
@@ -839,14 +847,18 @@ fn both_additions_cover_the_word_and_final_carry() {
             let y = (right >> i) & 1;
             let z = (result >> i) & 1;
             let abc = format!("{x}{y}{carry}");
-            let total = x + y + carry;
-            assert_eq!(total & 1, z);
-            carry = total >> 1;
+            let total = if sub {
+                x as i64 - (y + carry) as i64
+            } else {
+                (x + y + carry) as i64
+            };
+            assert_eq!(total.rem_euclid(2), z as i64);
+            carry = u64::from(!(0..=1).contains(&total));
             let args = if z == 0 { "ok bad" } else { "bad ok" };
             sum_board.push_str(&format!(" ( sum{abc} {args} )"));
             let mut pair = ["bad"; 4];
             pair[(2 * z + carry) as usize] = "ok";
-            pair_board.push_str(&format!(" ( add{abc} {} )", pair.join(" ")));
+            pair_board.push_str(&format!(" ( {op}{abc} {} )", pair.join(" ")));
         }
         assert_eq!(carry, u64::from(overflow));
         for (suffix, board) in [("witness", sum_board), ("sound", pair_board)] {
@@ -860,4 +872,35 @@ fn both_additions_cover_the_word_and_final_carry() {
         }
     }
     assert_eq!(lines.next(), None);
+}
+
+#[test]
+fn genesis_columns_match_the_exact_truth_tables() {
+    let lines: Vec<_> = std::str::from_utf8(GENESIS)
+        .unwrap()
+        .lines()
+        .skip(2)
+        .collect();
+    assert_eq!(lines[3], "def low (f _t: bit): bit = $ f $;");
+    assert_eq!(lines[4], "def high (_f t: bit): bit = $ t $;");
+    for k in 0..8 {
+        let bits = format!("{k:03b}");
+        let x = (k >> 2) as i32;
+        let y = ((k >> 1) & 1) as i32;
+        let i = (k & 1) as i32;
+        for (id, name, selected) in [
+            (89, "sum", (x + y + i) % 2 == 1),
+            (97, "borrow", x < y + i),
+            (105, "carry", x + y + i >= 2),
+        ] {
+            let selector = if selected { "high" } else { "low" };
+            assert_eq!(
+                lines[id + k],
+                format!("def {name}{bits} (f t: bit): bit = $ {selector} f t $;")
+            );
+        }
+        for (id, name, flag) in [(113, "add", "carry"), (121, "sub", "borrow")] {
+            assert_eq!(lines[id+k],format!("def {name}{bits} (b0 b1 b2 b3: bit): bit = $ sum{bits} ( {flag}{bits} b0 b1 ) ( {flag}{bits} b2 b3 ) $;"));
+        }
+    }
 }

@@ -349,6 +349,12 @@ pub closed spec fn accepted(b:Seq<u8>,target:Expected)->bool {
         && #[trigger] checks(s,0,nt,(nt+nh) as usize)
 }
 
+pub proof fn accepted_source(b:Seq<u8>,t:Expected)
+    requires accepted(b,t),
+    ensures crate::text::source(t),
+{
+}
+
 proof fn start_scan(b:Seq<u8>,target:Expected,scan:Scan,nt:usize,nh:usize,total:usize)
     requires scan.target==target, layout(b,nt,nh,scan.file),
         scan.defs@.len()==0, scan.proj@.len()==0, crate::text::source(target),
@@ -371,6 +377,7 @@ pub open spec fn definition_at(t:Expected,d:Seq<Definition>,k:int)->bool {
     let b=d[k];
     let index=conversion::expand(d.take(k),b.arena,b.vars,b.root as int);
     &&& 0<=k<t.bodies@.len()
+    &&& b.arena.len()<=usize::MAX && b.root<b.arena.len()
     &&& b.vars==machine::arity((k+3) as usize)
     &&& machine::formed(b.arena,k+3,b.vars as int)
     &&& crate::text::spells(b.arena,t.names@,b.vars,t.bodies@[k].0@,seq![b.root])
@@ -385,6 +392,7 @@ pub open spec fn library(t:Expected,d:Seq<Definition>)->bool {
 // contain literal ok constants, even if other terms also reduce to ok.
 pub open spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:usize,e:usize)->bool {
     &&& 0<=k<t.rows@.len()
+    &&& a.len()<=usize::MAX
     &&& machine::formed(a,t.names@.len() as int,0)
     &&& crate::text::spells(a,t.names@,0,t.hyp.0@,seq![h])
     &&& crate::text::spells(a,t.names@,0,t.rows@[k].0@,seq![e])
@@ -422,7 +430,7 @@ pub proof fn inspect_expansion(t:Expected)
 }
 
 proof fn extend_library(t:Expected,d:Seq<Definition>,b:Definition)
-    requires library(t,d), d.len()<t.bodies@.len(),
+    requires library(t,d), d.len()<t.bodies@.len(),b.arena.len()<=usize::MAX,b.root<b.arena.len(),
         machine::formed(b.arena,d.len() as int+3,b.vars as int),
         crate::text::spells(b.arena,t.names@,b.vars,t.bodies@[d.len() as int].0@,seq![b.root]),
         b.vars==machine::arity((d.len()+3) as usize),
@@ -490,6 +498,7 @@ proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>)
         crate::text::premise_shape(s.target,i,st,e);
         let h=st.hyp.unwrap();
         let a=st.arena@;
+        assert(a.len()==st.arena.len());
         board_values(a,d,s.proj@,e,h);
         assert(conclusion_at(s.target,d,i-nt,a,h,e));
         assert(conclusion(s.target,d,i-nt));
@@ -535,6 +544,7 @@ proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition
         }
         conversion::expansion(d,p.push(VAR),b.arena,n,e as int,q[i as int]);
         conversion::extend(d,p,b,q);
+        assert(st.arena.len()==b.arena.len());
         extend_library(s.target,d,b);
         expand_definitions(t,(i+1) as usize,nt,total,d.push(b));
     }

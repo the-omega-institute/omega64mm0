@@ -6,6 +6,8 @@ extern crate alloc;
 use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+pub mod columns;
 pub mod conversion;
 pub mod file;
 pub mod machine;

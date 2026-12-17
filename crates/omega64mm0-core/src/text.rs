@@ -668,6 +668,158 @@ pub closed spec fn source(t:Expected)->bool {
     &&& n<=src.len() && src.take(n)==preamble()
     &&& lines(t,0,src.skip(n))
 }
+// Invert the spelling judgment one token at a time. A name is consumed
+// through the following space, including when one name prefixes another.
+pub(crate) closed spec fn clean_names(n:Seq<Cursor>)->bool {
+    &&& primitives(n) && unique_names(n)
+    &&& forall |i:int| 0<=i<n.len() ==> ({
+        let s=(#[trigger] n[i]).0@;
+        s.len()>0 && s[0]!=40 && forall |j:int| 0<=j<s.len() ==> #[trigger] s[j]!=32
+    })
+}
+
+pub(crate) proof fn names_clean(t:Expected)
+    requires source(t),
+    ensures clean_names(t.names@),
+{
+    let n=t.names@;
+    assert forall |i:int| 0<=i<n.len() implies ({
+        let s=(#[trigger] n[i]).0@;
+        s.len()>0 && s[0]!=40 && forall |j:int| 0<=j<s.len() ==> #[trigger] s[j]!=32
+    }) by {
+        let s=n[i].0@;
+        if i<3 {
+            assert(OK@==seq![111u8,107u8]);
+            assert(BAD@==seq![98u8,97u8,100u8]);
+            assert(BOARD@==seq![98u8,111u8,97u8,114u8,100u8]);
+        } else {assert(identifier(s));}
+        assert forall |j:int| 0<=j<s.len() implies #[trigger] s[j]!=32 by {
+            if i<3 { if j==0 {} else if j==1 {} else if j==2 {} else if j==3 {} }
+            else if j>0 {assert(letter(s[j]) || 48<=s[j]<=57);}
+        }
+    }
+}
+
+proof fn split_name(n:Seq<Cursor>,h:int,i:int,r:Seq<u8>,s:Seq<u8>)
+    requires clean_names(n),0<=h<n.len(),0<=i<n.len(),
+        n[h].0@+seq![32u8]+r==n[i].0@+seq![32u8]+s,
+    ensures h==i,r==s,
+{
+    let x=n[h].0@;
+    let y=n[i].0@;
+    let b=x+seq![32u8]+r;
+    assert(b==y+seq![32u8]+s);
+    assert(b[x.len() as int]==32);
+    assert(b[y.len() as int]==32);
+    if x.len()<y.len(){
+        assert(b[x.len() as int]==32 && y[x.len() as int]==32);
+    } else if y.len()<x.len(){
+        assert(b[y.len() as int]==32 && x[y.len() as int]==32);
+    }
+    assert(x.len()==y.len());
+    assert(ext_equal(b.take(x.len() as int),x));
+    assert(ext_equal(b.take(y.len() as int),y));
+    assert(ext_equal(b.skip(x.len() as int+1),r));
+    assert(ext_equal(b.skip(y.len() as int+1),s));
+}
+
+pub open spec fn formal_text(vars:usize,x:int)->Seq<u8> {
+    if vars==2 {if x==0 {seq![102u8]} else {seq![116u8]}}
+    else {seq![98u8,(48+x) as u8]}
+}
+
+// Fixed column definitions only use arities two and four. The tokens for
+// their formals cannot be confused with an application or either literal.
+pub(crate) proof fn read_formal(a:Seq<App>,n:Seq<Cursor>,vars:usize,prior:int,
+    j:usize,rest:Seq<usize>,x:int,b:Seq<u8>)
+    requires clean_names(n),0<=x<vars,vars==2 || vars==4,
+        crate::machine::formed(a,prior,vars as int),prior<=n.len(),prior<129,
+        j<a.len()<=usize::MAX,rest.len()>0 || b.len()==0,
+        spells(a,n,vars,formal_text(vars,x)+(if rest.len()==0 {b} else {seq![32u8]+b}),seq![j]+rest),
+    ensures j==x, a[j as int].id==VAR, a[j as int].args@.len()==0,spells(a,n,vars,b,rest),
+{
+    crate::conversion::formal_marker();
+    let text=formal_text(vars,x)+(if rest.len()==0 {b} else {seq![32u8]+b});
+    let todo=seq![j]+rest;
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<text.len()
+        && #[trigger] token(a,n,vars,text,todo,r,u) && spells(a,n,vars,r,u);
+    let h=a[j as int].id;
+    assert(text[0]!=40);
+    if h!=VAR {
+        assert(a[j as int].args@.len()==0);
+        assert(h<2);
+        assert(text[0]==n[h as int].0@[0]);
+        if h==0 {assert(OK@[0]==111);}
+        else {assert(BAD@[1]==97);assert(text[1]==97);}
+    }
+    assert(ext_equal(todo.skip(1),rest));
+    assert(j<vars);
+    if vars==2 {assert(text[0]==spelling(j,vars)[0]);}
+    else {assert(text[1]==spelling(j,vars)[1]);}
+    assert(j==x);
+    assert(ext_equal(formal_text(vars,x),spelling(j,vars)));
+    let off=if vars==2 {1int} else {2int};
+    let end=if rest.len()==0 {off} else {off+1};
+    assert(ext_equal(text.skip(end),b));
+    assert(ext_equal(text.skip(end),r));
+}
+
+pub(crate) proof fn read_application(a:Seq<App>,n:Seq<Cursor>,vars:usize,j:usize,rest:Seq<usize>,
+    id:int,b:Seq<u8>)
+    requires clean_names(n),0<=id<n.len(),j<a.len(),j!=VAR,
+        spells(a,n,vars,seq![40u8,32u8]+n[id].0@+seq![32u8]+b,seq![j]+rest),
+    ensures a[j as int].id==id,
+        spells(a,n,vars,b,a[j as int].args@+seq![VAR]+rest),
+{
+    let text=seq![40u8,32u8]+n[id].0@+seq![32u8]+b;
+    let todo=seq![j]+rest;
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<text.len()
+        && #[trigger] token(a,n,vars,text,todo,r,u) && spells(a,n,vars,r,u);
+    let x=a[j as int];
+    assert(text[0]==40);
+    if x.id==VAR {
+        assert(spelling(j,vars)[0]!=40);
+    }
+    let i=x.id as int;
+    assert(n[i].0@[0]!=40);
+    assert(ext_equal(todo.skip(1),rest));
+    assert(x.args@.len()>0);
+    assert(text==seq![40u8,32u8]+n[i].0@+(seq![32u8]+r));
+    assert(ext_equal(text.skip(2),n[id].0@+seq![32u8]+b));
+    assert(ext_equal(text.skip(2),n[i].0@+seq![32u8]+r));
+    split_name(n,id,i,b,r);
+}
+
+pub(crate) proof fn read_leaf(a:Seq<App>,n:Seq<Cursor>,j:usize,rest:Seq<usize>,id:int,b:Seq<u8>)
+    requires clean_names(n),0<=id<2,j<a.len(),j!=VAR,rest.len()>0,
+        spells(a,n,0,n[id].0@+seq![32u8]+b,seq![j]+rest),
+    ensures a[j as int].id==id,a[j as int].args@.len()==0,spells(a,n,0,b,rest),
+{
+    let text=n[id].0@+seq![32u8]+b;
+    let todo=seq![j]+rest;
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<text.len()
+        && #[trigger] token(a,n,0,text,todo,r,u) && spells(a,n,0,r,u);
+    assert(ext_equal(todo.skip(1),rest));
+    assert(text[0]!=40);
+    let i=a[j as int].id as int;
+    assert(ext_equal(n[id].0@+seq![32u8]+b,n[i].0@+seq![32u8]+r));
+    split_name(n,id,i,b,r);
+}
+
+pub(crate) proof fn read_close(a:Seq<App>,n:Seq<Cursor>,vars:usize,rest:Seq<usize>,b:Seq<u8>)
+    requires rest.len()>0,spells(a,n,vars,seq![41u8,32u8]+b,seq![VAR]+rest),
+    ensures spells(a,n,vars,b,rest),
+{
+    let text=seq![41u8,32u8]+b;
+    let todo=seq![VAR]+rest;
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<text.len()
+        && #[trigger] token(a,n,vars,text,todo,r,u) && spells(a,n,vars,r,u);
+    assert(ext_equal(todo.skip(1),rest));
+    assert(text==seq![41u8]+(seq![32u8]+r));
+    assert(ext_equal(text.skip(2),b));
+    assert(ext_equal(text.skip(2),r));
+}
+
 proof fn add_line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)
     requires i<t.bodies@.len()+t.rows@.len(),line(t,i,b,label,rest),
     ensures lines(t,i+1,rest) ==> lines(t,i,b),

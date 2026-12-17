@@ -1,0 +1,712 @@
+//! Proofs over the declarations and boards of a checked MM0B file.
+//! This module is erased. No word arithmetic runs in the verifier.
+use crate::conversion::{expand, App, Definition, VAR};
+use crate::file::{complete_library, conclusion_at};
+use crate::text::Expected;
+use vstd::prelude::*;
+
+verus! {
+
+// Symbol numbers include the three primitive terms. Each declaration can
+// only refer to the prefix ending immediately before its own symbol.
+pub open spec fn head(d:Seq<Definition>,id:int) -> Option<usize> {
+    let b=d[id-3];
+    expand(d.take(id-3),b.arena,b.vars,b.root as int)
+}
+
+pub open spec fn leaf(a:Seq<App>,i:int,v:int)->bool {
+    &&& 0<=i<a.len() && a[i].id==v
+    &&& a[i].args@.len()==0
+}
+
+pub open spec fn binary(a:Seq<App>,i:int,h:int,x:int,y:int)->bool {
+    &&& 0<=x<i && 0<=y<i && i<a.len()
+    &&& a[i].id==h && a[i].args@.len()==2
+    &&& a[i].args@[0]==x && a[i].args@[1]==y
+}
+
+pub open spec fn selector(b:Definition,bit:int)->bool {
+    &&& b.vars==2
+    &&& b.root==bit && leaf(b.arena,bit,VAR as int)
+}
+
+pub open spec fn bit_table(b:Definition,bit:int)->bool {
+    &&& b.vars==2
+    &&& leaf(b.arena,0,VAR as int) && leaf(b.arena,1,VAR as int)
+    &&& binary(b.arena,b.root as int,3+bit,0,1)
+}
+
+pub open spec fn compose(b:Definition,s:int,f:int)->bool {
+    let a=b.arena;
+    let args=a[b.root as int].args@;
+    let l=args[0] as int;
+    let r=args[1] as int;
+    &&& b.vars==4
+    &&& forall |i:int| 0<=i<4 ==> #[trigger] leaf(a,i,VAR as int)
+    &&& binary(a,b.root as int,s,l,r)
+    &&& binary(a,l,f,0,1) && binary(a,r,f,2,3)
+}
+
+// Literal low/high wiring in the fixed MM0 declaration order.
+pub open spec fn sum_wire(k:int)->int {
+    if k==1 || k==2 || k==4 || k==7 {1} else {0}
+}
+pub open spec fn flag_wire(k:int,sub:bool)->int {
+    if sub {
+        if k==1 || k==2 || k==3 || k==7 {1} else {0}
+    } else {
+        if k==3 || k==5 || k==6 || k==7 {1} else {0}
+    }
+}
+pub open spec fn flag_id(k:int,sub:bool)->int { (if sub {97int} else {105int})+k }
+pub open spec fn pair_id(k:int,sub:bool)->int { (if sub {121int} else {113int})+k }
+
+pub open spec fn column_defs(d:Seq<Definition>,k:int,sub:bool)->bool {
+    &&& bit_table(d[89+k-3],sum_wire(k))
+    &&& bit_table(d[flag_id(k,sub)-3],flag_wire(k,sub))
+    &&& compose(d[pair_id(k,sub)-3],89+k,flag_id(k,sub))
+}
+pub open spec fn tables(d:Seq<Definition>)->bool {
+    &&& d.len()>=126 && selector(d[0],0) && selector(d[1],1)
+    &&& forall |k:int,sub:bool| 0<=k<8 ==> #[trigger] column_defs(d,k,sub)
+}
+
+proof fn bit_head(d:Seq<Definition>,id:int,v:int)
+    requires 5<=id<d.len()+3, 0<=v<2, selector(d[v],v), bit_table(d[id-3],v),
+    ensures head(d,id)==Some(v as usize),
+{
+    let b=d[id-3];
+    let prefix=d.take(id-3);
+    let p=prefix[v];
+    assert(p==d[v]);
+    crate::conversion::formal_marker();
+    assert(expand(prefix.take(v),p.arena,p.vars,p.root as int)==Some(v as usize));
+    assert(expand(prefix,b.arena,2,v)==Some(v as usize));
+    assert(expand(prefix,b.arena,2,b.root as int)==Some(v as usize));
+}
+
+proof fn compose_head(d:Seq<Definition>,id:int,s:int,f:int,z:int,c:int)
+    requires 3<=s<id<d.len()+3,id<129, 3<=f<id,
+        d[s-3].vars==2, d[f-3].vars==2, compose(d[id-3],s,f),
+        0<=z<2, 0<=c<2, head(d,s)==Some(z as usize), head(d,f)==Some(c as usize),
+    ensures head(d,id)==Some((2*z+c) as usize),
+{
+    let b=d[id-3];
+    let a=b.arena;
+    let prefix=d.take(id-3);
+    assert(ext_equal(prefix.take(s-3),d.take(s-3)));
+    assert(ext_equal(prefix.take(f-3),d.take(f-3)));
+    let j=a[b.root as int].args@[z] as int;
+    assert(binary(a,j,f,2*z,2*z+1));
+    assert(leaf(a,2*z+c,VAR as int));
+    crate::conversion::formal_marker();
+    assert(expand(prefix,a,4,2*z+c)==Some((2*z+c) as usize));
+    assert(expand(prefix,a,4,j)==Some((2*z+c) as usize));
+    assert(expand(prefix,a,4,b.root as int)==Some((2*z+c) as usize));
+}
+
+pub proof fn table_entry(d:Seq<Definition>,k:int,sub:bool)
+    requires tables(d),0<=k<8,
+    ensures head(d,pair_id(k,sub))==Some((2*sum_wire(k)+flag_wire(k,sub)) as usize),
+{
+    assert(column_defs(d,k,sub));
+    let z=sum_wire(k);
+    let c=flag_wire(k,sub);
+    bit_head(d,89+k,z);
+    bit_head(d,flag_id(k,sub),c);
+    compose_head(d,pair_id(k,sub),89+k,flag_id(k,sub),z,c);
+}
+
+pub open spec fn signed(sub:bool,x:int)->int {if sub {-x} else {x}}
+
+pub proof fn column_identity(x:int,y:int,i:int,sub:bool)
+    requires 0<=x<2,0<=y<2,0<=i<2,
+    ensures ({
+        let k=4*x+2*y+i;
+        x+signed(sub,y+i)==sum_wire(k)+signed(sub,2*flag_wire(k,sub))
+    }),
+{
+    let k=4*x+2*y+i;
+    assert(0<=k<8);
+}
+
+// Weight and quotient for the remaining high digits, without machine overflow.
+pub open spec fn radix(w:int)->int
+    decreases w,
+{
+    if w<=0 {1} else {2*radix(w-1)}
+}
+pub open spec fn high(x:int,w:int)->int
+    decreases w,
+{
+    if w<=0 {x} else {high(x,w-1)/2}
+}
+pub open spec fn digit(x:int,w:int)->int { high(x,w)%2 }
+
+proof fn radix64()
+    ensures radix(64)==18446744073709551616,
+{
+    assert(radix(64)==18446744073709551616) by(compute_only);
+}
+
+proof fn bound(x:u64,w:int)
+    requires 0<=w<=64,
+    ensures 0<=high(x as int,w)<radix(64-w),
+    decreases w,
+{
+    if w==0 {radix64();}
+    else {
+        bound(x,w-1);
+        assert(radix(64-(w-1))==2*radix(64-w));
+    }
+}
+
+pub struct Word {
+    pub left:u64,
+    pub right:u64,
+    pub sub:bool,
+    pub value:u64,
+    pub flags:Seq<int>,
+}
+
+pub open spec fn links(r:Word)->bool {
+    &&& r.flags.len()==65 && r.flags[0]==0
+    &&& forall |i:int| 0<=i<=64 ==> 0<= #[trigger] r.flags[i] <2
+}
+
+pub open spec fn inputs(r:Word,i:int)->int {
+    4*digit(r.left as int,i)+2*digit(r.right as int,i)+r.flags[i]
+}
+pub open spec fn outputs(r:Word,i:int)->int {
+    2*digit(r.value as int,i)+r.flags[i+1]
+}
+
+// One selected ok literal proves the requested pair. The three unselected
+// arguments must be bad, so an all-ok replacement cannot certify a result.
+pub open spec fn cell(a:Seq<App>,j:int,r:Word,i:int)->bool {
+    let args=a[j].args@;
+    &&& 0<=j<a.len() && a[j].id==pair_id(inputs(r,i),r.sub) && args.len()==4
+    &&& forall |k:int| 0<=k<4 ==> ({
+        let at=#[trigger] args[k] as int;
+        at<j && leaf(a,at,if k==outputs(r,i){0int}else{1int})
+    })
+}
+
+pub open spec fn wired(a:Seq<App>,e:usize,r:Word)->bool {
+    &&& links(r)
+    &&& e<a.len() && a[e as int].id==2 && a[e as int].args@.len()==64
+    &&& forall |i:int| 0<=i<64 ==> #[trigger] cell(a,a[e as int].args@[i] as int,r,i)
+}
+
+pub open spec fn equation(r:Word,i:int)->bool {
+    digit(r.left as int,i)+signed(r.sub,digit(r.right as int,i)+r.flags[i])
+        ==digit(r.value as int,i)+signed(r.sub,2*r.flags[i+1])
+}
+
+proof fn cell_iff(d:Seq<Definition>,a:Seq<App>,j:int,r:Word,i:int)
+    requires tables(d),links(r),0<=i<64,cell(a,j,r,i),
+    ensures (expand(d,a,0,j)==Some(0usize))==encoded(r,i),
+        encoded(r,i)==>equation(r,i),
+{
+    let k=inputs(r,i);
+    let h=pair_id(k,r.sub);
+    assert(0<=k<8);
+    assert(column_defs(d,k,r.sub));
+    table_entry(d,k,r.sub);
+    column_identity(digit(r.left as int,i),digit(r.right as int,i),r.flags[i],r.sub);
+    let z=sum_wire(k);
+    let c=flag_wire(k,r.sub);
+    let p=2*z+c;
+    assert(0<=p<4);
+    let child=a[j].args@[p] as int;
+    assert(child<j);
+    crate::conversion::formal_marker();
+    assert(d[h-3].vars==4);
+    assert(expand(d,a,0,j)==expand(d,a,0,child));
+    if p==outputs(r,i){
+        assert(leaf(a,child,0));
+        assert(expand(d,a,0,child)==Some(0usize));
+        assert(z==digit(r.value as int,i) && c==r.flags[i+1]);
+    } else {
+        assert(leaf(a,child,1));
+        assert(expand(d,a,0,child)==Some(1usize));
+    }
+}
+
+proof fn telescope(r:Word,i:int)
+    requires links(r),0<=i<=64,forall |w:int| 0<=w<64 ==> #[trigger] equation(r,w),
+    ensures high(r.left as int,i)+signed(r.sub,high(r.right as int,i)+r.flags[i])
+        ==high(r.value as int,i)+signed(r.sub,radix(64-i)*r.flags[64]),
+    decreases 64-i,
+{
+    if i==64 {
+        bound(r.left,i);
+        bound(r.right,i);
+        bound(r.value,i);
+        assert(radix(0)==1);
+    } else {
+        telescope(r,i+1);
+        assert(equation(r,i));
+        assert(radix(64-i)==2*radix(64-(i+1)));
+        assert(radix(64-i)*r.flags[64]==2*(radix(64-(i+1))*r.flags[64])) by(nonlinear_arith)
+            requires radix(64-i)==2*radix(64-(i+1));
+    }
+}
+
+pub open spec fn result(r:Word)->bool {
+    let m=18446744073709551616int;
+    let exact=r.left+signed(r.sub,r.right as int);
+    &&& exact==r.value+signed(r.sub,m*r.flags[64])
+    &&& r.value==exact%m
+    &&& (r.flags[64]==1)==if r.sub {r.left<r.right} else {r.left+r.right>=m}
+}
+
+pub proof fn word_result(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:usize,e:usize,r:Word)
+    requires complete_library(t,d),tables(d),conclusion_at(t,d,k,a,h,e),wired(a,e,r),
+    ensures result(r),
+{
+    assert forall |i:int| 0<=i<64 implies #[trigger] equation(r,i) by {
+        let j=a[e as int].args@[i] as int;
+        assert(cell(a,j,r,i));
+        cell_iff(d,a,j,r,i);
+    }
+    telescope(r,0);
+    radix64();
+    assert(r.flags[64]==0 || r.flags[64]==1);
+}
+
+// Construct flags without assuming a proof or any output bit.
+pub open spec fn flag(x:u64,y:u64,sub:bool,i:int)->int
+    decreases i,
+{
+    if i<=0 {0} else {
+        flag_wire(4*digit(x as int,i-1)+2*digit(y as int,i-1)+flag(x,y,sub,i-1),sub)
+    }
+}
+
+pub open spec fn canonical(x:u64,y:u64,sub:bool)->Word {
+    let exact=x+signed(sub,y as int);
+    Word {
+        left:x,right:y,sub:sub,
+        value:(exact%18446744073709551616int) as u64,
+        flags:Seq::new(65,|i:int|flag(x,y,sub,i)),
+    }
+}
+
+proof fn canonical_links(x:u64,y:u64,sub:bool)
+    ensures links(canonical(x,y,sub)),
+{
+    let r=canonical(x,y,sub);
+    assert forall |i:int| 0<=i<=64 implies 0<= #[trigger] r.flags[i] <2 by {
+        assert(r.flags[i]==flag(x,y,sub,i));
+    }
+}
+
+// At column i, the unconsumed suffixes differ by the top overflow times
+// 2^(64-i). Dividing by two determines the next carry and the next suffix.
+proof fn suffix_value(x:u64,y:u64,sub:bool,i:int)
+    requires 0<=i<=64,
+    ensures ({
+        let r=canonical(x,y,sub);
+        let top=(x+signed(sub,y as int))/18446744073709551616int;
+        high(x as int,i)+signed(sub,high(y as int,i)+r.flags[i])
+            ==high(r.value as int,i)+radix(64-i)*top
+    }),
+    decreases i,
+{
+    let r=canonical(x,y,sub);
+    let top=(x+signed(sub,y as int))/18446744073709551616int;
+    canonical_links(x,y,sub);
+    if i==0 {
+        radix64();
+        assert(0<=(x+signed(sub,y as int))%18446744073709551616int<=u64::MAX);
+    } else {
+        suffix_value(x,y,sub,i-1);
+        let j=i-1;
+        let k=inputs(r,j);
+        column_identity(digit(x as int,j),digit(y as int,j),r.flags[j],sub);
+        assert(r.flags[i]==flag_wire(k,sub));
+        assert(radix(64-j)==2*radix(64-i));
+        assert(radix(64-j)*top==2*(radix(64-i)*top)) by(nonlinear_arith)
+            requires radix(64-j)==2*radix(64-i);
+        assert(sum_wire(k)==digit(r.value as int,j));
+    }
+}
+
+pub open spec fn encoded(r:Word,i:int)->bool {
+    let k=inputs(r,i);
+    &&& 0<=k<8
+    &&& digit(r.value as int,i)==sum_wire(k)
+    &&& r.flags[i+1]==flag_wire(k,r.sub)
+}
+
+pub proof fn all_inputs(x:u64,y:u64,sub:bool)
+    ensures ({
+        let r=canonical(x,y,sub);
+        &&& links(r) && result(r)
+        &&& forall |i:int| 0<=i<64 ==> #[trigger] encoded(r,i)
+    }),
+{
+    let r=canonical(x,y,sub);
+    canonical_links(x,y,sub);
+    let top=(x+signed(sub,y as int))/18446744073709551616int;
+    assert forall |i:int| 0<=i<64 implies #[trigger] encoded(r,i) by {
+        suffix_value(x,y,sub,i);
+        suffix_value(x,y,sub,i+1);
+        let k=inputs(r,i);
+        column_identity(digit(x as int,i),digit(y as int,i),r.flags[i],sub);
+        assert(r.flags[i+1]==flag_wire(k,sub));
+        assert(radix(64-i)==2*radix(64-(i+1)));
+        assert(radix(64-i)*top==2*(radix(64-(i+1))*top)) by(nonlinear_arith)
+            requires radix(64-i)==2*radix(64-(i+1));
+    }
+    assert forall |i:int| 0<=i<64 implies #[trigger] equation(r,i) by {
+        assert(encoded(r,i));
+        column_identity(digit(x as int,i),digit(y as int,i),r.flags[i],sub);
+    }
+    telescope(r,0);
+    radix64();
+    assert(r.flags[64]==0 || r.flags[64]==1);
+}
+
+proof fn flag_unique(r:Word,i:int)
+    requires links(r),0<=i<=64,forall |w:int| 0<=w<64 ==> #[trigger] encoded(r,w),
+    ensures r.flags[i]==flag(r.left,r.right,r.sub,i),
+    decreases i,
+{
+    if i>0 {
+        flag_unique(r,i-1);
+        assert(encoded(r,i-1));
+    }
+}
+
+pub proof fn unique_word(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:usize,e:usize,r:Word)
+    requires complete_library(t,d),tables(d),conclusion_at(t,d,k,a,h,e),wired(a,e,r),
+    ensures result(r),r==canonical(r.left,r.right,r.sub),
+        r.sub && r.left==0 ==> r.value==(-(r.right as int))%18446744073709551616int,
+{
+    word_result(t,d,k,a,h,e,r);
+    assert forall |i:int| 0<=i<64 implies #[trigger] encoded(r,i) by {
+        let j=a[e as int].args@[i] as int;
+        assert(cell(a,j,r,i));
+        cell_iff(d,a,j,r,i);
+    }
+    let s=canonical(r.left,r.right,r.sub);
+    assert forall |i:int| 0<=i<65 implies #[trigger] r.flags[i]==s.flags[i] by {
+        flag_unique(r,i);
+    }
+    assert(ext_equal(r.flags,s.flags));
+}
+
+// This converse concerns definition expansion. It does not manufacture a
+// proof stream or assert that a particular compiler terminates.
+pub proof fn correct_columns_expand(d:Seq<Definition>,a:Seq<App>,e:usize,r:Word)
+    requires tables(d),wired(a,e,r),r==canonical(r.left,r.right,r.sub),
+    ensures forall |i:int| 0<=i<64 ==> ({
+        let j=#[trigger] a[e as int].args@[i] as int;
+        expand(d,a,0,j)==Some(0usize)
+    }),
+{
+    all_inputs(r.left,r.right,r.sub);
+    assert forall |i:int| 0<=i<64 implies ({
+        let j=#[trigger] a[e as int].args@[i] as int;
+        expand(d,a,0,j)==Some(0usize)
+    }) by {
+        let j=a[e as int].args@[i] as int;
+        assert(cell(a,j,r,i));
+        assert(encoded(r,i));
+        cell_iff(d,a,j,r,i);
+    }
+}
+
+// The public board text uses the internal parenthesized spelling from
+// Expected.rows. The source judgment checks the outer dollar delimiters.
+pub open spec fn args_text(t:Expected,r:Word,i:int,k:int,b:Seq<u8>)->Seq<u8>
+    decreases 4-k,
+{
+    if k>=4 {seq![41u8,32u8]+b}
+    else {
+        let id=if k==outputs(r,i){0int}else{1int};
+        t.names@[id].0@+seq![32u8]+args_text(t,r,i,k+1,b)
+    }
+}
+
+pub open spec fn cells_text(t:Expected,r:Word,i:int)->Seq<u8>
+    decreases 64-i,
+{
+    if i>=64 {seq![41u8]}
+    else {
+        let id=pair_id(inputs(r,i),r.sub);
+        seq![40u8,32u8]+t.names@[id].0@+seq![32u8]
+            +args_text(t,r,i,0,cells_text(t,r,i+1))
+    }
+}
+
+pub open spec fn board_text(t:Expected,r:Word)->Seq<u8> {
+    seq![40u8,32u8]+t.names@[2].0@+seq![32u8]+cells_text(t,r,0)
+}
+
+proof fn read_args(t:Expected,r:Word,i:int,a:Seq<App>,args:Seq<usize>,rest:Seq<usize>,
+    k:int,b:Seq<u8>,j:int)
+    requires crate::text::clean_names(t.names@),0<=k<=4,args.len()+k==4,
+        j<a.len(),a.len()<=usize::MAX,rest.len()>0,
+        forall |p:int| 0<=p<args.len() ==> #[trigger] args[p]<j,
+        crate::text::spells(a,t.names@,0,args_text(t,r,i,k,b),args+seq![VAR]+rest),
+    ensures crate::text::spells(a,t.names@,0,b,rest),
+        forall |p:int| 0<=p<args.len() ==> leaf(a,#[trigger] args[p] as int,
+            if p+k==outputs(r,i){0int}else{1int}),
+    decreases 4-k,
+{
+    let n=t.names@;
+    if k==4 {
+        assert(ext_equal(args+seq![VAR]+rest,seq![VAR]+rest));
+        crate::text::read_close(a,n,0,rest,b);
+    } else {
+        crate::conversion::formal_marker();
+        let id=if k==outputs(r,i){0int}else{1int};
+        let tail=args.skip(1)+seq![VAR]+rest;
+        assert(ext_equal(seq![args[0]]+tail,args+seq![VAR]+rest));
+        crate::text::read_leaf(a,n,args[0],tail,id,args_text(t,r,i,k+1,b));
+        assert forall |p:int| 0<=p<args.skip(1).len() implies #[trigger] args.skip(1)[p]<j by {
+            assert(args.skip(1)[p]==args[p+1]);
+        }
+        read_args(t,r,i,a,args.skip(1),rest,k+1,b,j);
+        assert forall |p:int| 0<=p<args.len() implies leaf(a,#[trigger] args[p] as int,
+            if p+k==outputs(r,i){0int}else{1int}) by {
+            if p>0 {assert(args.skip(1)[p-1]==args[p]);}
+        }
+    }
+}
+
+proof fn read_cells(t:Expected,r:Word,i:int,a:Seq<App>,xs:Seq<usize>)
+    requires crate::text::clean_names(t.names@),t.names@.len()>=129,
+        crate::machine::formed(a,t.names@.len() as int,0),a.len()<=usize::MAX,
+        links(r),0<=i<=64,xs.len()+i==64,
+        forall |p:int| 0<=p<xs.len() ==> #[trigger] xs[p]<a.len(),
+        crate::text::spells(a,t.names@,0,cells_text(t,r,i),xs+seq![VAR]),
+    ensures forall |p:int| 0<=p<xs.len() ==> #[trigger] cell(a,xs[p] as int,r,p+i),
+    decreases 64-i,
+{
+    if i<64 {
+        crate::conversion::formal_marker();
+        let j=xs[0];
+        let rest=xs.skip(1)+seq![VAR];
+        let b=cells_text(t,r,i+1);
+        let id=pair_id(inputs(r,i),r.sub);
+        assert(ext_equal(seq![j]+rest,xs+seq![VAR]));
+        assert(113<=id<129);
+        crate::text::read_application(a,t.names@,0,j,rest,id,args_text(t,r,i,0,b));
+        let args=a[j as int].args@;
+        assert(args.len()==4);
+        read_args(t,r,i,a,args,rest,0,b,j as int);
+        assert(cell(a,j as int,r,i));
+        assert forall |p:int| 0<=p<xs.skip(1).len() implies #[trigger] xs.skip(1)[p]<a.len() by {
+            assert(xs.skip(1)[p]==xs[p+1]);
+        }
+        read_cells(t,r,i+1,a,xs.skip(1));
+        assert forall |p:int| 0<=p<xs.len() implies #[trigger] cell(a,xs[p] as int,r,p+i) by {
+            if p>0 {
+                assert(xs.skip(1)[p-1]==xs[p]);
+                assert(cell(a,xs.skip(1)[p-1] as int,r,p-1+(i+1)));
+            }
+        }
+    }
+}
+
+pub proof fn from_text(t:Expected,mmb:Seq<u8>,k:int,r:Word)
+    requires crate::file::accepted(mmb,t),crate::file::expanded(t),table_sources(t),
+        links(r),0<=k<t.rows@.len(),t.rows@[k].0@==board_text(t,r),
+    ensures result(r),r==canonical(r.left,r.right,r.sub),
+{
+    crate::file::accepted_source(mmb,t);
+    crate::file::inspect_expansion(t);
+    let d=choose |d:Seq<Definition>| #[trigger] complete_library(t,d);
+    tables_from_text(t,d);
+    crate::text::names_clean(t);
+    crate::conversion::formal_marker();
+    assert(crate::file::conclusion(t,d,k));
+    let (a,h,e)=choose |a:Seq<App>,h:usize,e:usize| #[trigger] conclusion_at(t,d,k,a,h,e);
+    let xs=a[e as int].args@;
+    assert(ext_equal(seq![e]+seq![],seq![e]));
+    crate::text::read_application(a,t.names@,0,e,seq![],2,cells_text(t,r,0));
+    assert(ext_equal(xs+seq![VAR]+seq![],xs+seq![VAR]));
+    read_cells(t,r,0,a,xs);
+    assert forall |i:int| 0<=i<64 implies #[trigger] cell(a,xs[i] as int,r,i) by {
+        assert(cell(a,xs[i] as int,r,i+0));
+    }
+    assert(wired(a,e,r));
+    unique_word(t,d,k,a,h,e,r);
+}
+
+// Byte templates for the bodies of the fixed arithmetic declarations.
+// The positions below are the inspected names in the checked specification.
+pub open spec fn call_text(t:Expected,id:int,body:Seq<u8>)->Seq<u8> {
+    seq![40u8,32u8]+t.names@[id].0@+seq![32u8]+body
+}
+
+pub open spec fn two_formals(v:usize,x:int,b:Seq<u8>)->Seq<u8> {
+    crate::text::formal_text(v,x)+seq![32u8]+(crate::text::formal_text(v,x+1)+seq![32u8]+b)
+}
+
+pub open spec fn table_text(t:Expected,v:int)->Seq<u8> {
+    call_text(t,3+v,two_formals(2,0,seq![41u8]))
+}
+
+pub open spec fn combined_text(t:Expected,s:int,f:int)->Seq<u8> {
+    let right=call_text(t,f,two_formals(4,2,seq![41u8,32u8]+seq![41u8]));
+    let left=call_text(t,f,two_formals(4,0,seq![41u8,32u8]+right));
+    call_text(t,s,left)
+}
+
+pub open spec fn table_sources(t:Expected)->bool {
+    &&& t.names@.len()>=129 && t.bodies@.len()>=126
+    &&& t.bodies@[0].0@==seq![102u8] && t.bodies@[1].0@==seq![116u8]
+    &&& forall |k:int| 0<=k<8 ==> ({
+        &&& (#[trigger] t.bodies@[86+k]).0@==table_text(t,sum_wire(k))
+        &&& t.bodies@[94+k].0@==table_text(t,flag_wire(k,true))
+        &&& t.bodies@[102+k].0@==table_text(t,flag_wire(k,false))
+        &&& t.bodies@[110+k].0@==combined_text(t,89+k,105+k)
+        &&& t.bodies@[118+k].0@==combined_text(t,89+k,97+k)
+    })
+}
+
+proof fn read_pair(t:Expected,d:Seq<Definition>,id:int,j:usize,rest:Seq<usize>,
+    op:int,x:int,tail:Seq<u8>)
+    requires crate::text::clean_names(t.names@),89<=id<129,id<t.names@.len(),id<d.len()+3,
+        crate::file::definition_at(t,d,id-3),3<=op<id,crate::machine::arity(op as usize)==2,
+        j<d[id-3].arena.len(),0<=x && x+1<d[id-3].vars,tail.len()>0,
+        crate::text::spells(d[id-3].arena,t.names@,d[id-3].vars,
+            call_text(t,op,two_formals(d[id-3].vars,x,tail)),seq![j]+rest),
+    ensures binary(d[id-3].arena,j as int,op,x,x+1),
+        crate::text::spells(d[id-3].arena,t.names@,d[id-3].vars,tail,seq![VAR]+rest),
+{
+    crate::conversion::formal_marker();
+    let a=d[id-3].arena;
+    let v=d[id-3].vars;
+    let n=t.names@;
+    let args=a[j as int].args@;
+    crate::text::read_application(a,n,v,j,rest,op,two_formals(v,x,tail));
+    assert(v==2 || v==4);
+    assert(j>=v && args.len()==2);
+    let next=seq![VAR]+rest;
+    let more=seq![args[1]]+next;
+    let y=crate::text::formal_text(v,x+1)+seq![32u8]+tail;
+    assert(ext_equal(seq![args[0]]+more,args+seq![VAR]+rest));
+    assert(ext_equal(two_formals(v,x,tail),crate::text::formal_text(v,x)+(seq![32u8]+y)));
+    crate::text::read_formal(a,n,v,id,args[0],more,x,y);
+    assert(ext_equal(y,crate::text::formal_text(v,x+1)+(seq![32u8]+tail)));
+    crate::text::read_formal(a,n,v,id,args[1],next,x+1,tail);
+}
+
+proof fn read_table(t:Expected,d:Seq<Definition>,id:int,v:int)
+    requires crate::text::clean_names(t.names@),89<=id<113,id<t.names@.len(),id<d.len()+3,
+        crate::file::definition_at(t,d,id-3),0<=v<2,t.bodies@[id-3].0@==table_text(t,v),
+    ensures bit_table(d[id-3],v),
+{
+    let b=d[id-3];
+    assert(ext_equal(seq![b.root]+seq![],seq![b.root]));
+    read_pair(t,d,id,b.root,seq![],3+v,0,seq![41u8]);
+    assert(leaf(b.arena,0,VAR as int));
+    assert(leaf(b.arena,1,VAR as int));
+}
+
+proof fn read_combined(t:Expected,d:Seq<Definition>,id:int,s:int,f:int)
+    requires crate::text::clean_names(t.names@),113<=id<129,id<t.names@.len(),id<d.len()+3,
+        crate::file::definition_at(t,d,id-3),89<=s<97,97<=f<113,
+        t.bodies@[id-3].0@==combined_text(t,s,f),
+    ensures compose(d[id-3],s,f),
+{
+    let b=d[id-3];
+    let a=b.arena;
+    let args=a[b.root as int].args@;
+    let left=args[0];
+    let right=args[1];
+    let last=seq![41u8,32u8]+seq![41u8];
+    let rhs=call_text(t,f,two_formals(4,2,last));
+    let lhs=call_text(t,f,two_formals(4,0,seq![41u8,32u8]+rhs));
+    crate::conversion::formal_marker();
+    assert(ext_equal(seq![b.root]+seq![],seq![b.root]));
+    crate::text::read_application(a,t.names@,4,b.root,seq![],s,lhs);
+    assert(b.root>=4 && args.len()==2);
+    let tail=seq![right]+seq![VAR];
+    assert(ext_equal(seq![left]+tail,args+seq![VAR]+seq![]));
+    read_pair(t,d,id,left,tail,f,0,seq![41u8,32u8]+rhs);
+    crate::text::read_close(a,t.names@,4,tail,rhs);
+    read_pair(t,d,id,right,seq![VAR],f,2,last);
+    assert forall |i:int| 0<=i<4 implies #[trigger] leaf(a,i,VAR as int) by {
+        assert(a[i].id==VAR);
+    }
+}
+
+pub proof fn tables_from_text(t:Expected,d:Seq<Definition>)
+    requires crate::text::source(t),complete_library(t,d),table_sources(t),
+    ensures tables(d),
+{
+    crate::text::names_clean(t);
+    assert forall |v:int| 0<=v<2 implies #[trigger] selector(d[v],v) by {
+        let b=d[v];
+        assert(crate::file::definition_at(t,d,v));
+        assert(ext_equal(seq![b.root]+seq![],seq![b.root]));
+        assert(ext_equal(t.bodies@[v].0@,crate::text::formal_text(2,v)+seq![]));
+        crate::text::read_formal(b.arena,t.names@,2,v+3,b.root,seq![],v,seq![]);
+    }
+    assert(selector(d[0],0) && selector(d[1],1));
+    assert forall |k:int,sub:bool| 0<=k<8 implies #[trigger] column_defs(d,k,sub) by {
+        let s=89+k;
+        let f=flag_id(k,sub);
+        let p=pair_id(k,sub);
+        assert(t.bodies@[86+k].0@==table_text(t,sum_wire(k)));
+        assert(crate::file::definition_at(t,d,s-3));
+        assert(crate::file::definition_at(t,d,f-3));
+        assert(crate::file::definition_at(t,d,p-3));
+        read_table(t,d,s,sum_wire(k));
+        read_table(t,d,f,flag_wire(k,sub));
+        read_combined(t,d,p,s,f);
+    }
+}
+
+// The independent receiver fixes a row and operands. A proposed result
+// and intermediate flags are untrusted. The template constrains syntax
+// and linkage only, without requiring any arithmetic equality.
+pub open spec fn request(t:Expected,k:int,x:u64,y:u64,sub:bool,r:Word)->bool {
+    &&& 0<=k<t.rows@.len()
+    &&& r.left==x && r.right==y && r.sub==sub
+    &&& links(r) && t.rows@[k].0@==board_text(t,r)
+}
+
+// Two different positions cannot both claim ok, even if the selector
+// would never visit the extra position when unfolding this board.
+pub proof fn one_choice(a:Seq<App>,j:int,r:Word,i:int,p:int,q:int)
+    requires links(r),0<=i<64,cell(a,j,r,i),0<=p<4,0<=q<4,
+        a[a[j].args@[p] as int].id==0,a[a[j].args@[q] as int].id==0,
+    ensures p==q,p==outputs(r,i),
+        i==0 ==> (a[j].id as int - pair_id(0,r.sub))%2==0,
+{
+    let args=a[j].args@;
+    assert(args[p]<j && args[q]<j);
+    if p!=outputs(r,i) {assert(leaf(a,args[p] as int,1));}
+    if q!=outputs(r,i) {assert(leaf(a,args[q] as int,1));}
+}
+
+// Public elimination of the checker postcondition. The caller establishes
+// the two input predicates on the same checked spelling, including any
+// additional definitions that precede its selected row.
+pub proof fn from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,k:int,x:u64,y:u64,sub:bool,r:Word)
+    requires crate::checked(target,mmb,n),
+        forall |t:Expected| t.source.0@==target && t.rows@.len()==n
+            && #[trigger] crate::text::source(t) && crate::file::expanded(t) ==>
+                table_sources(t) && request(t,k,x,y,sub,r),
+    ensures result(r),r==canonical(x,y,sub),
+        sub && x==0 ==> r.value==(-(y as int))%18446744073709551616int,
+        sub && x==0 ==> (r.flags[64]==1)==(y!=0),
+{
+    let t=choose |t:Expected| t.source.0@==target && t.rows@.len()==n
+        && #[trigger] crate::file::accepted(mmb,t) && crate::file::expanded(t)
+        && crate::pairing(t.labels@)==Some(None)
+        && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@);
+    crate::file::accepted_source(mmb,t);
+    assert(request(t,k,x,y,sub,r));
+    from_text(t,mmb,k,r);
+}
+
+}
