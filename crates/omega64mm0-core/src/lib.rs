@@ -10,6 +10,7 @@ mod proof;
 pub mod reader;
 pub mod text;
 pub mod unify;
+mod witness;
 pub use alu::eval;
 pub use derivation::{binds, check_closed, valid_lane_inputs, Failure, Node, CLOSED};
 pub use proof::{verify, Goal, MAGIC};

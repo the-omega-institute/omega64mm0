@@ -157,8 +157,26 @@ that value. The checker requires these and the calc theorems in source order
 before all output theorems. Each conversion uses the same board premise.
 Checking the complete ordered set is essential. MM0 checks the local column
 equations. Rust binds the operands, chooses the trace and links consecutive
-steps. Verus checks the bit equation in conversion::column. The translation,
-trace construction and composition of the conversions need separate proofs.
+steps. The core checks the supplied graph against the goal operands.
+For every source row the sequence contains exactly the required links in
+slot order, followed by a nonempty consecutive block numbered from zero
+for each arithmetic operation. Step, hit and plane link every reference.
+Shifts link all references when the shift count is a reference. No other
+operation may add an auxiliary theorem.
+
+The production witness.rs checks the actual 64 applications of every
+auxiliary conclusion against these records. A link at bit w requires
+the precise r<source>w<w> name and the two leaves in the order given
+by bit w of that earlier output. A calc at bit w requires the exact
+add or sub term ID from the operands and incoming flag, and all four
+leaves, with the only ok at the output digit and outgoing flag index.
+These checks also apply at bit 63. They supplement the independent
+normalization. For times and all four division operations the core also
+checks the entire ordered arithmetic sequence from bound inputs, including
+zero terms, restorations, quotient updates and both positive adjustments.
+For dot, spin, mulq, crt and tick the full recurrence is still external.
+The selected answer step, its result definitions, and the connection to
+the general mathematical specification still need separate proofs.
 
 ### Fixed wiring
 
@@ -267,8 +285,8 @@ require the given row, step, sign and operands and recompute the residue
 modulo 2^64. All decimal fields are canonical unsigned numbers. The CLI
 still supplies the parsed graph, auxiliary sequence, fixed preamble, name
 table and reconstructed file. It requires byte equality with the submitted
-MM0 file. The label check alone does not establish that every required
-step was supplied or that the arithmetic expressions implement that step.
+MM0 file. See Arithmetic witnesses for the additional checks on the
+sequence and on the actual applications behind those labels.
 
 On the same allocations used for binding, read each expected expression
 in prefix order. Match variables f and t for two parameters or the exact

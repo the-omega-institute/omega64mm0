@@ -121,7 +121,7 @@ fn check_spec(spec: &[u8], rows: &[Goal]) -> Result<(), String> {
     Ok(())
 }
 
-// verus-boundary ccc76854556f05a61b3ce2c233870712c16fe5aed84ee01449b39364fd973fa2 Reads files, compares the submitted specification and passes the original graph to verification.
+// verus-boundary 0875327d9590c815306ec1186e0cdf04ba7672ea60e3487e135de122e622e005 Reads files, compares the submitted specification and passes independent graph and goal inputs to verification.
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().collect();
     if let [_, mode, source, goal, spec, proof] = args.as_slice() {
@@ -136,7 +136,7 @@ fn run() -> Result<(), String> {
             if target.text.as_bytes() != read(spec, 16 * 1024 * 1024)? {
                 return Err("selector MM0 mismatch".into());
             }
-            mmb::verify(&target, &graph, &read(proof, 32 * 1024 * 1024)?)?;
+            mmb::verify(&target, &graph, &rows, &read(proof, 32 * 1024 * 1024)?)?;
             println!(
                 "MMB verified {} selector conversions for {} rows (fixed board premise), all conclusion bits independently reduced to ok",
                 target.rows.len(), rows.len()

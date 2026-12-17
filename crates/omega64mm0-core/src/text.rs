@@ -25,6 +25,7 @@ pub struct Expected<'a> {
     pub bodies: &'a [Cursor<'a>],
     pub rows: &'a [Cursor<'a>],
     pub graph: &'a [Node],
+    pub goals: &'a [crate::Goal],
     pub aux: &'a [Aux],
     pub hyp: Cursor<'a>,
 }
@@ -102,7 +103,7 @@ proof fn join(a:Seq<App>,names:Seq<Cursor>,vars:usize,b:Seq<u8>,todo:Seq<usize>,
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> old(b).0@==expected@+final(b).0@,
 ))]
-fn eat(b: &mut Cursor, expected: &[u8]) -> Check<()> {
+pub(crate) fn eat(b: &mut Cursor, expected: &[u8]) -> Check<()> {
     if b.0.len() < expected.len() {
         return Err(MATCH);
     }
@@ -277,13 +278,14 @@ pub fn matches(
 
 #[cfg(verus_keep_ghost)]
 verus! {
-pub open spec fn corresponds(t:Expected,i:usize,thm:bool,st:State,e:usize,vars:usize)->bool{
+pub closed spec fn corresponds(t:Expected,i:usize,thm:bool,st:State,e:usize,vars:usize)->bool{
     let a=st.arena@;
     let nt=t.names@.len() as int;
     if thm {
         &&& nt<=i<nt+t.rows@.len() && vars==0 && st.hyp.is_some()
         &&& spells(a,t.names@,0,t.hyp.0@,seq![st.hyp.unwrap()])
         &&& spells(a,t.names@,0,t.rows@[i-nt].0@,seq![e])
+        &&& crate::witness::wired(t,i-nt,a,e as int)
     }else{
         &&& 3<=i<nt && i-3<t.bodies@.len() && st.hyp.is_none()
         &&& spells(a,t.names@,vars,t.bodies@[i-3].0@,seq![e])
@@ -431,7 +433,8 @@ impl Expected<'_> {
                 0,
                 work,
             )?;
-            matches(&st.arena, e, self.rows[i - nt], self.names, 0, work)
+            matches(&st.arena, e, self.rows[i - nt], self.names, 0, work)?;
+            crate::witness::columns(*self, i - nt, &st.arena, e)
         } else {
             if i < 3 || i >= nt || i - 3 >= self.bodies.len() || st.hyp.is_some() {
                 return Err(MATCH);
@@ -443,7 +446,7 @@ impl Expected<'_> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-spec fn decimal(x:u64)->Seq<u8>
+pub(crate) open spec fn decimal(x:u64)->Seq<u8>
     decreases x,
 {
     let d=seq![(48+x%10) as u8];
@@ -560,6 +563,7 @@ spec fn lines(t:Expected,i:int,b:Seq<u8>)->bool
 pub closed spec fn source(t:Expected)->bool {
     let src=t.source.0@;
     let n=t.preamble.0@.len() as int;
+    &&& crate::witness::schedule(t)
     &&& t.graph@.len()>0 && t.rows@.len()==t.aux@.len()+t.graph@.len()
     &&& n<=src.len() && src.take(n)==t.preamble.0@
     &&& lines(t,0,src.skip(n))
@@ -577,7 +581,7 @@ proof fn add_line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> old(b).0@==decimal(x)+final(b).0@,
 ))]
-fn number(b: &mut Cursor, x: u64) -> Check<()> {
+pub(crate) fn number(b: &mut Cursor, x: u64) -> Check<()> {
     let mut n = 0;
     let mut v = 0u64;
     #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -800,6 +804,7 @@ impl Expected<'_> {
             return Err(MATCH);
         }
         let total = n + self.rows.len();
+        crate::witness::check(*self)?;
         let mut b = self.source;
         eat(&mut b, self.preamble.0)?;
         #[cfg(verus_keep_ghost)]

@@ -119,8 +119,13 @@ fn views(strings: &[String]) -> Vec<Cursor<'_>> {
     strings.iter().map(|s| Cursor(s.as_bytes())).collect()
 }
 
-// verus-boundary 2dd23a2e517952a624424f4624dbf993c2d6e3c5408a71842ae2ae68d3500252 Borrows target buffers, graph and ordered auxiliary inputs for core verification.
-pub(super) fn verify(target: &Target, graph: &[omega64mm0_core::Node], bytes: &[u8]) -> Check<()> {
+// verus-boundary 278737d041d5a1a2dcd89a6856d2dbab9a597f0e3e29bb157ca8363bf2235142 Borrows target, graph, goal and auxiliary buffers for core verification.
+pub(super) fn verify(
+    target: &Target,
+    graph: &[omega64mm0_core::Node],
+    goals: &[omega64mm0_core::Goal],
+    bytes: &[u8],
+) -> Check<()> {
     let names = views(&target.names);
     let bodies = views(&target.bodies);
     let rows = views(&target.rows);
@@ -135,6 +140,7 @@ pub(super) fn verify(target: &Target, graph: &[omega64mm0_core::Node], bytes: &[
         bodies: &bodies,
         rows: &rows,
         graph,
+        goals,
         aux: &target.aux,
         hyp: Cursor(target.hyp.as_bytes()),
     };
@@ -151,6 +157,113 @@ pub(super) fn verify(target: &Target, graph: &[omega64mm0_core::Node], bytes: &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn full_auxiliary_schedule_at_word_and_division_boundaries() {
+        for (source, out) in [
+            ("times 7 0 0", 0),
+            ("times 3 9223372036854775808 0", 1u64 << 63),
+            ("div 18446744073709551615 1 0", u64::MAX),
+            ("mod 18446744073709551615 18446744073709551615 0", 0),
+            ("div 0 2 0", 0),
+            ("quot 1 7 0", 0),
+            ("rem 12 4 0", 4),
+            ("rem 1 18446744073709551615 0", 1),
+        ] {
+            let graph = crate::program(source).unwrap();
+            let goals = crate::goals(&format!("{source} {out}")).unwrap();
+            let t = Target::new(&graph, &goals).unwrap();
+            let names = views(&t.names);
+            let bodies = views(&t.bodies);
+            let rows = views(&t.rows);
+            let spec = Expected {
+                source: Cursor(t.text.as_bytes()),
+                preamble: Cursor(t.text.split_once("def low").unwrap().0.as_bytes()),
+                names: &names,
+                bodies: &bodies,
+                rows: &rows,
+                graph: &graph,
+                goals: &goals,
+                aux: &t.aux,
+                hyp: Cursor(t.hyp.as_bytes()),
+            };
+            assert_eq!(spec.check_source(), Ok(()), "{source}");
+            let last = t.aux.len() - 1;
+            let mut truncated = rows.clone();
+            truncated.remove(last);
+            let mut lines: Vec<_> = t.text.lines().collect();
+            lines.remove(lines.len() - 2);
+            let edited = lines.join("\n") + "\n";
+            let mut bad = spec;
+            bad.source = Cursor(edited.as_bytes());
+            bad.aux = &t.aux[..last];
+            bad.rows = &truncated;
+            assert_eq!(bad.check_source(), Err(MATCH), "{source}");
+        }
+    }
+
+    #[test]
+    fn actual_arithmetic_columns_are_bound_even_when_the_replacement_reduces_to_ok() {
+        let graph = crate::program("times 0 0 0").unwrap();
+        let goals = crate::goals("times 0 0 0 0").unwrap();
+        let target = Target::new(&graph, &goals).unwrap();
+        let names = views(&target.names);
+        let bodies = views(&target.bodies);
+        let mut st = State {
+            arena: vec![
+                App {
+                    id: 0,
+                    args: vec![],
+                },
+                App {
+                    id: 1,
+                    args: vec![],
+                },
+                App {
+                    id: 113,
+                    args: vec![0, 1, 1, 1],
+                },
+                App {
+                    id: 119,
+                    args: vec![1, 0, 1, 1],
+                },
+                App {
+                    id: 2,
+                    args: vec![0; 64],
+                },
+                App {
+                    id: 2,
+                    args: vec![2; 64],
+                },
+            ],
+            heap: vec![],
+            stack: vec![],
+            hyp: Some(4),
+        };
+        let compare = |st: &State, text: &str| {
+            let spec = Expected {
+                source: Cursor(&[]),
+                preamble: Cursor(&[]),
+                names: &names,
+                bodies: &bodies,
+                rows: &[Cursor(text.as_bytes())],
+                graph: &graph,
+                goals: &goals,
+                aux: &target.aux,
+                hyp: Cursor(target.hyp.as_bytes()),
+            };
+            spec.compare(names.len(), true, st, 5, 0, &mut [0; 128])
+        };
+        assert_eq!(compare(&st, &target.rows[0]), Ok(()));
+        let mut projections = vec![0; 129];
+        projections[119] = 1;
+        let mut altered = target.rows[0].clone();
+        let last = altered.rfind("add000 ok bad").unwrap();
+        altered.replace_range(last..last + "add000 ok bad".len(), "add110 bad ok");
+        st.arena[5].args[63] = 3;
+        assert!(conversion::close_board(&st.arena, &projections, 5, &mut 512).is_ok());
+        assert_eq!(compare(&st, &altered), Err(MATCH));
+    }
+
     #[test]
     fn source_signatures_and_auxiliary_names_use_the_original_graph() {
         let graph = crate::program("times 18446744073709551615 3 0\ndiv 1 $0 0").unwrap();
@@ -169,6 +282,7 @@ mod tests {
             bodies: &bodies,
             rows: &rows,
             graph: &graph,
+            goals: &goals,
             aux: &target.aux,
             hyp: Cursor(target.hyp.as_bytes()),
         };
@@ -201,6 +315,91 @@ mod tests {
         let mut bad = spec;
         bad.aux = &target.aux[1..];
         assert_eq!(bad.check_source(), Err(MATCH));
+        let mut accepted = vec![];
+        // Both top bits of the preceding result are set. The row and bit
+        // still have to match, even if the two applications select the same leaf.
+        let mut st = State {
+            arena: vec![
+                App {
+                    id: 0,
+                    args: vec![],
+                },
+                App {
+                    id: 1,
+                    args: vec![],
+                },
+                App {
+                    id: 2,
+                    args: vec![0; 64],
+                },
+            ],
+            stack: vec![],
+            heap: vec![],
+            hyp: Some(2),
+        };
+        for w in 0..64 {
+            let id = target
+                .names
+                .iter()
+                .position(|s| s == &format!("r0w{w}"))
+                .unwrap();
+            let bit = ((goals[0].out >> w) & 1) as usize;
+            st.arena.push(App {
+                id,
+                args: vec![bit, 1 - bit],
+            });
+        }
+        let root = st.arena.len();
+        st.arena.push(App {
+            id: 2,
+            args: (3..root).collect(),
+        });
+        let id = names.len() + 2;
+        assert_eq!(spec.compare(id, true, &st, root, 0, &mut [0; 128]), Ok(()));
+        let changed = target.rows[2].replace("r0w63", "r0w62");
+        let mut changed_rows = rows.clone();
+        changed_rows[2] = Cursor(changed.as_bytes());
+        let mut bad = spec;
+        bad.rows = &changed_rows;
+        st.arena[root].args[63] = 65;
+        assert_eq!(
+            bad.compare(id, true, &st, root, 0, &mut [0; 128]),
+            Err(MATCH)
+        );
+        for (a, b) in [
+            (0, None),
+            (1, None),
+            (2, None),
+            (0, Some(1)),
+            (2, Some(3)),
+            (5, None),
+        ] {
+            let mut lines: Vec<_> = target.text.lines().collect();
+            let first = lines
+                .iter()
+                .position(|s| s.starts_with("theorem "))
+                .unwrap();
+            let mut aux = target.aux.clone();
+            let mut ordered = rows.clone();
+            if let Some(b) = b {
+                lines.swap(first + a, first + b);
+                aux.swap(a, b);
+                ordered.swap(a, b);
+            } else {
+                lines.remove(first + a);
+                aux.remove(a);
+                ordered.remove(a);
+            }
+            let edited = lines.join("\n") + "\n";
+            let mut bad = spec;
+            bad.source = Cursor(edited.as_bytes());
+            bad.rows = &ordered;
+            bad.aux = &aux;
+            if bad.check_source().is_ok() {
+                accepted.push((a, b));
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:?}");
     }
 
     #[test]
@@ -218,7 +417,7 @@ mod tests {
             b.extend(word.to_le_bytes());
         }
         b.extend([0x44, 2, 0x44, 2, 0, 0, 0, 0, 0]);
-        assert!(verify(&target, &[], &b).is_err());
+        assert!(verify(&target, &[], &[], &b).is_err());
     }
 
     #[test]
@@ -230,7 +429,8 @@ mod tests {
             y: 0,
             z: 0,
         }];
-        let verify = |target: &Target, bytes: &[u8]| super::verify(target, &graph, bytes);
+        let goals = crate::goals("meet 0 0 0 0").unwrap();
+        let verify = |target: &Target, bytes: &[u8]| super::verify(target, &graph, &goals, bytes);
         let board = format!("( board{} )", " ok".repeat(64));
         let mut target = Target {
             names: ["ok", "bad", "board", "low"].map(String::from).to_vec(),
