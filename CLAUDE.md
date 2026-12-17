@@ -218,13 +218,25 @@ Clean promptly and preserve work. Use the host’s registered lifecycle entry to
 
 ### Frozen kernel
 
-Follow [the freeze policy](FREEZE.md) before changing kernel behavior, its
-trusted inputs, release evidence or these protections. Check the accepted
-release and both consumers first. An absent local tag is insufficient.
-After freeze, people and agents must leave the frozen version intact.
-Without verified explicit authorization for the specific successor, stop
-before editing protected inputs, merging or releasing. Report the issue
-and preserve the counterexample. Never authorize your own change, bypass
-the controls, or rewrite an old tag, even for a fix. Unrelated downstream
-work may continue against its existing pin.
+Check [K5](https://github.com/the-omega-institute/omega64mm0/issues/10),
+the remote tag and both consumers before changing the kernel. An absent
+local tag does not establish release status. Keep every frozen version,
+its evidence and its tag intact. Never move, delete or reissue a frozen tag.
+
+After freeze, people and agents need explicit authorization from the owner
+or a designated delegate before changing kernel behavior, specifications,
+proof rules, trusted inputs, verification, release evidence or these
+instructions. Work only on the authorized successor. Check the original
+grant against the repository, previous tag and commit, successor version,
+scope, purpose, issue, expiry and revocation. Never self-authorize. If the
+grant is missing or invalid, preserve the evidence and stop the affected
+change. Unrelated downstream work may continue against its existing pin.
+
+For every release, including the first, complete K5 and verify explicit
+release authorization for the exact version, commit and tree. Recheck the
+specification and rule digests, proof formats, toolchain, rejection cases,
+resource results and both consumers. Read back the annotated
+`omega64mm0-frozen-<version>` tag and replay from a clean checkout.
+If verification fails, stop adoption and retain the counterexample.
+Keep this policy in the project instructions only.
 
