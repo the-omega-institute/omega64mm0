@@ -18,7 +18,9 @@ The [MMB reader](crates/omega64mm0-core/src/reader.rs) checks canonical
 command encodings and declaration lengths. A failed read preserves its
 input. The [prefix unifier](crates/omega64mm0-core/src/unify.rs) checks
 ordered arguments, allocation identity, end position and hypothesis use.
-File layout, arena construction and proof dispatch still need separate proofs.
+The [proof machine](crates/omega64mm0-core/src/machine.rs) checks fresh
+statement state, node writes and each instruction's stack and heap effects.
+File layout, composition of the steps and translation still need proofs.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.

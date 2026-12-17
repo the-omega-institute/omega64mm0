@@ -4,6 +4,7 @@
 mod alu;
 pub mod conversion;
 mod derivation;
+pub mod machine;
 mod proof;
 pub mod reader;
 pub mod unify;

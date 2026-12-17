@@ -3,53 +3,35 @@
 use crate::selector::Target;
 
 type Check<T> = Result<T, &'static str>;
+use omega64mm0_core::conversion::{self, ReductionError, VAR};
+#[cfg(test)]
+use omega64mm0_core::conversion::{App, Entry::*};
+use omega64mm0_core::machine::State;
 use omega64mm0_core::reader::{Cursor, BOUNDS, CODE};
-use omega64mm0_core::unify::{arguments, unify, CAP, LIMIT, MATCH};
+use omega64mm0_core::unify::{unify, CAP, LIMIT, MATCH};
 
-use omega64mm0_core::conversion::{self, App, Entry, ReductionError, VAR};
-use Entry::*;
-#[derive(Default)]
-struct State {
-    arena: Vec<App>,
-    stack: Vec<Entry>,
-    heap: Vec<Entry>,
-    hyp: Option<usize>,
+trait Statement {
+    #[cfg(test)]
+    fn apply(&mut self, t: usize, prior: usize) -> Check<()>;
+    fn run(
+        &mut self,
+        p: Cursor,
+        defs: &[Cursor],
+        thm: bool,
+        fuel: &mut usize,
+        work: &mut [usize],
+    ) -> Check<usize>;
+    fn matches(&self, e: usize, text: &str, names: &[String], wide: bool) -> Check<()>;
 }
 
-impl State {
-    // verus-boundary 0e5c411bc6b10b220aba4cb6d8abbfe8a32ae4f5417db8185dedc980bc68e169 Reads the current MMB instruction stack.
-    fn pop(&mut self) -> Check<Entry> {
-        self.stack.pop().ok_or("MMB stack underflow")
-    }
-
-    // verus-boundary cfaea88aeed1750fd15f8380a6361f96f2f9913f170f2cb202f8fb2d1907c909 Decodes an expression handle from the MMB stack.
-    fn expr(&mut self) -> Check<usize> {
-        match self.pop()? {
-            Expr(x) => Ok(x),
-            _ => Err("expected expression"),
-        }
-    }
-
-    // verus-boundary 752efb899682b4383765729fa0e1233cdaab6ef54002f8eab3d8d07ba03bf494 Decodes a pending conversion pair from the MMB stack.
-    fn need(&mut self) -> Check<(usize, usize)> {
-        match self.pop()? {
-            Need(a, b) => Ok((a, b)),
-            _ => Err("expected conversion"),
-        }
-    }
-
-    // verus-boundary 0b3d010dd769af2bc80b16476e803c3f9a21d8b365aaca30aa585b2f1943a256 Allocates argument storage and commits the suffix checked by unify::arguments.
+impl Statement for State {
+    #[cfg(test)]
     fn apply(&mut self, t: usize, prior: usize) -> Check<()> {
         let n = conversion::arity(t, prior).ok_or("MMB forward reference")?;
-        let mut args = vec![0; n];
-        let base = arguments(&self.arena, &self.stack, t, prior, &mut args)?;
-        self.stack.truncate(base);
-        self.stack.push(Expr(self.arena.len()));
-        self.arena.push(App { id: t, args });
-        Ok(())
+        self.application(t, prior, vec![0; n], false)
     }
 
-    // verus-boundary 44a780e2ada79c4db01fb8d4fe8a6a29ff81e60dda0310e5a0a0d1496cfe4040 Dispatches the bounded MMB stream and provides workspace for verified prefix unification.
+    // verus-boundary 63f952ede2f07143962e9355b6f7543e5b77d7feb64aa6141a7a746d893def3a Reserves buffers and loops over checked proof transitions.
     fn run(
         &mut self,
         mut p: Cursor,
@@ -58,119 +40,23 @@ impl State {
         fuel: &mut usize,
         work: &mut [usize],
     ) -> Check<usize> {
-        if !thm {
-            let arity = conversion::arity(defs.len(), usize::MAX).ok_or(CODE)?;
-            for v in 0..arity {
-                self.arena.push(App {
-                    id: VAR,
-                    args: vec![],
-                });
-                self.heap.push(Expr(v));
-            }
-        }
+        self.arena.reserve(64);
+        self.heap.reserve(64);
+        self.begin(defs.len(), thm)?;
         loop {
-            *fuel = fuel.checked_sub(1).ok_or(LIMIT)?;
-            if self.arena.len() + self.stack.len() + self.heap.len() > CAP {
-                return Err(LIMIT);
-            }
-            let (cmd, n) = p.command()?;
-            match (cmd, n) {
-                (0, 0) if p.0.is_empty() && self.stack.len() == 1 => {
-                    let top = self.pop()?;
-                    let board = match top {
-                        Proof(e) | Expr(e) => self.arena[e].id == 2,
-                        _ => false,
-                    };
-                    return conversion::finish(top, thm, board, self.hyp.is_some())
-                        .ok_or("invalid final proof stack");
-                }
-                (0x10 | 0x11, _) => {
-                    self.apply(n, defs.len())?;
-                    if cmd == 0x11 {
-                        self.heap.push(*self.stack.last().ok_or(CODE)?);
-                    }
-                }
-                (0x12, _) => match *self.heap.get(n).ok_or("MMB stale reference")? {
-                    e @ Equal(..) => {
-                        if !conversion::discharge(self.pop()?, e) {
-                            return Err(MATCH);
-                        }
-                    }
-                    e => self.stack.push(e),
-                },
-                (0x1f, 0) => {
-                    let e = *self.stack.last().ok_or(CODE)?;
-                    if matches!(e, Need(..)) {
-                        return Err(CODE);
-                    }
-                    self.heap.push(e);
-                }
-                (0x16, 0) if thm && self.hyp.is_none() => {
-                    let h = self.expr()?;
-                    if self.arena[h].id != 2 {
-                        return Err("expected board");
-                    }
-                    self.hyp = Some(h);
-                    self.heap.push(Proof(h));
-                }
-                (0x17, 0) if thm => {
-                    let proof = self.pop()?;
-                    let target = self.pop()?;
-                    let (result, pending) = conversion::convert(target, proof).ok_or(CODE)?;
-                    let Expr(a) = target else { return Err(CODE) };
-                    if self.arena[a].id != 2 {
-                        return Err("expected board");
-                    }
-                    self.stack.push(result);
-                    self.stack.push(pending);
-                }
-                (0x18 | 0x19, 0) => {
-                    if let Some(pending) =
-                        conversion::reflexive_or_symmetric(cmd, self.pop()?).ok_or(MATCH)?
-                    {
-                        self.stack.push(pending);
-                    }
-                }
-                (0x1a, 0) => {
-                    let (a, b) = self.need()?;
-                    let (x, y) = (&self.arena[a], &self.arena[b]);
-                    if !conversion::congruent_head(x.id, y.id, x.args.len(), y.args.len()) {
-                        return Err(MATCH);
-                    }
-                    self.stack
-                        .extend(x.args.iter().zip(&y.args).rev().map(|(&i, &j)| Need(i, j)));
-                }
-                (0x1b, 0) => {
-                    let rhs = self.expr()?;
-                    let (a, b) = self.need()?;
-                    let x = &self.arena[a];
-                    if x.id < 3 {
-                        return Err("primitive unfold");
-                    }
-                    unify(
-                        &self.arena,
-                        *defs.get(x.id).ok_or(CODE)?,
-                        &x.args,
-                        rhs,
-                        None,
-                        fuel,
-                        work,
-                    )?;
-                    self.stack.push(Need(rhs, b));
-                }
-                (0x1c, 0) => {
-                    let (a, b) = self.need()?;
-                    self.stack.push(Equal(a, b));
-                    self.stack.push(Need(a, b));
-                }
-                (0x1e, 0) => {
-                    let e = self.pop()?;
-                    if !matches!(e, Equal(..)) {
-                        return Err(CODE);
-                    }
-                    self.heap.push(e);
-                }
-                _ => return Err(CODE),
+            let tag = p.0.first().map(|v| v & 63);
+            self.stack.reserve(if tag == Some(0x1a) { 64 } else { 1 });
+            self.heap.reserve(1);
+            let args = if matches!(tag, Some(0x10 | 0x11)) {
+                self.arena.reserve(1);
+                let mut peek = p;
+                let (_, t) = peek.command()?;
+                vec![0; conversion::arity(t, defs.len()).ok_or("MMB forward reference")?]
+            } else {
+                Vec::new()
+            };
+            if let Some(e) = self.step(&mut p, defs, thm, fuel, work, args)? {
+                return Ok(e);
             }
         }
     }
@@ -521,6 +407,29 @@ mod tests {
     }
 
     #[test]
+    fn declarations_cannot_inherit_a_failed_heap() {
+        let mut st = State::default();
+        let defs = [Cursor(&[]); 3];
+        let mut work = [0; 80];
+        let mut fuel = 1000;
+        // Store a proof for the hypothesis, then truncate the stream.
+        let mut prefix = vec![0x11];
+        prefix.extend([0x12; 63]);
+        prefix.extend([0x50, 2, 0x16]);
+        assert!(st
+            .run(Cursor(&prefix), &defs, true, &mut fuel, &mut work)
+            .is_err());
+        let reference = Cursor(&[0x52, 1, 0]);
+        assert!(st
+            .run(reference, &defs, true, &mut fuel, &mut work)
+            .is_err());
+        assert_eq!(
+            State::default().run(reference, &defs, true, &mut fuel, &mut work),
+            Err("MMB stale reference")
+        );
+    }
+
+    #[test]
     fn one_hypothesis_and_a_conversion() {
         // Allocate ok once. Both board applications use the same allocation.
         let defs = [Cursor(&[]); 3];
@@ -556,6 +465,77 @@ mod tests {
         assert_eq!(check(&second), Err(CODE));
         proof.push(0);
         assert!(check(&proof).is_err());
+    }
+
+    #[test]
+    fn congruence_checks_child_zero_first() {
+        let mut st = State::default();
+        for t in [0, 1, 3, 1, 0, 3] {
+            st.apply(t, 4).unwrap();
+        }
+        st.stack = vec![Proof(6), Need(2, 5)];
+        let mut p = Cursor(&[0x1a, 0x19]);
+        let mut fuel = 1;
+        assert_eq!(
+            st.step(&mut p, &[Cursor(&[]); 4], true, &mut fuel, &mut [], vec![]),
+            Ok(None)
+        );
+        assert_eq!(st.stack, [Proof(6), Need(1, 4), Need(0, 3)]);
+        assert_eq!(p.0, [0x19]);
+        assert_eq!(fuel, 0);
+    }
+
+    #[test]
+    fn unfolding_requires_the_whole_definition() {
+        let check = |body: &[u8]| {
+            let mut st = State::default();
+            for t in [0, 1, 3] {
+                st.apply(t, 4).unwrap();
+            }
+            st.stack = vec![Need(2, 0), Expr(0)];
+            let mut defs = [Cursor(&[]); 4];
+            defs[3] = Cursor(body);
+            st.step(
+                &mut Cursor(&[0x1b]),
+                &defs,
+                true,
+                &mut 4,
+                &mut [0; 8],
+                vec![],
+            )?;
+            Ok::<_, &'static str>(st.stack)
+        };
+        assert_eq!(check(&[0x32, 0]), Ok(vec![Need(0, 0)]));
+        assert_eq!(check(&[0x32, 0, 0]), Err(MATCH));
+        assert_eq!(check(&[0x72, 1, 0]), Err(MATCH));
+    }
+
+    #[test]
+    fn only_completed_conversions_can_be_reused() {
+        let mut st = State::default();
+        st.apply(0, 3).unwrap();
+        st.stack = vec![Need(0, 0)];
+        let step = |s: &mut State, op| {
+            s.step(
+                &mut Cursor(&[op]),
+                &[Cursor(&[]); 3],
+                true,
+                &mut 1,
+                &mut [],
+                vec![],
+            )
+        };
+        assert_eq!(step(&mut st, 0x1f), Err(CODE));
+        assert!(st.heap.is_empty());
+        for op in [0x1c, 0x18, 0x1e] {
+            assert_eq!(step(&mut st, op), Ok(None));
+        }
+        assert_eq!(st.heap, [Equal(0, 0)]);
+        st.stack.push(Need(0, 0));
+        assert_eq!(step(&mut st, 0x12), Ok(None));
+        assert!(st.stack.is_empty());
+        st.stack.push(Need(0, 1));
+        assert_eq!(step(&mut st, 0x12), Err(MATCH));
     }
 
     #[test]

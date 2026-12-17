@@ -1,0 +1,453 @@
+//! State transitions for the stripped selector proof stream. The caller
+//! reserves storage. No declaration can start from an earlier statement.
+extern crate alloc;
+use crate::conversion::{self, App, Entry, VAR};
+use crate::reader::{Cursor, CODE};
+#[cfg(verus_keep_ghost)]
+use crate::unify::{accepts, ordered};
+use crate::unify::{arguments, unify, CAP, LIMIT, MATCH};
+use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+use Entry::*;
+
+type Check<T> = Result<T, &'static str>;
+
+#[derive(Default)]
+pub struct State {
+    pub arena: Vec<App>,
+    pub stack: Vec<Entry>,
+    pub heap: Vec<Entry>,
+    pub hyp: Option<usize>,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn arity(t: usize) -> int {
+    if t<2 {0} else if t==2 || 25<=t<89 {64} else if 113<=t<129 {4} else {2}
+}
+
+pub open spec fn fresh(s: State) -> bool {
+    s.arena@.len()==0 && s.stack@.len()==0 && s.heap@.len()==0 && s.hyp.is_none()
+}
+
+pub open spec fn initial(s: State, n: int) -> bool {
+    &&& s.arena@.len()==n && s.heap@.len()==n
+    &&& s.stack@.len()==0 && s.hyp.is_none()
+    &&& forall |i:int| 0<=i<n ==> (#[trigger] s.arena@[i]).id==VAR
+        && s.arena@[i].args@.len()==0 && (#[trigger] s.heap@[i])==Expr(i as usize)
+}
+
+pub open spec fn applied(s: State, t: State, term: usize, prior: usize, save: bool) -> bool {
+    let index=s.arena@.len() as int;
+    let base=s.stack@.len()-arity(term);
+    let e=Expr(index as usize);
+    &&& term<prior && base>=0
+    &&& t.arena@.len()==index+1 && t.arena@.take(index)==s.arena@
+    &&& t.arena@[index].id==term && t.arena@[index].args@.len()==arity(term)
+    &&& ordered(s.arena@,s.stack@,base,t.arena@[index].args@,arity(term))
+    &&& t.stack@==s.stack@.take(base).push(e)
+    &&& t.heap@==if save {s.heap@.push(e)} else {s.heap@}
+    &&& t.hyp==s.hyp
+}
+}
+
+impl State {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> fresh(*old(self)) &&
+            initial(*final(self),if thm {0int} else {arity(prior)}),
+    ))]
+    pub fn begin(&mut self, prior: usize, thm: bool) -> Check<()> {
+        if !self.arena.is_empty()
+            || !self.stack.is_empty()
+            || !self.heap.is_empty()
+            || self.hyp.is_some()
+        {
+            return Err("MMB declaration state is not empty");
+        }
+        let n = if thm {
+            0
+        } else {
+            conversion::arity(prior, usize::MAX).ok_or(CODE)?
+        };
+        let mut v = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant v<=n, initial(*self,v as int),
+            decreases n-v,
+        ))]
+        while v < n {
+            self.arena.push(App {
+                id: VAR,
+                args: Vec::new(),
+            });
+            self.heap.push(Expr(v));
+            v += 1;
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> applied(*old(self),*final(self),term,prior,save),
+            r.is_err() ==> final(self).arena@==old(self).arena@
+                && final(self).stack@==old(self).stack@ && final(self).heap@==old(self).heap@
+                && final(self).hyp==old(self).hyp,
+    ))]
+    pub fn application(
+        &mut self,
+        term: usize,
+        prior: usize,
+        mut args: Vec<usize>,
+        save: bool,
+    ) -> Check<()> {
+        let base = arguments(&self.arena, &self.stack, term, prior, &mut args)?;
+        self.stack.truncate(base);
+        let e = Expr(self.arena.len());
+        self.stack.push(e);
+        if save {
+            self.heap.push(e);
+        }
+        self.arena.push(App { id: term, args });
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(self.arena@.take(old(self).arena@.len() as int),old(self).arena@));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn transition(s: State,t:State,b:Seq<u8>,after:Seq<u8>,thm:bool,defs:Seq<Cursor>,end:Option<usize>) -> bool {
+    let op=(b[0]%64) as usize;
+    let n=crate::reader::operand(b) as usize;
+    &&& crate::reader::canonical(b)
+    &&& after==b.skip(1+crate::reader::width(b[0]))
+    &&& after.len()<b.len()
+    &&& s.arena@.len()+s.stack@.len()+s.heap@.len()<=CAP
+    &&& match end {
+        Some(e)=> op==0 && n==0 && after.len()==0 && finished(s,thm,e) && s==t,
+        None=>if op==0x10 || op==0x11 {
+            applied(s,t,n,defs.len() as usize,op==0x11)
+        } else {
+            changed(s,t,op,n,thm,defs)
+        }
+    }
+}
+}
+
+impl State {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> finished(*self,thm,r.unwrap()),
+    ))]
+    fn result(&self, thm: bool) -> Check<usize> {
+        if self.stack.len() != 1 {
+            return Err(CODE);
+        }
+        let top = self.stack[0];
+        let x = match top {
+            Expr(i) | Proof(i) => i,
+            _ => return Err("invalid final proof stack"),
+        };
+        if x >= self.arena.len() {
+            return Err(CODE);
+        }
+        if let Some(h) = self.hyp {
+            self.check_board(h)?;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(ext_equal(self.stack@,seq![top]));}
+        conversion::finish(top, thm, self.arena[x].id == 2, self.hyp.is_some())
+            .ok_or("invalid final proof stack")
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures *final(fuel)<=*old(fuel),
+            r.is_ok() ==> *final(fuel)<*old(fuel) &&
+                transition(*old(self),*final(self),old(p).0@,final(p).0@,thm,defs@,r.unwrap()),
+    ))]
+    pub fn step(
+        &mut self,
+        p: &mut Cursor,
+        defs: &[Cursor],
+        thm: bool,
+        fuel: &mut usize,
+        work: &mut [usize],
+        args: Vec<usize>,
+    ) -> Check<Option<usize>> {
+        if *fuel == 0
+            || self.arena.len() > CAP
+            || self.stack.len() > CAP - self.arena.len()
+            || self.heap.len() > CAP - self.arena.len() - self.stack.len()
+        {
+            return Err(LIMIT);
+        }
+        *fuel -= 1;
+        let (op, n) = p.command()?;
+        if op == 0 {
+            if n != 0 || !p.0.is_empty() {
+                return Err(CODE);
+            }
+            return Ok(Some(self.result(thm)?));
+        }
+        if op == 0x10 || op == 0x11 {
+            self.application(n, defs.len(), args, op == 0x11)?;
+        } else {
+            self.change(op, n, thm, defs, fuel, work)?;
+        }
+        Ok(None)
+    }
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn board(a: Seq<App>, i: usize) -> bool {
+    i<a.len() && a[i as int].id==2
+}
+
+pub open spec fn paired(a: Seq<App>, x: usize, y: usize, rest: Seq<Entry>, out: Seq<Entry>) -> bool {
+    &&& x<a.len() && y<a.len()
+    &&& a[x as int].id!=usize::MAX && a[x as int].id==a[y as int].id
+    &&& a[x as int].args@.len()==a[y as int].args@.len()
+    &&& out.len()==rest.len()+a[x as int].args@.len()
+    &&& out.take(rest.len() as int)==rest
+    &&& forall |j:int| 0<=j<a[x as int].args@.len() ==>
+        #[trigger] out[out.len()-1-j]==Need(a[x as int].args@[j],a[y as int].args@[j])
+}
+
+// Effect of one non-allocating opcode. Stack suffixes are specified
+// bottom to top. A pending conversion cannot be saved or used as a proof.
+pub open spec fn changed(s: State, t: State, op: usize, n: usize, thm: bool, defs: Seq<Cursor>) -> bool {
+    let a=s.arena@;
+    let h=s.heap@;
+    let z=s.stack@;
+    let out=t.stack@;
+    let saved=t.heap@;
+    let rest=z.drop_last();
+    let head=z.last();
+    &&& a==t.arena@
+    &&& (op==0x16 || s.hyp==t.hyp)
+    &&& (op==0x12 || n==0)
+    &&& (op==0x12 || z.len()>0)
+    &&& match op {
+        0x12=>n<h.len() && saved==h && match h[n as int] {
+            Equal(x,y)=>z.len()>0 && head==Need(x,y) && out==rest,
+            Need(..)=>false,
+            e=>out==z.push(e),
+        },
+        0x1f=>!matches!(head,Need(..)) && saved==h.push(head) && out==z,
+        0x16=>thm && s.hyp.is_none() && match head {
+            Expr(i)=>board(a,i) && t.hyp==Some(i) && saved==h.push(Proof(i)) && out==rest,
+            _=>false,
+        },
+        0x17=>thm && saved==h && z.len()>=2 && match (rest.last(),head) {
+            (Expr(x),Proof(y))=>board(a,x) && board(a,y)
+                && out==rest.drop_last().push(Proof(x)).push(Need(x,y)),
+            _=>false,
+        },
+        0x18=>saved==h && out==rest && match head { Need(x,y)=>x==y,_=>false },
+        0x19=>saved==h && match head { Need(x,y)=>out==rest.push(Need(y,x)),_=>false },
+        0x1a=>saved==h && match head { Need(x,y)=>paired(a,x,y,rest,out),_=>false },
+        0x1b=>saved==h && z.len()>=2 && match (rest.last(),head) {
+            (Need(x,y),Expr(rhs))=> x<a.len() && rhs<a.len() && y<a.len() &&
+                3<=a[x as int].id<defs.len() &&
+                out==rest.drop_last().push(Need(rhs,y)) &&
+                accepts(a,defs[a[x as int].id as int].0@,a[x as int].args@,seq![rhs],None,
+                    defs[a[x as int].id as int].0@.len() as int),
+            _=>false,
+        },
+        0x1c=>saved==h && match head {Need(x,y)=>out==rest.push(Equal(x,y)).push(head),_=>false},
+        0x1e=>matches!(head,Equal(..)) && saved==h.push(head) && out==rest,
+        _=>false,
+    }
+}
+
+pub open spec fn finished(s: State, thm:bool, e:usize) -> bool {
+    &&& e<s.arena@.len()
+    &&& if thm {
+        s.stack@==seq![Proof(e)] && board(s.arena@,e) && s.hyp.is_some()
+            && board(s.arena@,s.hyp.unwrap())
+    } else {
+        s.stack@==seq![Expr(e)] && !board(s.arena@,e) && s.hyp.is_none()
+    }
+}
+}
+
+impl State {
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> old(self).stack@.len()>0
+            && final(self).stack@==old(self).stack@.drop_last()
+            && r.unwrap()==old(self).stack@.last(),
+            final(self).arena@==old(self).arena@,final(self).heap@==old(self).heap@,
+            final(self).hyp==old(self).hyp,
+    ))]
+    fn pop(&mut self) -> Check<Entry> {
+        self.stack.pop().ok_or("MMB stack underflow")
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> x<self.arena@.len() && self.arena@[x as int].id==2,
+    ))]
+    fn check_board(&self, x: usize) -> Check<()> {
+        if x >= self.arena.len() || self.arena[x].id != 2 {
+            return Err("expected board");
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures r.is_ok() ==> paired(old(self).arena@,x,y,old(self).stack@,final(self).stack@),
+            final(self).arena@==old(self).arena@,final(self).heap@==old(self).heap@,
+            final(self).hyp==old(self).hyp,
+    ))]
+    fn congruence(&mut self, x: usize, y: usize) -> Check<()> {
+        if x >= self.arena.len() || y >= self.arena.len() {
+            return Err(MATCH);
+        }
+        let a = &self.arena[x];
+        let b = &self.arena[y];
+        let n = a.args.len();
+        if n > 64 || !conversion::congruent_head(a.id, b.id, n, b.args.len()) {
+            return Err(MATCH);
+        }
+        let mut k = n;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant k<=n, n==a.args.len(),n==b.args.len(),
+                self.arena@==old(self).arena@,
+                x<self.arena@.len(), y<self.arena@.len(),
+                self.arena@[x as int]==*a, self.arena@[y as int]==*b,
+                a.id!=usize::MAX, a.id==b.id,
+                self.stack@.len()==old(self).stack@.len()+n-k,
+                self.stack@.take(old(self).stack@.len() as int)==old(self).stack@,
+                forall |j:int| k<=j<n ==> #[trigger] self.stack@[old(self).stack@.len()+n-1-j]
+                    ==Need(a.args@[j],b.args@[j]),
+            decreases k,
+        ))]
+        while k > 0 {
+            k -= 1;
+            self.stack.push(Need(a.args[k], b.args[k]));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(ext_equal(self.stack@.take(old(self).stack@.len() as int),old(self).stack@));
+            }
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall |j:int| 0<=j<n implies #[trigger] self.stack@[self.stack@.len()-1-j]
+                ==Need(a.args@[j],b.args@[j]) by {
+                assert(self.stack@[old(self).stack@.len()+n-1-j]==Need(a.args@[j],b.args@[j]));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        ensures *final(fuel)<=*old(fuel),
+            r.is_ok() ==> changed(*old(self),*final(self),op,n,thm,defs@),
+    ))]
+    fn change(
+        &mut self,
+        op: usize,
+        n: usize,
+        thm: bool,
+        defs: &[Cursor],
+        fuel: &mut usize,
+        work: &mut [usize],
+    ) -> Check<()> {
+        match (op, n) {
+            (0x12, _) => {
+                if n >= self.heap.len() {
+                    return Err("MMB stale reference");
+                }
+                match self.heap[n] {
+                    e @ Equal(..) => {
+                        if !conversion::discharge(self.pop()?, e) {
+                            return Err(MATCH);
+                        }
+                    }
+                    Need(..) => return Err(CODE),
+                    e => self.stack.push(e),
+                }
+            }
+            (0x1f, 0) => {
+                if self.stack.is_empty() {
+                    return Err(CODE);
+                }
+                let e = self.stack[self.stack.len() - 1];
+                if matches!(e, Need(..)) {
+                    return Err(CODE);
+                }
+                self.heap.push(e);
+            }
+            (0x16, 0) if thm && self.hyp.is_none() => {
+                let Expr(i) = self.pop()? else {
+                    return Err("expected expression");
+                };
+                self.check_board(i)?;
+                self.hyp = Some(i);
+                self.heap.push(Proof(i));
+            }
+            (0x17, 0) if thm => {
+                let p = self.pop()?;
+                let target = self.pop()?;
+                let (result, obligation) = conversion::convert(target, p).ok_or(CODE)?;
+                let (Expr(x), Proof(y)) = (target, p) else {
+                    return Err(CODE);
+                };
+                self.check_board(x)?;
+                self.check_board(y)?;
+                self.stack.push(result);
+                self.stack.push(obligation);
+            }
+            (0x18 | 0x19, 0) => {
+                if let Some(e) = conversion::reflexive_or_symmetric(op, self.pop()?).ok_or(MATCH)? {
+                    self.stack.push(e);
+                }
+            }
+            (0x1a, 0) => {
+                let Need(x, y) = self.pop()? else {
+                    return Err("expected conversion");
+                };
+                self.congruence(x, y)?;
+            }
+            (0x1b, 0) => {
+                let Expr(rhs) = self.pop()? else {
+                    return Err("expected expression");
+                };
+                let Need(x, y) = self.pop()? else {
+                    return Err("expected conversion");
+                };
+                if x >= self.arena.len() || y >= self.arena.len() || rhs >= self.arena.len() {
+                    return Err(MATCH);
+                }
+                let a = &self.arena[x];
+                if a.id < 3 {
+                    return Err("primitive unfold");
+                }
+                if a.id >= defs.len() {
+                    return Err(CODE);
+                }
+                let d = defs[a.id];
+                if unify(&self.arena, d, &a.args, rhs, None, fuel, work)? != d.0.len() {
+                    return Err(MATCH);
+                }
+                self.stack.push(Need(rhs, y));
+            }
+            (0x1c, 0) => {
+                let Need(x, y) = self.pop()? else {
+                    return Err("expected conversion");
+                };
+                self.stack.push(Equal(x, y));
+                self.stack.push(Need(x, y));
+            }
+            (0x1e, 0) => {
+                let e = self.pop()?;
+                if !matches!(e, Equal(..)) {
+                    return Err(CODE);
+                }
+                self.heap.push(e);
+            }
+            _ => return Err(CODE),
+        }
+        Ok(())
+    }
+}

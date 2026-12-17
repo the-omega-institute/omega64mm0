@@ -204,9 +204,19 @@ its header. A successful declaration read returns its body and leaves the
 following bytes untouched. A failed read leaves the cursor at the start of
 that read. The production reader in reader.rs verifies these properties.
 
-The CLI commits an application only after checking all its arguments against
-the live suffix of the proof stack. They must be bit expressions referring
-to earlier allocations, in the same order as that suffix.
+Start each declaration from an empty state. Initialize the formal arguments
+of a definition in order. The proof machine in machine.rs commits an
+application only after checking the live suffix of the proof stack. Each
+argument must be an earlier bit expression. Preserve argument order and
+save the new handle only on request.
+
+The step contract relates the consumed bytes to the actual changes in the
+arena, stack, hypothesis and heap. Congruence processes child zero first.
+Unfolding must consume the whole stored definition. Never save a pending
+conversion. A saved equality discharges only the identical ordered pair.
+End requires the last byte and a single result. A theorem needs a board
+proof and a board hypothesis. A definition needs a bit expression without
+a hypothesis. Discard the state on failure.
 
 For each prefix unifier start a new heap with exactly the supplied parameter
 handles and one pending root. Match each term against the first pending
@@ -222,8 +232,8 @@ supplied arena, parameters, root and hypothesis.
 The Verus contracts also cover reference
 bindings, local stack decisions, projection substitution and ground
 normalization on the supplied arena in conversion.rs. File layout, table and wiring
-translation, allocation, stream dispatch and whole-proof soundness remain
-outside those contracts.
+translation, allocation, the loop composing successive transitions and
+whole-proof soundness remain outside those contracts.
 
 ## Primitive relations
 
