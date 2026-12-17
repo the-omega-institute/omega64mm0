@@ -111,11 +111,9 @@ rules to the postcondition on successful calls to check_closed. The
 Verus proof starts with typed slices. Input decoding, choice of program
 and targets, the toolchain and downstream adoption remain external.
 
-Read the [kernel freeze policy](FREEZE.md) before changing the checker.
-The prototype has no release status. Once frozen, a version stays immutable.
-Only an explicitly authorized successor may change the kernel and it must
-pass a new freeze review. [K5](https://github.com/the-omega-institute/omega64mm0/issues/10)
-tracks the release evidence.
+See the [project instructions](CLAUDE.md#frozen-kernel) for kernel changes
+and [K5](https://github.com/the-omega-institute/omega64mm0/issues/10) for
+release status and evidence.
 
 A new no_std Octarcon-64 checker. Build and test with `sh verify.sh`. Run
 `target/release/omega64mm0-cli expected.goal program.mm0 program.o64p`.
