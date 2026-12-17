@@ -380,6 +380,7 @@ pub open spec fn judgments(t:Expected)->bool {
 proof fn sound(b:Seq<u8>,target:Expected)
     requires accepted(b,target),
     ensures judgments(target), crate::derivation::boards(target.graph@,target.goals@),
+        crate::derivation::established(target.graph@,target.goals@),
 {
     let nt=target.names@.len() as usize;
     let nh=target.rows@.len() as usize;
@@ -398,7 +399,7 @@ proof fn sound(b:Seq<u8>,target:Expected)
         let n=#[trigger] target.graph@[j];
         &&& n.op==target.goals@[j].op && crate::derivation::inputs(target.goals@,j,n)
             && crate::derivation::arity(target.goals@[j],n.refs)
-        &&& crate::board::covered(n.op) ==> crate::derivation::meaning(target.goals@[j])
+        &&& crate::derivation::meaning(target.goals@[j])
     }) by {
         assert(crate::witness::judgment(target,(j as usize) as int));
     }
@@ -532,7 +533,8 @@ impl<'a, 't> Scan<'a, 't> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> accepted(bytes@,target) && judgments(target)
-        && crate::derivation::boards(target.graph@,target.goals@),
+        && crate::derivation::boards(target.graph@,target.goals@)
+        && crate::derivation::established(target.graph@,target.goals@),
 ))]
 pub fn verify<'a, H: Host>(
     bytes: &'a [u8],

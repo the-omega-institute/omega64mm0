@@ -123,10 +123,20 @@ is the miss bit. Hit inverts this bit. Step selects x on a miss and the
 updated digits otherwise, preserving the top four bits and the separator
 bits. A literal zero lane needs no subtraction or addition for that operand.
 When a literal subtrahend bit equals the incoming borrow, the outgoing
-borrow equals both regardless of x. Referenced bits keep their source wires.
+borrow equals both regardless of x. For a reference the link theorem binds
+all 64 bits of the earlier row. The lane definitions use the resolved bits.
 The separate Rust domain check rejects noncanonical digits, high bits of
 y or z and any updated digit above 511 on a hit, even for hit itself.
 Neither this domain check nor the MM0 wiring reads the proposed result.
+
+The file checker reads the ordered d, s, c, b and m definitions. Each
+active subtraction has nine borrows and one union. Step also computes
+nine difference bits per active subtraction and nine sum bits with eight
+carries per active addition. A new lane resets borrow and carry to low.
+Every result application has its own consecutive row and column name.
+Only the shared miss selector can suppress an update. Hit uses its inverse
+at column zero and low elsewhere. Independently of this wiring check the
+file reader calls the verified step helper with output checking enabled.
 
 ### Arithmetic witnesses
 
@@ -208,10 +218,13 @@ recoverable from its residue. For crt the weighted sum modulo 60 must
 reduce to the three supplied residues. Changing 36 to 35 would turn
 input (0,0,1) into 35 with residues (2,3,0).
 
-These results require neither check_closed nor a native rule verdict.
+The file postcondition established covers every row of all 33 operations.
+It does not call check_closed or the native dispatcher. The readers share
+the occurrence counter and the arithmetic helper for step and hit.
 The MM0 conversions retain their board hypothesis. The file theorem
-does not establish the CLI parser, the origin of the name table, the
-meaning of step and hit or general MM0 soundness.
+does not establish the CLI parser, the origin of the name table, a
+derivation of the lane arithmetic solely from the fixed gates or general
+MM0 soundness.
 
 ### Board judgments
 

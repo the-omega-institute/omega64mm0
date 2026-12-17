@@ -38,14 +38,19 @@ each link and arithmetic conversion. It checks the schedule of all ten traced
 operations and binds their selected steps to the actual result applications
 and definition bodies. For a supplied typed graph and goals, successful
 file::verify implies input binding and arity on every row and the K0 result
-relation for these ten operations and twenty-one [board operations](crates/omega64mm0-core/src/board.rs).
+relation for all 33 operations via [established](crates/omega64mm0-core/src/derivation.rs).
+The 23 [board operations](crates/omega64mm0-core/src/board.rs) include both
+six-channel operations.
 The latter include both Section 38.25 uniqueness routes, the two survivors
 without direction, the reverse direction and the weakened shift example.
 The proof follows the actual declaration stream without invoking the native
 rule dispatcher. For count, eyes and shell the checker binds both arms of
 each counter transition and proves the selected bit by induction on the
-remaining input. The results for step and hit and the CLI parser still
-need separate proofs.
+remaining input. For step and hit it binds all six sets of definitions
+and the shared miss selector. It reuses the verified lane arithmetic
+helper to check the whole result. The theorem assumes the typed inputs.
+It does not prove the CLI parser or derive six-channel arithmetic from
+the MM0 tables alone.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.

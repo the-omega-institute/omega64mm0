@@ -171,6 +171,21 @@ mod tests {
             ("eyes 17293822569102704640 0 0", 30, 5, "low", "high"),
             ("shell $0 0 0", 0, 0, "ct1n2", "ct1n1"),
             ("shell 63 0 0", 3, 2, "low", "high"),
+            ("step 511 1 1024", 511, 0, "m1l1", "low"),
+            ("hit 511 1 1024", 0, 0, "m1l1", "low"),
+            ("step 1 1 1", 1, 8, "s1w8", "s1w7"),
+            ("hit 1 1 1", 1, 0, "t f", "f t"),
+            ("step 0 1125899906842624 0", 1u64 << 50, 50, "s1w50", "low"),
+            (
+                "step 9223372036854775808 0 0",
+                1u64 << 63,
+                63,
+                "high",
+                "low",
+            ),
+            ("step 1 0 1", 0, 0, "d1w0", "low"),
+            ("hit 1 0 0", 1, 63, "low", "high"),
+            ("step 1025 1025 1025", 1025, 10, "m1l1", "m1l0"),
             ("zoom $0 63 0", (1u64 << 63) + 127, 6, "r0w0", "high"),
             ("zoom $0 63 0", (1u64 << 63) + 127, 63, "r0w63", "r0w62"),
             ("cell $0 2 0", 25, 3, "r0w0", "high"),
@@ -242,7 +257,7 @@ mod tests {
                 id: 2,
                 args: (3..67).collect(),
             });
-            let check = |table: &[Cursor]| {
+            let check_as = |table: &[Cursor], stated: &[omega64mm0_core::Goal], proof: &State| {
                 let spec = Expected {
                     source: Cursor(t.text.as_bytes()),
                     preamble: Cursor(t.text.split_once("def low").unwrap().0.as_bytes()),
@@ -250,19 +265,27 @@ mod tests {
                     bodies: table,
                     rows: &rows,
                     graph: &graph,
-                    goals: &goals,
+                    goals: stated,
                     aux: &t.aux,
                     hyp: Cursor(t.hyp.as_bytes()),
                 };
                 spec.compare(
                     names.len() + t.aux.len() + 1,
                     true,
-                    &st,
+                    proof,
                     67,
                     0,
                     &mut [0; 128],
                 )
             };
+            if matches!(graph[1].op, 7 | 8) {
+                let mut other = goals.clone();
+                other[1].out ^= 1;
+                st.arena[3].args.swap(0, 1);
+                assert_eq!(check_as(&bodies, &other, &st), Err(MATCH), "{src}");
+                st.arena[3].args.swap(0, 1);
+            }
+            let check = |table: &[Cursor]| check_as(table, &goals, &st);
             assert_eq!(check(&bodies), Ok(()), "{src}");
             if graph[1].op == 3 && col == 56 {
                 // Input bits 6 and 7 are both zero, yet the projection must use 7.
@@ -271,6 +294,27 @@ mod tests {
                 assert_eq!(t.bodies[k], "b7");
                 altered[k] = Cursor(b"b6");
                 assert_eq!(check(&altered), Err(MATCH));
+            }
+            if src == "step 1025 1025 1025" {
+                for (name, left, right) in [
+                    ("d1w0", "sum000", "sum001"),
+                    ("b1w0", "borrow010", "borrow110"),
+                    ("b1w8", "borrow001", "borrow101"),
+                    ("s1w8", "c1w7", "c1w6"),
+                    ("c1w7", "carry111", "carry110"),
+                    ("m1l1", "b1w18", "b1w8"),
+                    ("m1l1", "m1l0", "low"),
+                    ("d1w10", "low", "b1w8"),
+                ] {
+                    let k = t.names.iter().position(|s| s == name).unwrap() - 3;
+                    let changed = t.bodies[k].replacen(left, right, 1);
+                    assert_ne!(changed, t.bodies[k]);
+                    let mut altered = bodies.clone();
+                    altered[k] = Cursor(changed.as_bytes());
+                    if check(&altered) != Err(MATCH) {
+                        accepted.push(name);
+                    }
+                }
             }
             if col == 0 && matches!(graph[1].op, 4 | 6 | 17) {
                 let (from, to) = match graph[1].op {

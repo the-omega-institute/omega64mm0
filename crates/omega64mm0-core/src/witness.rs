@@ -973,6 +973,8 @@ spec fn projections(b:Seq<Cursor>,a:Seq<App>,root:int,s:Step,n:int)->bool {
 spec fn result(t:Expected,i:usize,a:Seq<App>,root:int)->bool {
     &&& i<t.goals@.len()
     &&& crate::board::covered(t.goals@[i as int].op) ==> crate::board::checked(t,i,a,root,64)
+    &&& t.goals@[i as int].op==7 || t.goals@[i as int].op==8 ==>
+        crate::board::channel_result(t,i,a,root)
     &&& arithmetic(t.goals@[i as int].op) ==> ({
         let g=t.goals@[i as int];
         &&& referenced(t.names@,a,root,i as u64,g.out,64)
@@ -1067,8 +1069,11 @@ fn output(t: Expected, i: usize, a: &[App], root: usize) -> Check<()> {
     if matches!(g.op, 1..=6 | 15..=22 | 24..=29 | 32) {
         return crate::board::verify(t, i, a, root);
     }
+    if matches!(g.op, 7 | 8) {
+        return crate::board::channels(t, i, a, root);
+    }
     if !matches!(g.op, 9..=14 | 23 | 30 | 31 | 33) {
-        return Ok(());
+        return Err(MATCH);
     }
     let (_end, s) = answer(t.aux, i, g.op)?;
     if g.out != s.value {
@@ -1555,7 +1560,7 @@ pub open spec fn judgment(t:Expected,i:int)->bool {
     &&& t.graph@.len()==t.goals@.len()
     &&& n.op==g.op && k0::inputs(t.goals@,i,n)
     &&& k0::arity(g,n.refs)
-    &&& (arithmetic(n.op) || crate::board::covered(n.op)) ==> k0::meaning(g)
+    &&& k0::meaning(g)
 }
 
 pub(crate) proof fn meaning(t:Expected,i:usize,a:Seq<App>,root:int)
@@ -1565,6 +1570,7 @@ pub(crate) proof fn meaning(t:Expected,i:usize,a:Seq<App>,root:int)
     input(t,0,0,i);
     let g=t.goals@[i as int];
     assert(result(t,i,a,root));
+    if g.op==7 || g.op==8 {crate::board::channel_meaning(t,i,a,root);}
     if crate::board::covered(g.op) {crate::board::meaning(t,i,a,root);}
     if !arithmetic(g.op) {return;}
     let (end,s)=choose |end:int,s:Step| #[trigger] result_step(t.aux@,i,g.op,end,s)

@@ -808,6 +808,7 @@ enum Signal {
     Nonzero(usize, u64),
     Zero(usize, u64),
     Count(usize, u64),
+    Lane(u8, usize, u64),
 }
 
 #[cfg(verus_keep_ghost)]
@@ -825,6 +826,7 @@ spec fn name(s:Signal)->Seq<u8> {
         Signal::Nonzero(i,j)=>seq![110u8,122u8]+text::decimal(i as u64)+seq![100u8]+text::decimal(j),
         Signal::Zero(i,j)=>seq![122u8,101u8,114u8,111u8]+text::decimal(i as u64)+seq![100u8]+text::decimal(j),
         Signal::Count(i,j)=>seq![99u8,116u8]+text::decimal(i as u64)+seq![110u8]+text::decimal(j),
+        Signal::Lane(tag,i,j)=>seq![tag]+text::decimal(i as u64)+seq![if tag==109 {108u8}else{119u8}]+text::decimal(j),
     }
 }
 
@@ -861,6 +863,9 @@ fn identifier(b: &mut Cursor, s: Signal) -> Check<()> {
         Signal::Nonzero(i, j) => indexed_name(b, &[b'n', b'z'], i, b'd', j),
         Signal::Zero(i, j) => indexed_name(b, &[b'z', b'e', b'r', b'o'], i, b'd', j),
         Signal::Count(i, j) => indexed_name(b, &[b'c', b't'], i, b'n', j),
+        Signal::Lane(tag, i, j) => {
+            indexed_name(b, &[tag], i, if tag == b'm' { b'l' } else { b'w' }, j)
+        }
         Signal::Pin(_, _, _) => Err(MATCH),
     }
 }
@@ -1566,5 +1571,478 @@ proof fn counter_root(t:Expected,c:Counter,v:u64,g:Goal,w:u64)
     counter_digit(t,c,0,0,v,x);
     let b=g.out>>w;
     assert(b&1==b%2) by(bit_vector);
+}
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn lut(kind:u8,d:int)->Seq<u8> {
+    let tag=if kind==0 {seq![115u8,117u8,109u8]} else if kind==1 {seq![99u8,97u8,114u8,114u8,121u8]}
+        else {seq![98u8,111u8,114u8,114u8,111u8,119u8]};
+    leaf(tag+seq![(48+d/4) as u8,(48+d/2%2) as u8,(48+d%2) as u8])
+}
+spec fn two(s:Signal,kind:u8,a:int,b:int)->Seq<u8> {
+    pair(name(s),lut(kind,a),lut(kind,b))
+}
+spec fn four(y:Signal,z:Signal,kind:u8,d:int)->Seq<u8> {
+    pair(name(y),two(z,kind,d,d+1),two(z,kind,d+2,d+3))
+}
+spec fn eight(x:Signal,y:Signal,z:Signal,kind:u8)->Seq<u8> {
+    pair(name(x),four(y,z,kind,0),four(y,z,kind,4))
+}
+spec fn borrow_body(x:Signal,high:bool,z:Signal)->Seq<u8> {
+    if high {pair(name(z),two(x,2,2,6),lut(2,7))}
+    else {pair(name(z),lut(2,0),two(x,2,1,5))}
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires d<8,
+    ensures r.is_ok() ==> old(p).0@==lut(kind,d as int)+final(p).0@,
+))]
+fn lut_entry(p: &mut Cursor, kind: u8, d: u8) -> Check<()> {
+    eat(p, &[b'(', b' '])?;
+    match kind {
+        0 => eat(p, &[b's', b'u', b'm'])?,
+        1 => eat(p, &[b'c', b'a', b'r', b'r', b'y'])?,
+        _ => eat(p, &[b'b', b'o', b'r', b'r', b'o', b'w'])?,
+    }
+    eat(p, &[b'0' + d / 4, b'0' + d / 2 % 2, b'0' + d % 2])?;
+    eat(p, &[b' ', b'f', b' ', b't', b' ', b')'])?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(p).0@,lut(kind,d as int)+p.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires valid(s),a<8,b<8,
+    ensures r.is_ok() ==> old(p).0@==two(s,kind,a as int,b as int)+final(p).0@,
+))]
+fn two_entries(p: &mut Cursor, s: Signal, kind: u8, a: u8, b: u8) -> Check<()> {
+    start(p, s)?;
+    lut_entry(p, kind, a)?;
+    eat(p, &[b' '])?;
+    lut_entry(p, kind, b)?;
+    eat(p, &[b' ', b')'])?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(p).0@,two(s,kind,a as int,b as int)+p.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires valid(y),valid(z),d<=4,
+    ensures r.is_ok() ==> old(p).0@==four(y,z,kind,d as int)+final(p).0@,
+))]
+fn four_entries(p: &mut Cursor, y: Signal, z: Signal, kind: u8, d: u8) -> Check<()> {
+    start(p, y)?;
+    two_entries(p, z, kind, d, d + 1)?;
+    eat(p, &[b' '])?;
+    two_entries(p, z, kind, d + 2, d + 3)?;
+    eat(p, &[b' ', b')'])?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(p).0@,four(y,z,kind,d as int)+p.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires valid(x),valid(y),valid(z),
+    ensures r.is_ok() ==> body.0@==eight(x,y,z,kind),
+))]
+fn triple(body: Cursor, x: Signal, y: Signal, z: Signal, kind: u8) -> Check<()> {
+    let mut p = body;
+    start(&mut p, x)?;
+    four_entries(&mut p, y, z, kind, 0)?;
+    eat(&mut p, &[b' '])?;
+    four_entries(&mut p, y, z, kind, 4)?;
+    eat(&mut p, &[b' ', b')'])?;
+    if !p.0.is_empty() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(body.0@,eight(x,y,z,kind)));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires valid(x),valid(z),
+    ensures r.is_ok() ==> body.0@==borrow_body(x,high,z),
+))]
+fn borrow_gate(body: Cursor, x: Signal, high: bool, z: Signal) -> Check<()> {
+    let mut p = body;
+    start(&mut p, z)?;
+    if high {
+        two_entries(&mut p, x, 2, 2, 6)?;
+        eat(&mut p, &[b' '])?;
+        lut_entry(&mut p, 2, 7)?;
+    } else {
+        lut_entry(&mut p, 2, 0)?;
+        eat(&mut p, &[b' '])?;
+        two_entries(&mut p, x, 2, 1, 5)?;
+    }
+    eat(&mut p, &[b' ', b')'])?;
+    if !p.0.is_empty() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(body.0@,borrow_body(x,high,z)));}
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn enabled(x:u64,l:u64)->bool {((x>>((10*l) as u64))%1024)!=0}
+spec fn previous(i:usize,w:u64,j:u64,tag:u8)->Signal {
+    if j==0 {Signal::Pin(0,false,0)} else {Signal::Lane(tag,i,(w-1) as u64)}
+}
+
+spec fn lane_bit(t:Expected,i:usize,g:Goal,l:u64,j:u64,first:int,end:int)->bool {
+    let w=(10*l+j) as u64;
+    let x=Signal::Pin(g.x,false,w);
+    let y=Signal::Pin(g.y,false,w);
+    let z=Signal::Pin(g.z,false,w);
+    let sub=enabled(g.z,l);
+    let add=g.op==7 && enabled(g.y,l);
+    let diff=if sub {Signal::Lane(100,i,w)}else{x};
+    let b=previous(i,w,j,98);
+    let c=previous(i,w,j,99);
+    let s=if sub && g.op==7 {first+1} else {first};
+    let h=if add {s+1} else {s};
+    let u=if add && j<8 {h+1} else {h};
+    &&& sub && g.op==7 ==> gate_at(t,first,diff,eight(x,z,b,0))
+    &&& add ==> gate_at(t,s,Signal::Lane(115,i,w),eight(diff,y,c,0))
+    &&& add && j<8 ==> gate_at(t,h,Signal::Lane(99,i,w),eight(diff,y,c,1))
+    &&& sub ==> gate_at(t,u,Signal::Lane(98,i,w),borrow_body(x,set(g.z,w),b))
+    &&& end==if sub {u+1} else {u}
+}
+
+spec fn lane_prefix(t:Expected,i:usize,g:Goal,l:u64,j:u64,first:int,end:int)->bool
+    decreases j,
+{
+    if j==0 {first==end} else {
+        exists |k:int| #[trigger] lane_bit(t,i,g,l,(j-1) as u64,k,end)
+            && lane_prefix(t,i,g,l,(j-1) as u64,first,k)
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires l<6,j<9,
+    ensures r.is_ok() ==> lane_bit(t,i,g,l,j,at as int,r.unwrap() as int),
+))]
+fn channel_bit(t: Expected, i: usize, g: Goal, l: u64, j: u64, at: usize) -> Check<usize> {
+    if at > usize::MAX - 4 {
+        return Err(MATCH);
+    }
+    let w = 10 * l + j;
+    let x = Signal::Pin(g.x, false, w);
+    let y = Signal::Pin(g.y, false, w);
+    let z = Signal::Pin(g.z, false, w);
+    let sub = (g.z >> (10 * l)) % 1024 != 0;
+    let add = g.op == 7 && (g.y >> (10 * l)) % 1024 != 0;
+    let diff = if sub { Signal::Lane(b'd', i, w) } else { x };
+    let low = Signal::Pin(0, false, 0);
+    let b = if j == 0 {
+        low
+    } else {
+        Signal::Lane(b'b', i, w - 1)
+    };
+    let c = if j == 0 {
+        low
+    } else {
+        Signal::Lane(b'c', i, w - 1)
+    };
+    let mut k = at;
+    if sub && g.op == 7 {
+        triple(definition(t, k, diff)?, x, z, b, 0)?;
+        k += 1;
+    }
+    if add {
+        triple(definition(t, k, Signal::Lane(b's', i, w))?, diff, y, c, 0)?;
+        k += 1;
+        if j < 8 {
+            triple(definition(t, k, Signal::Lane(b'c', i, w))?, diff, y, c, 1)?;
+            k += 1;
+        }
+    }
+    if sub {
+        borrow_gate(
+            definition(t, k, Signal::Lane(b'b', i, w))?,
+            x,
+            g.z >> w & 1 == 1,
+            b,
+        )?;
+        k += 1;
+    }
+    Ok(k)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires l<6,
+    ensures r.is_ok() ==> lane_prefix(t,i,g,l,9,first as int,r.unwrap() as int),
+))]
+fn channel_bits(t: Expected, i: usize, g: Goal, l: u64, first: usize) -> Check<usize> {
+    let mut j = 0u64;
+    let mut at = first;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant l<6,j<=9,lane_prefix(t,i,g,l,j,first as int,at as int),
+        decreases 9-j,
+    ))]
+    while j < 9 {
+        let end = channel_bit(t, i, g, l, j, at)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            append_bit(t,i,g,l,j,first as int,at as int,end as int);
+        }
+        at = end;
+        j += 1;
+    }
+    Ok(at)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn union_body(x:Signal,y:Signal)->Seq<u8> {
+    pair(name(x),half(name(y),9),half(name(y),11))
+}
+
+spec fn group(t:Expected,i:usize,g:Goal,l:u64,prior:Signal,next:Signal,first:int,end:int)->bool {
+    if enabled(g.z,l) {
+        let b=Signal::Lane(98,i,(10*l+8) as u64);
+        &&& lane_prefix(t,i,g,l,9,first,end-1)
+        &&& next==Signal::Lane(109,i,l)
+        &&& gate_at(t,end-1,next,union_body(prior,b))
+    } else {
+        next==prior && lane_prefix(t,i,g,l,9,first,end)
+    }
+}
+
+spec fn groups(t:Expected,i:usize,g:Goal,l:u64,miss:Signal,end:int)->bool
+    decreases l,
+{
+    if l==0 {miss==Signal::Pin(0,false,0) && end>=3}
+    else {
+        exists |p:Signal,k:int| #[trigger] group(t,i,g,(l-1) as u64,p,miss,k,end)
+            && groups(t,i,g,(l-1) as u64,p,k)
+    }
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r<=216,
+))]
+fn channel_size(g: Goal) -> usize {
+    let mut size = 0usize;
+    let mut l = 0u64;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant l<=6,size<=36*l,
+        decreases 6-l,
+    ))]
+    while l < 6 {
+        if (g.z >> (10 * l)) % 1024 != 0 {
+            size += if g.op == 7 { 19 } else { 10 };
+        }
+        if g.op == 7 && (g.y >> (10 * l)) % 1024 != 0 {
+            size += 17;
+        }
+        l += 1;
+    }
+    size
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> groups(t,i,g,6,r.unwrap(),end as int) && valid(r.unwrap()),
+))]
+fn channel_gates(t: Expected, i: usize, g: Goal, end: usize) -> Check<Signal> {
+    let size = channel_size(g);
+    if end < size + 3 {
+        return Err(MATCH);
+    }
+    let mut at = end - size;
+    let mut miss = Signal::Pin(0, false, 0);
+    let mut l = 0u64;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant l<=6,valid(miss),groups(t,i,g,l,miss,at as int),
+        decreases 6-l,
+    ))]
+    while l < 6 {
+        let k = channel_bits(t, i, g, l, at)?;
+        let (next, after) = if (g.z >> (10 * l)) % 1024 != 0 {
+            if k == usize::MAX {
+                return Err(MATCH);
+            }
+            let b = Signal::Lane(b'b', i, 10 * l + 8);
+            let m = Signal::Lane(b'm', i, l);
+            select(definition(t, k, m)?, miss, b, 9)?;
+            (m, k + 1)
+        } else {
+            (miss, k)
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(group(t,i,g,l,miss,next,at as int,after as int));
+            append_group(t,i,g,l,miss,next,at as int,after as int);
+        }
+        at = after;
+        miss = next;
+        l += 1;
+    }
+    if at != end {
+        return Err(MATCH);
+    }
+    Ok(miss)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn route(g:Goal,i:usize,miss:Signal,w:u64)->Seq<u8> {
+    let x=Signal::Pin(g.x,false,w);
+    let l=w/10;
+    let add=enabled(g.y,l);
+    if g.op==8 {
+        if w==0 {prefix(name(miss))+seq![116u8,32u8,102u8,32u8,41u8]}
+        else {leaf(pin(0,false,0))}
+    } else if w<60 && w%10<9 && (add || enabled(g.z,l)) {
+        let value=Signal::Lane(if add {115u8}else{100u8},i,w);
+        pair(name(miss),leaf(name(value)),leaf(name(x)))
+    } else {leaf(name(x))}
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires w<64,valid(miss),
+    ensures r.is_ok() ==> body.0@==route(g,i,miss,w),
+))]
+fn channel_route(body: Cursor, g: Goal, i: usize, miss: Signal, w: u64) -> Check<()> {
+    let mut p = body;
+    let x = Signal::Pin(g.x, false, w);
+    if g.op == 8 {
+        if w == 0 {
+            return invert(body, miss);
+        }
+        operand(&mut p, 0, false, 0)?;
+        eat(&mut p, &[b'f', b' ', b't', b' ', b')'])?;
+    } else {
+        let k = 10 * (w / 10);
+        let add = (g.y >> k) % 1024 != 0;
+        if w < 60 && w % 10 < 9 && (add || (g.z >> k) % 1024 != 0) {
+            let value = Signal::Lane(if add { b's' } else { b'd' }, i, w);
+            start(&mut p, miss)?;
+            start(&mut p, value)?;
+            eat(&mut p, &[b'f', b' ', b't', b' ', b')', b' '])?;
+            start(&mut p, x)?;
+            eat(&mut p, &[b'f', b' ', b't', b' ', b')', b' ', b')'])?;
+        } else {
+            start(&mut p, x)?;
+            eat(&mut p, &[b'f', b' ', b't', b' ', b')'])?;
+        }
+    }
+    if !p.0.is_empty() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(body.0@,route(g,i,miss,w)));}
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn outputs(t:Expected,i:usize,g:Goal,a:Seq<App>,root:int,base:usize,miss:Signal,n:int)->bool {
+    &&& witness::board(a,root)
+    &&& forall |w:int| 0<=w<n ==> ({
+        let j=#[trigger] a[root].args@[w];
+        let id=base+w;
+        &&& j<root && a[j as int].id==id
+        &&& 3<=id<t.names@.len() && id-3<t.bodies@.len()
+        &&& witness::wire(t.names@[id].0@,i as u64,w as u64)
+        &&& t.bodies@[id-3].0@==route(g,i,miss,w as u64)
+        &&& witness::options(a,j as int,2,((g.out>>(w as u64))&1) as int)
+    })
+}
+
+pub(crate) closed spec fn channel_result(t:Expected,i:usize,a:Seq<App>,root:int)->bool {
+    let g=t.goals@[i as int];
+    &&& i<t.goals@.len() && (g.op==7 || g.op==8)
+    &&& k0::lanes(g)
+    &&& exists |base:usize,miss:Signal| groups(t,i,g,6,miss,base as int)
+        && #[trigger] outputs(t,i,g,a,root,base,miss,64)
+}
+
+pub(crate) proof fn channel_meaning(t:Expected,i:usize,a:Seq<App>,root:int)
+    requires channel_result(t,i,a,root),
+    ensures k0::meaning(t.goals@[i as int]),
+{reveal(k0::meaning);}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires i<t.goals.len(),t.goals@[i as int].op==7 || t.goals@[i as int].op==8,
+    ensures r.is_ok() ==> channel_result(t,i,a@,root as int),
+))]
+pub(crate) fn channels(t: Expected, i: usize, a: &[App], root: usize) -> Check<()> {
+    let g = t.goals[i];
+    if !crate::derivation::step(&g, true)
+        || root >= a.len()
+        || a[root].id != 2
+        || a[root].args.len() != 64
+    {
+        return Err(MATCH);
+    }
+    let first = a[root].args[0];
+    if first >= root {
+        return Err(MATCH);
+    }
+    let base = a[first].id;
+    if base < 3 || base > usize::MAX - 64 {
+        return Err(MATCH);
+    }
+    let miss = channel_gates(t, i, g, base)?;
+    let mut w = 0u64;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant w<=64,3<=base<=usize::MAX-64,valid(miss),
+            outputs(t,i,g,a@,root as int,base,miss,w as int),
+        decreases 64-w,
+    ))]
+    while w < 64 {
+        let id = base + w as usize;
+        let j = a[root].args[w as usize];
+        if j >= root || a[j].id != id || id >= t.names.len() || id - 3 >= t.bodies.len() {
+            return Err(MATCH);
+        }
+        wire_name(t.names[id], i as u64, w)?;
+        channel_route(t.bodies[id - 3], g, i, miss, w)?;
+        let value = g.out;
+        let v = (value >> w) & 1;
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(v<=1) by(bit_vector) requires v==value>>w&1;}
+        choices(a, j, 2, v as usize)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(outputs(t,i,g,a@,root as int,base,miss,w+1));}
+        w += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(channel_result(t,i,a@,root as int));}
+    Ok(())
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+proof fn append_bit(t:Expected,i:usize,g:Goal,l:u64,j:u64,first:int,k:int,end:int)
+    requires j<9,lane_prefix(t,i,g,l,j,first,k),lane_bit(t,i,g,l,j,k,end),
+    ensures lane_prefix(t,i,g,l,(j+1) as u64,first,end),
+{
+    let m=(j+1) as u64;
+    assert((m-1) as u64==j);
+    assert(exists |q:int| #[trigger] lane_bit(t,i,g,l,(m-1) as u64,q,end)
+        && lane_prefix(t,i,g,l,(m-1) as u64,first,q));
+    reveal_with_fuel(lane_prefix,2);
+}
+proof fn append_group(t:Expected,i:usize,g:Goal,l:u64,p:Signal,next:Signal,q:int,end:int)
+    requires l<6,groups(t,i,g,l,p,q),group(t,i,g,l,p,next,q,end),
+    ensures groups(t,i,g,(l+1) as u64,next,end),
+{
+    let m=(l+1) as u64;
+    assert((m-1) as u64==l);
+    assert(exists |old:Signal,k:int| #[trigger] group(t,i,g,(m-1) as u64,old,next,k,end)
+        && groups(t,i,g,(m-1) as u64,old,k));
+    reveal_with_fuel(groups,2);
 }
 }
