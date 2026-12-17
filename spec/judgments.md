@@ -130,6 +130,18 @@ The native closed judgment above remains separately required.
 
 ### Ground normalization
 
+For every successful verify_request, file::expanded provides one ordered
+library for the entire submitted selector file. Each definition body and
+each conclusion spells the corresponding MM0 text. All applications have
+the declared arity and use earlier arguments, even on unselected branches.
+The proof specification conversion::expand reads no projection cache.
+It expands a called definition in the prefix preceding that definition,
+then follows the selected argument at a smaller node index in the caller.
+Verus proves agreement with the reader's cached choices and direct
+reduction to ok for all 64 bits of every output, link and step theorem.
+The specification adds no run-time traversal. The result is conditional
+on acceptance and does not prove that a renderer can emit every input.
+
 The Rust reader additionally requires each of the 64 conclusion arguments
 to reduce to the primitive ok without using a hypothesis, a proof step or
 the producer's evaluator. This checks closed bit expressions. The standard

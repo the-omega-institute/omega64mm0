@@ -71,6 +71,11 @@ masks and operation names. It limits each file to 512 KiB and 4096 rows.
 The [verify_request entry](crates/omega64mm0-core/src/file.rs) connects
 both parses, the exact submitted MM0 and the MMB to one witness for all
 33 operations. The renderer cannot replace the parsed graph or goals.
+Verus also proves that expanding the submitted definitions directly gives
+`ok` at every bit of every conclusion, including auxiliary theorems. The
+[expansion rule](crates/omega64mm0-core/src/conversion.rs) uses no cached
+projections. This property concerns closed bits in the selector subset.
+The MM0 theorems still assume the all-`ok` board.
 The core reports checked theorem and program row counts. CLI file selection,
 reads, UTF-8 checks, renderer completeness and general MM0 soundness remain
 external. Rust reconstructs the auxiliary order and checks each reference binding.

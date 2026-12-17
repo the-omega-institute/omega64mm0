@@ -248,6 +248,88 @@ pub fn close_board(
     Ok(())
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+pub(crate) struct Definition {
+    pub arena:Seq<App>,
+    pub root:usize,
+    pub vars:usize,
+}
+
+// Expand the callee in its original prefix, then continue at the chosen
+// argument in the caller. No projection table or hypothesis is an input.
+pub(crate) open spec fn expand(d:Seq<Definition>,a:Seq<App>,vars:usize,i:int)->Option<usize>
+    decreases d.len(),i,
+{
+    if i<0 || i>=a.len() {None} else {
+        let h=a[i].id;
+        let xs=a[i].args@;
+        if h==VAR {
+            if i<vars && xs.len()==0 {Some(i as usize)} else {None}
+        } else if h<2 {
+            if vars==0 && xs.len()==0 {Some(h)} else {None}
+        } else if h==2 || h-3>=d.len() {None}
+        else {
+            let body=d[h-3];
+            let formal=expand(d.take(h-3),body.arena,body.vars,body.root as int);
+            if xs.len()!=body.vars || formal.is_none() || formal.unwrap()>=xs.len() {None}
+            else {
+                let j=xs[formal.unwrap() as int];
+                if j<i {expand(d,a,vars,j as int)} else {None}
+            }
+        }
+    }
+}
+
+pub(crate) open spec fn projection(d:Seq<Definition>,p:Seq<usize>,h:int)->bool {
+    let b=d[h-3];
+    &&& 3<=h<d.len()+3 && h<p.len()
+    &&& b.vars==crate::machine::arity(h as usize)
+    &&& p[h]<b.vars
+    &&& expand(d.take(h-3),b.arena,b.vars,b.root as int)==Some(p[h])
+}
+
+pub(crate) open spec fn agrees(d:Seq<Definition>,p:Seq<usize>)->bool {
+    forall |h:int| 3<=h<d.len()+3 ==> #[trigger] projection(d,p,h)
+}
+
+pub(crate) proof fn expansion(d:Seq<Definition>,p:Seq<usize>,a:Seq<App>,v:usize,i:int,j:usize)
+    requires agrees(d,p),crate::machine::formed(a,d.len() as int+3,v as int),
+        normal(a,p,v,i)==Some(j),
+    ensures expand(d,a,v,i)==Some(j),
+    decreases i,
+{
+    assert(0<=i<a.len());
+    let h=a[i].id;
+    if 2<h<VAR {
+        assert(i>=v && h<d.len()+3);
+        assert(projection(d,p,h as int));
+        let child=a[i].args@[p[h as int] as int];
+        assert(child<i);
+        expansion(d,p,a,v,child as int,j);
+    }
+}
+
+pub(crate) proof fn extend(d:Seq<Definition>,p:Seq<usize>,b:Definition,q:Seq<usize>)
+    requires agrees(d,p),p.len()==d.len()+3, q.len()==p.len()+1,
+        q.take(p.len() as int)==p, b.vars==crate::machine::arity(p.len() as usize),
+        q[p.len() as int]<b.vars,
+        expand(d,b.arena,b.vars,b.root as int)==Some(q[p.len() as int]),
+    ensures agrees(d.push(b),q),
+{
+    assert forall |h:int| 3<=h<d.push(b).len()+3 implies
+        #[trigger] projection(d.push(b),q,h) by {
+        assert(ext_equal(d.push(b).take(h-3),d.take(h-3)));
+        if h<p.len() {
+            assert(projection(d,p,h));
+            assert(q[h]==p[h]);
+        } else {
+            assert(ext_equal(d.take(h-3),d));
+        }
+    }
+}
+}
+
 // MM0 terms 17..20 are same00..11 and 21..24 are noPair00..11.
 // Zero is a skipped gate, never a term reference in this representation.
 #[cfg(verus_keep_ghost)]

@@ -41,7 +41,7 @@ pub open spec fn initial(s: State, n: int) -> bool {
     &&& s.arena@.len()==n && s.heap@.len()==n
     &&& s.stack@.len()==0 && s.hyp.is_none()
     &&& forall |i:int| 0<=i<n ==> (#[trigger] s.arena@[i]).id==VAR
-        && s.arena@[i].args@.len()==0 && (#[trigger] s.heap@[i])==Expr(i as usize)
+        && s.arena@[i].args@.len()==0 && s.heap@[i]==Expr(i as usize)
 }
 
 pub open spec fn applied(s: State, t: State, term: usize, prior: usize, save: bool) -> bool {
@@ -232,6 +232,79 @@ pub open spec fn executes(s:State,b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:
 pub open spec fn checked(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize) -> bool {
     exists |start:State| initial(start,if thm {0int} else {arity(defs.len() as usize)})
         && #[trigger] executes(start,b,thm,defs,z,e)
+}
+
+// Includes arguments never chosen by a projection.
+pub(crate) open spec fn formed(a:Seq<App>,prior:int,vars:int)->bool {
+    &&& vars<=a.len()
+    &&& forall |i:int| 0<=i<a.len() ==> ({
+        let x=#[trigger] a[i];
+        if i<vars {x.id==VAR && x.args@.len()==0}
+        else {
+            &&& x.id<prior && x.args@.len()==arity(x.id)
+            &&& forall |k:int| 0<=k<x.args@.len() ==> ({
+                let j=#[trigger] x.args@[k];
+                j<i && a[j as int].id!=2
+            })
+        }
+    })
+}
+
+proof fn application_shape(s:State,t:State,n:usize,prior:usize,save:bool,vars:int)
+    requires formed(s.arena@,prior as int,vars),applied(s,t,n,prior,save),
+    ensures formed(t.arena@,prior as int,vars),
+{
+    let a=s.arena@;
+    let b=t.arena@;
+    assert forall |i:int| 0<=i<b.len() implies ({
+        let x=#[trigger] b[i];
+        if i<vars {x.id==VAR && x.args@.len()==0}
+        else {
+            &&& x.id<prior && x.args@.len()==arity(x.id)
+            &&& forall |k:int| 0<=k<x.args@.len() ==> ({
+                let j=#[trigger] x.args@[k];
+                j<i && b[j as int].id!=2
+            })
+        }
+    }) by {
+        if i<a.len() {assert(b[i]==a[i]);}
+        assert forall |k:int| 0<=k<b[i].args@.len() implies ({
+            let j=#[trigger] b[i].args@[k];
+            j<i && b[j as int].id!=2
+        }) by {
+            let j=b[i].args@[k];
+            if i<a.len() {assert(j==a[i].args@[k]);}
+            assert(j<i && a[j as int].id!=2);
+            assert(b[j as int]==a[j as int]);
+        }
+    }
+}
+
+proof fn execution_shape(s:State,b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,v:int)
+    requires formed(s.arena@,d.len() as int,v),executes(s,b,thm,d,z,e),d.len()<=usize::MAX,
+    ensures formed(z.arena@,d.len() as int,v),
+    decreases b.len(),
+{
+    if b[0]%64!=0 {
+        let tail=b.skip(1+crate::reader::width(b[0]));
+        let t=choose |t:State| #[trigger] transition(s,t,b,tail,thm,d,None)
+            && executes(t,tail,thm,d,z,e);
+        let op=b[0]%64;
+        if op==0x10 || op==0x11 {
+            application_shape(s,t,crate::reader::operand(b) as usize,d.len() as usize,op==0x11,v);
+        }
+        execution_shape(t,tail,thm,d,z,e,v);
+    }
+}
+
+pub(crate) proof fn checked_shape(b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize)
+    requires checked(b,thm,d,z,e),d.len()<=usize::MAX,
+    ensures formed(z.arena@,d.len() as int,if thm {0int} else {arity(d.len() as usize)}),
+{
+    let v=if thm {0int} else {arity(d.len() as usize)};
+    let s=choose |s:State| initial(s,v) && #[trigger] executes(s,b,thm,d,z,e);
+    assert(initial(s,v));
+    execution_shape(s,b,thm,d,z,e,v);
 }
 
 proof fn prepend(s:State,next:State,b:Seq<u8>,rest:Seq<u8>,thm:bool,defs:Seq<Cursor>)

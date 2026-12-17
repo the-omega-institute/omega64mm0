@@ -2,6 +2,8 @@
 //! consumed exactly once and in order.
 extern crate alloc;
 use crate::conversion::{self, VAR};
+#[cfg(verus_keep_ghost)]
+use crate::conversion::{App, Definition};
 use crate::machine::{ArgumentStorage, State};
 use crate::reader::{Cursor, BOUNDS, CODE};
 use crate::text::Expected;
@@ -377,6 +379,154 @@ pub closed spec fn accepted(b:Seq<u8>,target:Expected)->bool {
     &&& exists |s:Scan| s.target==target && layout(b,nt,nh,s.file) && s.defs@.len()==0 && s.proj@.len()==0
         && #[trigger] checks(s,0,nt,(nt+nh) as usize)
 }
+
+proof fn start_scan(b:Seq<u8>,target:Expected,scan:Scan,nt:usize,nh:usize,total:usize)
+    requires scan.target==target, layout(b,nt,nh,scan.file),
+        scan.defs@.len()==0, scan.proj@.len()==0, crate::text::source(target),
+        nt==target.names@.len(), nh==target.rows@.len(),
+        target.bodies@.len()+3==nt, nt+nh==total,
+    ensures checks(scan,0,nt,total) ==> accepted(b,target),
+{
+    if checks(scan,0,nt,total) {
+        assert(nt+nh<=usize::MAX);
+        assert((target.names@.len() as usize)==nt && (target.rows@.len() as usize)==nh);
+        assert((nt+nh) as usize==total);
+        assert(exists |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+            && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,total));
+        assert(accepted(b,target));
+    }
+}
+
+// File-level meaning without cached projections or a board hypothesis.
+spec fn definition_at(t:Expected,d:Seq<Definition>,k:int)->bool {
+    let b=d[k];
+    let index=conversion::expand(d.take(k),b.arena,b.vars,b.root as int);
+    &&& 0<=k<t.bodies@.len()
+    &&& b.vars==machine::arity((k+3) as usize)
+    &&& machine::formed(b.arena,k+3,b.vars as int)
+    &&& crate::text::spells(b.arena,t.names@,b.vars,t.bodies@[k].0@,seq![b.root])
+    &&& index.is_some() && index.unwrap()<b.vars
+}
+
+spec fn library(t:Expected,d:Seq<Definition>)->bool {
+    forall |k:int| 0<=k<d.len() ==> #[trigger] definition_at(t,d,k)
+}
+
+spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,e:usize)->bool {
+    &&& 0<=k<t.rows@.len()
+    &&& machine::formed(a,t.names@.len() as int,0)
+    &&& crate::text::spells(a,t.names@,0,t.rows@[k].0@,seq![e])
+    &&& e<a.len() && a[e as int].id==2 && a[e as int].args@.len()==64
+    &&& forall |w:int| 0<=w<64 ==> ({
+        let j=#[trigger] a[e as int].args@[w];
+        j<e && conversion::expand(d,a,0,j as int)==Some(0usize)
+    })
+}
+
+spec fn conclusion(t:Expected,d:Seq<Definition>,k:int)->bool {
+    exists |a:Seq<App>,e:usize| #[trigger] conclusion_at(t,d,k,a,e)
+}
+
+spec fn complete_library(t:Expected,d:Seq<Definition>)->bool {
+    &&& d.len()+3==t.names@.len() && d.len()==t.bodies@.len()
+    &&& library(t,d)
+    &&& forall |k:int| 0<=k<t.rows@.len() ==> #[trigger] conclusion(t,d,k)
+}
+
+#[verifier::opaque]
+pub closed spec fn expanded(t:Expected)->bool {
+    exists |d:Seq<Definition>| #[trigger] complete_library(t,d)
+}
+
+proof fn extend_library(t:Expected,d:Seq<Definition>,b:Definition)
+    requires library(t,d), d.len()<t.bodies@.len(),
+        machine::formed(b.arena,d.len() as int+3,b.vars as int),
+        crate::text::spells(b.arena,t.names@,b.vars,t.bodies@[d.len() as int].0@,seq![b.root]),
+        b.vars==machine::arity((d.len()+3) as usize),
+        conversion::expand(d,b.arena,b.vars,b.root as int).is_some(),
+        conversion::expand(d,b.arena,b.vars,b.root as int).unwrap()<b.vars,
+    ensures library(t,d.push(b)),
+{
+    assert forall |j:int| 0<=j<d.push(b).len() implies
+        #[trigger] definition_at(t,d.push(b),j) by {
+        assert(ext_equal(d.push(b).take(j),d.take(j)));
+        if j<d.len() {assert(definition_at(t,d,j));}
+        else {assert(ext_equal(d.take(j),d));}
+    }
+}
+
+proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>)
+    requires checks(s,i,nt,total),nt<=i<=total,nt==s.target.names@.len(),
+        d.len()+3==nt,conversion::agrees(d,s.proj@),
+    ensures forall |k:int| i-nt<=k<total-nt ==> #[trigger] conclusion(s.target,d,k),
+    decreases total-i,
+{
+    if i<total {
+        let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
+            #[trigger] row(s,t,i,nt,total,n,u,used) && checks(t,(i+1) as usize,nt,total);
+        assert(evidence(s,i,true,n,u,used,t.proj@));
+        let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
+            params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,true,
+                params,slots(s.proj@,true),t.proj@,e,used)
+                && crate::text::corresponds(s.target,i,true,st,e,n);
+        machine::checked_shape(body(s),true,s.defs@,st,e);
+        crate::text::result_spelling(s.target,i,true,st,e,n);
+        let a=st.arena@;
+        assert forall |w:int| 0<=w<64 implies ({
+            let j=#[trigger] a[e as int].args@[w];
+            j<e && conversion::expand(d,a,0,j as int)==Some(0usize)
+        }) by {
+            let j=a[e as int].args@[w];
+            conversion::expansion(d,s.proj@,a,0,j as int,0);
+        }
+        assert(conclusion_at(s.target,d,i-nt,a,e));
+        assert(conclusion(s.target,d,i-nt));
+        expand_theorems(t,(i+1) as usize,nt,total,d);
+    }
+}
+
+proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>)
+    requires checks(s,i,nt,total), i<=nt,nt>=3,nt==s.target.names@.len(),
+        nt==s.target.bodies@.len()+3,total==nt+s.target.rows@.len(),
+        s.proj@.len()==i, d.len()==if i<3 {0int} else {i-3},
+        conversion::agrees(d,s.proj@), library(s.target,d),
+    ensures expanded(s.target),
+    decreases nt-i,
+{
+    if i==nt {
+        expand_theorems(s,nt,nt,total,d);
+        reveal(expanded);
+        assert(complete_library(s.target,d));
+        return;
+    }
+    let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
+        #[trigger] row(s,t,i,nt,total,n,u,used) && checks(t,(i+1) as usize,nt,total);
+    if i<3 {
+        expand_definitions(t,(i+1) as usize,nt,total,d);
+    } else {
+        assert(evidence(s,i,false,n,u,used,t.proj@));
+        let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
+            params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,false,
+                params,slots(s.proj@,false),t.proj@,e,used)
+                && crate::text::corresponds(s.target,i,false,st,e,n);
+        machine::checked_shape(body(s),false,s.defs@,st,e);
+        crate::text::result_spelling(s.target,i,false,st,e,n);
+        let b=Definition{arena:st.arena@,root:e,vars:n};
+        let p=s.proj@;
+        let q=t.proj@;
+        assert(ext_equal(q.take(i as int),p));
+        assert forall |h:int| 3<=h<d.len()+3 implies
+            #[trigger] conversion::projection(d,p.push(VAR),h) by {
+            assert(conversion::projection(d,p,h));
+            assert(p.push(VAR)[h]==p[h]);
+        }
+        conversion::expansion(d,p.push(VAR),b.arena,n,e as int,q[i as int]);
+        conversion::extend(d,p,b,q);
+        extend_library(s.target,d,b);
+        expand_definitions(t,(i+1) as usize,nt,total,d.push(b));
+    }
+}
+
 // Follow the actual declaration stream to the theorem for source row i.
 proof fn output(s:Scan,j:usize,nt:usize,total:usize,i:usize)
     requires checks(s,j,nt,total), crate::text::source(s.target),
@@ -405,7 +555,7 @@ pub open spec fn judgments(t:Expected)->bool {
 
 proof fn sound(b:Seq<u8>,target:Expected)
     requires accepted(b,target),
-    ensures judgments(target), crate::derivation::boards(target.graph@,target.goals@),
+    ensures expanded(target), judgments(target), crate::derivation::boards(target.graph@,target.goals@),
         crate::derivation::established(target.graph@,target.goals@),
 {
     let nt=target.names@.len() as usize;
@@ -413,6 +563,7 @@ proof fn sound(b:Seq<u8>,target:Expected)
     assert(target.names.len()==nt && target.rows.len()==nh);
     let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
         && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,(nt+nh) as usize);
+    expand_definitions(s,0,nt,(nt+nh) as usize,Seq::empty());
     assert forall |i:usize| i<target.graph@.len() implies
         #[trigger] crate::witness::judgment(target,i as int) by {
         crate::text::output_index(target,i);
@@ -560,7 +711,7 @@ impl<'a, 't> Scan<'a, 't> {
 /// The order buffer initially holds term IDs sorted by name. It is checked
 /// before this function clears it and uses it for definition projections.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> accepted(bytes@,target) && judgments(target)
+    ensures r.is_ok() ==> accepted(bytes@,target) && judgments(target) && expanded(target)
         && crate::text::fixed(target)
         && crate::board::generated(target)
         && crate::text::unique_names(target.names@)
@@ -596,18 +747,7 @@ pub fn verify<'a, H: Host>(
         proj: order,
     };
     #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(layout(bytes@,nt,nh,scan.file));
-        assert(scan.target==target);
-        assert(target.bodies@.len()+3==nt);
-        assert(nt+nh<=usize::MAX);
-        assert(nt==target.names@.len() && nh==target.rows@.len());
-        if checks(scan,0,nt,total) {
-            assert(exists |s:Scan| s.target==target && layout(bytes@,nt,nh,s.file)
-                && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,total));
-            assert(accepted(bytes@,target));
-        }
-    }
+    proof! {start_scan(bytes@,target,scan,nt,nh,total);}
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant i<=total, checks(scan,i,nt,total) ==> accepted(bytes@,target),
@@ -629,7 +769,7 @@ pub closed spec fn verified(t:Expected,spec:Seq<u8>,proof:Seq<u8>,counts:(usize,
     &&& t.source.0@==spec && spec.len()<=16777216 && proof.len()<=33554432
     &&& t.rows@.len()==counts.0 && t.graph@.len()==counts.1
     &&& 0<counts.1==t.goals@.len()<=4096 && counts.0==counts.1+t.aux@.len()
-    &&& accepted(proof,t) && judgments(t)
+    &&& accepted(proof,t) && judgments(t) && expanded(t)
     &&& crate::text::fixed(t) && crate::board::generated(t)
     &&& crate::text::unique_names(t.names@)
     &&& crate::derivation::boards(t.graph@,t.goals@)

@@ -292,6 +292,17 @@ pub closed spec fn corresponds(t:Expected,i:usize,thm:bool,st:State,e:usize,vars
         &&& spells(a,t.names@,vars,t.bodies@[i-3].0@,seq![e])
     }
 }
+
+pub(crate) proof fn result_spelling(t:Expected,i:usize,thm:bool,st:State,e:usize,n:usize)
+    requires corresponds(t,i,thm,st,e,n),
+    ensures if thm {
+        &&& t.names@.len()<=i<t.names@.len()+t.rows@.len()
+        &&& spells(st.arena@,t.names@,0,t.rows@[i-t.names@.len()].0@,seq![e])
+    } else {
+        &&& 3<=i<t.names@.len() && i-3<t.bodies@.len()
+        &&& spells(st.arena@,t.names@,n,t.bodies@[i-3].0@,seq![e])
+    },
+{}
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
