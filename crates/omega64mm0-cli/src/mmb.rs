@@ -158,6 +158,94 @@ pub(super) fn verify(
 mod tests {
     use super::*;
     #[test]
+    fn board_definitions_keep_the_original_inputs() {
+        let mut accepted = Vec::new();
+        for (src, expected, old, new) in [
+            ("plane 1 0 0", 0x5555555555555555u64, "same10", "same01"),
+            ("no11 0 0 0", 7932808202039, "noPair11", "same01"),
+            ("meet $0 0 0", 0, "r0w63", "low"),
+            ("and $0 0 0", 0, "meet01", "meet10"),
+            ("or $0 0 0", 1, "union01", "union10"),
+            ("xor $0 0 0", 1, "xor01", "xor10"),
+            ("shr $0 42 0", 0, "low", "r0w63"),
+            ("shl $0 1 0", 2, "r0w62", "r0w61"),
+        ] {
+            let graph = crate::program(&format!("plane 63 0 0\n{src}")).unwrap();
+            let line = src.replace("$0", "1");
+            let goals = crate::goals(&format!("plane 63 0 0 1\n{line} {expected}")).unwrap();
+            let t = Target::new(&graph, &goals).unwrap();
+            let names = views(&t.names);
+            let mut bodies = views(&t.bodies);
+            let rows = views(&t.rows);
+            let mut st = State {
+                arena: vec![
+                    App {
+                        id: 0,
+                        args: vec![],
+                    },
+                    App {
+                        id: 1,
+                        args: vec![],
+                    },
+                    App {
+                        id: 2,
+                        args: vec![0; 64],
+                    },
+                ],
+                stack: vec![],
+                heap: vec![],
+                hyp: Some(2),
+            };
+            for w in 0..64 {
+                let id = t
+                    .names
+                    .iter()
+                    .position(|s| s == &format!("r1w{w}"))
+                    .unwrap();
+                let bit = ((expected >> w) & 1) as usize;
+                st.arena.push(App {
+                    id,
+                    args: vec![bit, 1 - bit],
+                });
+            }
+            let last = st.arena[66].id - 3;
+            st.arena.push(App {
+                id: 2,
+                args: (3..67).collect(),
+            });
+            let check = |table: &[Cursor]| {
+                let spec = Expected {
+                    source: Cursor(t.text.as_bytes()),
+                    preamble: Cursor(t.text.split_once("def low").unwrap().0.as_bytes()),
+                    names: &names,
+                    bodies: table,
+                    rows: &rows,
+                    graph: &graph,
+                    goals: &goals,
+                    aux: &t.aux,
+                    hyp: Cursor(t.hyp.as_bytes()),
+                };
+                spec.compare(
+                    names.len() + t.aux.len() + 1,
+                    true,
+                    &st,
+                    67,
+                    0,
+                    &mut [0; 128],
+                )
+            };
+            assert_eq!(check(&bodies), Ok(()), "{src}");
+            let replacement = t.bodies[last].replacen(old, new, 1);
+            assert_ne!(replacement, t.bodies[last], "{src}");
+            bodies[last] = Cursor(replacement.as_bytes());
+            if check(&bodies) != Err(MATCH) {
+                accepted.push(src);
+            }
+        }
+        assert!(accepted.is_empty(), "{accepted:?}");
+    }
+
+    #[test]
     fn full_auxiliary_schedule_at_word_and_division_boundaries() {
         let mut accepted = Vec::new();
         for (source, out) in [
@@ -570,6 +658,72 @@ mod tests {
         b.extend([0x46, 72, 0x11]);
         b.extend([0x12; 63]);
         b.extend([0x50, 2, 0x16, 0x52, 1, 0, 0, 0, 0, 0, 0]);
+        // Reflexivity on the board hypothesis cannot certify meet.
+        assert_eq!(verify(&target, &b), Err(MATCH));
+
+        // The stripped declaration and conversion for 64 meet00 applications.
+        target
+            .names
+            .extend(["high".to_owned(), "meet00".to_owned()]);
+        target
+            .bodies
+            .extend(["t".to_owned(), "( low f t )".to_owned()]);
+        target.rows[0] = format!("( board{} )", " ( meet00 ok bad )".repeat(64));
+        let fixed = include_str!("../../../spec/selectors.mm0")
+            .split_once("def meet01")
+            .unwrap()
+            .0;
+        let hyp = &target.hyp[2..target.hyp.len() - 2];
+        let row = &target.rows[0][2..target.rows[0].len() - 2];
+        target.text = format!("{fixed}theorem row0op21ref0x0y0z0: $ {hyp} $ > $ {row} $;\n");
+        let mut b = b"MM0B\x01\x02\0\0".to_vec();
+        for word in [6u32, 1, 48, 728, 938, 0, 0, 0, 4, 0] {
+            b.extend(word.to_le_bytes());
+        }
+        for (arity, res, off) in [
+            (0u16, 1u16, 96u32),
+            (0, 1, 104),
+            (64, 0, 112),
+            (2, 129, 632),
+            (2, 129, 664),
+            (2, 129, 696),
+        ] {
+            b.extend(arity.to_le_bytes());
+            b.extend(res.to_le_bytes());
+            b.extend(off.to_le_bytes());
+        }
+        b.extend((1u64 << 56).to_le_bytes().repeat(66));
+        b.extend([0; 8]);
+        for code in [
+            [0x32, 0, 0, 0, 0],
+            [0x72, 1, 0, 0, 0],
+            [0x70, 3, 0x32, 0x72, 1],
+        ] {
+            b.extend((1u64 << 56).to_le_bytes().repeat(3));
+            b.extend(code);
+            b.extend([0; 3]);
+        }
+        b.extend(0u32.to_le_bytes());
+        b.extend(736u32.to_le_bytes());
+        b.extend([0x70, 2, 0x71, 5, 0x31, 0x71, 1]);
+        b.extend([0x32; 63]);
+        b.extend([0x36, 0x70, 2]);
+        b.extend([0x72, 1].repeat(64));
+        b.push(0);
+        b.extend([
+            0x44, 2, 0x44, 2, 0x45, 2, 0x45, 2, 0x45, 2, 0x45, 4, 0x12, 0,
+        ]);
+        b.extend([0x45, 5, 0x52, 1, 0, 0x45, 8, 0x12, 0x52, 1, 0x50, 3, 0]);
+        b.extend([0x86, 0x5b, 1, 0x11]);
+        b.extend([0x12; 63]);
+        b.extend([0x50, 2, 0x16, 0x12, 0x51, 1, 0x51, 5]);
+        b.extend([0x52, 3].repeat(63));
+        b.extend([
+            0x51, 2, 0x52, 1, 0x17, 0x1a, 0x1c, 0x12, 0x52, 2, 0x51, 3, 0x1b, 0x1c, 0x12, 0x1b,
+            0x18, 0x1e, 0x1e,
+        ]);
+        b.extend([0x52, 7].repeat(63));
+        b.extend([0; 6]);
         assert_eq!(verify(&target, &b), Ok(()));
         let source = target.text.clone();
         let mut accepted = vec![];
@@ -595,25 +749,25 @@ mod tests {
             source.replace("$ f $", "$ t $"),
             source.replace("def low", "def high"),
             source.replacen("board ok", "board bad", 1),
-            source.replace(" > $ board ok", " > $ board bad"),
+            source.replace(" > $ board ( meet00", " > $ board ( meet01"),
             format!("{source}theorem extra: $ ok $;\n"),
         ] {
             target.text = text;
             assert_eq!(verify(&target, &b), Err(MATCH));
         }
         target.text = source;
-        // All four term declarations are valid but no theorem is left.
-        let mut empty = b[..648].to_vec();
+        // All six term declarations are valid but no theorem is left.
+        let mut empty = b[..728].to_vec();
         empty[12..16].copy_from_slice(&0u32.to_le_bytes());
-        empty[24..28].copy_from_slice(&648u32.to_le_bytes());
-        empty.extend_from_slice(&b[725..739]);
+        empty[24..28].copy_from_slice(&728u32.to_le_bytes());
+        empty.extend_from_slice(&b[938..965]);
         empty.extend([0; 5]);
         let rows = std::mem::take(&mut target.rows);
         assert_eq!(verify(&target, &empty), Err("invalid MMB header"));
         target.rows = rows;
-        // UTermSave for the first bit also proves this declaration.
+        // UTermSave for the hypothesis also proves this declaration.
         let mut saved = b.clone();
-        saved[658] = 0x31;
+        saved[807] = 0x71;
         assert_eq!(verify(&target, &saved), Ok(()));
         for i in 0..b.len() {
             let mut corrupt = b.clone();
@@ -626,7 +780,7 @@ mod tests {
         target.rows[0].remove(1);
         target.hyp = target.hyp.replacen("ok", "bad", 1);
         assert_eq!(verify(&target, &b), Err(MATCH));
-        target.hyp = target.rows[0].clone();
+        target.hyp = target.hyp.replacen("bad", "ok", 1);
         target.bodies[0] = "t".into();
         assert_eq!(verify(&target, &b), Err(MATCH));
         target.bodies[0] = "f".into();

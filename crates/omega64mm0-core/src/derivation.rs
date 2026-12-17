@@ -372,6 +372,17 @@ pub open spec fn established(p: Seq<Node>, d: Seq<Goal>) -> bool {
         && arity(d[j],p[j].refs) && meaning(d[j])
 }
 
+// Both readers establish this fragment. Unrelated rows (including the
+// intervening count in the shifted example) supply no mathematical facts.
+pub open spec fn boards(p:Seq<Node>,d:Seq<Goal>)->bool {
+    &&& p.len()==d.len()
+    &&& forall |j:int| 0<=j<p.len() ==> ({
+        let n=#[trigger] p[j];
+        &&& n.op==d[j].op && inputs(d,j,n) && arity(d[j],n.refs)
+        &&& crate::board::covered(n.op) ==> meaning(d[j])
+    })
+}
+
 pub open spec fn literal(n: Node, op: u64, x: u64, y: u64) -> bool {
     n.op == op && n.refs == 0 && n.x == x && n.y == y && n.z == 0
 }
@@ -388,7 +399,8 @@ pub open spec fn member(d: Seq<Goal>, i: int, w: u64) -> bool {
 // The edge case reads the output of the named predecessor, not a literal
 // of equal value. Substitution is justified by inputs and the prefix bound.
 proof fn board_step(p: Seq<Node>, d: Seq<Goal>, i: int, w: u64)
-    requires established(p,d), 0 <= i < p.len(), w < 64,
+    requires boards(p,d), 0 <= i < p.len(), w < 64,
+        p[i].op==15 || p[i].op==21 || p[i].op==26,
     ensures
         p[i].op == 15 && p[i].refs == 0 ==>
             (member(d,i,w) == (w & p[i].x == p[i].y)),
@@ -436,7 +448,7 @@ pub open spec fn interleaved_graph(p: Seq<Node>, k: int) -> bool {
 }
 
 pub proof fn interleaved_rows(p: Seq<Node>, d: Seq<Goal>, k: int, w: u64)
-    requires established(p,d), interleaved_graph(p,k), w < 64,
+    requires boards(p,d), interleaved_graph(p,k), w < 64,
     ensures
         member(d,k+7,w) == (w & 21 == 0),
         member(d,k+9,w) == (w & 42 == 42),
@@ -480,7 +492,7 @@ pub open spec fn complement_graph(p: Seq<Node>, k: int) -> bool {
 }
 
 pub proof fn complement_rows(p: Seq<Node>, d: Seq<Goal>, k: int, w: u64)
-    requires established(p,d), complement_graph(p,k), w < 64,
+    requires boards(p,d), complement_graph(p,k), w < 64,
     ensures
         member(d,k+10,w) == (w/8 + w%8 == 7),
         member(d,k+12,w) == (w == 21 || w == 42),
@@ -508,7 +520,7 @@ pub proof fn complement_rows(p: Seq<Node>, d: Seq<Goal>, k: int, w: u64)
 // 80 for the reverse branch, still pointing at the undirected row 72.
 pub proof fn directed_rows(p: Seq<Node>, d: Seq<Goal>, k: int, j: int, w: u64)
     requires
-        established(p,d), complement_graph(p,k), w < 64,
+        boards(p,d), complement_graph(p,k), w < 64,
         k+13 <= j, j+1 < p.len(),
         literal(p[j],15,32,32) || literal(p[j],15,32,0),
         pair(p[j+1],21,k+12,j),
@@ -546,7 +558,7 @@ proof fn matching_suffix(d: Seq<Goal>, i: int, mask: u64, w: u64)
     }
 }
 
-proof fn exact_mask(d: Seq<Goal>, i: int, mask: u64)
+pub(crate) proof fn exact_mask(d: Seq<Goal>, i: int, mask: u64)
     requires 0 <= i < d.len(),
         forall |v:u64| v < 64 ==> (#[trigger] member(d,i,v) == (mask >> v & 1 == 1)),
     ensures d[i].out == mask,
@@ -557,7 +569,7 @@ proof fn exact_mask(d: Seq<Goal>, i: int, mask: u64)
 }
 
 pub proof fn interleaved_mask(p: Seq<Node>, d: Seq<Goal>, k: int)
-    requires established(p,d), interleaved_graph(p,k),
+    requires boards(p,d), interleaved_graph(p,k),
     ensures d[k+10].out == 1u64 << 42,
 {
     assert forall |w:u64| w<64 implies
@@ -569,7 +581,7 @@ pub proof fn interleaved_mask(p: Seq<Node>, d: Seq<Goal>, k: int)
 }
 
 pub proof fn complement_mask(p: Seq<Node>, d: Seq<Goal>, k: int)
-    requires established(p,d), complement_graph(p,k),
+    requires boards(p,d), complement_graph(p,k),
     ensures d[k+12].out == ((1u64 << 21) | (1u64 << 42)),
 {
     let mask=(1u64 << 21) | (1u64 << 42);
@@ -584,7 +596,7 @@ pub proof fn complement_mask(p: Seq<Node>, d: Seq<Goal>, k: int)
 
 pub proof fn directed_mask(p: Seq<Node>, d: Seq<Goal>, k: int, j: int)
     requires
-        established(p,d), complement_graph(p,k),
+        boards(p,d), complement_graph(p,k),
         k+13 <= j, j+1 < p.len(),
         literal(p[j],15,32,32) || literal(p[j],15,32,0),
         pair(p[j+1],21,k+12,j),
@@ -605,7 +617,7 @@ pub proof fn directed_mask(p: Seq<Node>, d: Seq<Goal>, k: int, j: int)
 // count is not a premise. Reading only the last row loses the extra cell.
 pub proof fn shifted_counterexample(p: Seq<Node>, d: Seq<Goal>, k: int)
     requires
-        established(p,d), 0 <= k, k+7 <= p.len(),
+        boards(p,d), 0 <= k, k+7 <= p.len(),
         literal(p[k],15,21,0),
         literal(p[k+1],15,42,42) || literal(p[k+1],15,40,40),
         pair(p[k+2],21,k,k+1),
@@ -964,6 +976,22 @@ fn component(g: &Goal) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
+    ensures ok == arity(*g, refs),
+))]
+pub(crate) fn canonical(g: &Goal, refs: u64) -> bool {
+    if refs > 7 || g.op == 0 || g.op > 33 {
+        return false;
+    }
+    let (x, y, z) = (g.x, g.y, g.z);
+    match g.op {
+        19 => refs == 0 && x == 0 && y == 0 && z == 0,
+        1..=4 | 6 | 17 | 18 | 20 | 32 => refs < 2 && y == 0 && z == 0,
+        7 | 8 | 10 | 13 | 33 => true,
+        _ => refs < 4 && z == 0,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     ensures ok ==> arity(*g, refs) && meaning(*g),
         ok && g.op==22 ==> g.out == ((g.x as int + g.y as int) % 0x10000000000000000) as u64,
         ok && g.op==21 ==> g.out == (g.x & g.y),
@@ -972,17 +1000,8 @@ fn component(g: &Goal) -> bool {
 fn rule(g: &Goal, refs: u64) -> bool {
     #[cfg(verus_keep_ghost)]
     proof! { reveal(meaning); }
-    if refs > 7 {
-        return false;
-    }
     let (x, y, z, v) = (g.x, g.y, g.z, g.out);
-    let canonical = match g.op {
-        19 => refs == 0 && x == 0 && y == 0 && z == 0,
-        1..=4 | 6 | 17 | 18 | 20 | 32 => refs < 2 && y == 0 && z == 0,
-        7 | 8 | 10 | 13 | 33 => true,
-        _ => refs < 4 && z == 0,
-    };
-    if !canonical {
+    if !canonical(g, refs) {
         return false;
     }
     match g.op {
@@ -1035,7 +1054,7 @@ fn rule(g: &Goal, refs: u64) -> bool {
                 (goals@[i as int].x ^ p@[7+6*i]) != goals@[i as int].out,
             _ => true,
         },
-        result.is_ok() ==> established(program@,goals@),
+        result.is_ok() ==> established(program@,goals@) && boards(program@,goals@),
         result.is_ok() ==> 0<program.len()<=4096 &&
         goals.len()==program.len() && p.len()==2+6*program.len() &&
         p@[0]==CLOSED && p@[1]==program.len(),

@@ -191,8 +191,8 @@ the exact add or sub table suffix with arguments f f t t. These checks
 prove conformance to the expansion rules.
 
 Given the typed graph and goals, successful file::verify entails the
-following via file::judgments. Each row has its graph opcode and bound
-inputs. For each of these ten opcodes the row also satisfies K0 meaning.
+following via file::judgments. Each row has its graph opcode, bound
+inputs and canonical arity. Each of these ten opcodes satisfies K0 meaning.
 Follow the accepted declaration stream to the corresponding output theorem.
 The schedule fixes a unique end for its group of operations. The selected
 word must equal the value computed from the operands at that position.
@@ -210,8 +210,34 @@ input (0,0,1) into 35 with residues (2,3,0).
 
 These results require neither check_closed nor a native rule verdict.
 The MM0 conversions retain their board hypothesis. The file theorem
-does not establish the CLI parser, unused argument checks, the meaning
-of the remaining operations or general MM0 soundness.
+does not establish the CLI parser, the origin of the name table, the
+meaning of the remaining fifteen operations or general MM0 soundness.
+
+### Board judgments
+
+For 15, 19, 21 and 25 through 29 check all 64 applications of the
+output theorem. For a named result check its row and column, its
+definition body and both arguments, then compare the selected bit to
+the corresponding bit of the supplied goal. For a literal Boolean pair
+the CLI can omit the result definitions on a terminal row. Check the
+operation table and suffix directly on every actual application in that
+case. The CLI determines whether a row is terminal.
+
+For plane and no11, derive each gate index from the inputs and address.
+The last active gate is outermost. The chain ends in high applied to f
+and t. For meet, and, or and xor check both occurrences of the right
+operand and all four ordered table entries. For a shift check the source
+column with its original literal or reference and require low outside
+the word. A distance of 64 is invalid. The verifier checks the result
+against these rules independently of conversion under the hypothesis.
+
+The boards predicate follows both from successful file verification and
+from the full native established relation. With the caller's interleaved
+graph, it implies exactly bit 42. With the complement graph it implies
+bits 21 and 42. Adding the direction selects 42 or 21 respectively.
+Weakening the second plane of the shift example from (42,42) to (40,40)
+retains 40 as well as 42, while both shifts by 42 give 1. The proofs
+do not use an observed answer or the unrelated count row as a premise.
 
 ### Fixed wiring
 

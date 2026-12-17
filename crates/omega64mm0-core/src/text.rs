@@ -568,6 +568,11 @@ pub closed spec fn source(t:Expected)->bool {
     &&& n<=src.len() && src.take(n)==t.preamble.0@
     &&& lines(t,0,src.skip(n))
 }
+pub(crate) proof fn nonempty(t:Expected)
+    requires source(t),
+    ensures t.graph@.len()>0,
+{}
+
 pub(crate) proof fn output_index(t:Expected,i:usize)
     requires source(t), i<t.graph@.len(),
     ensures t.aux@.len()+i<t.rows@.len(),

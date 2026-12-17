@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
 mod alu;
+mod board;
 pub mod conversion;
 mod derivation;
 pub mod file;

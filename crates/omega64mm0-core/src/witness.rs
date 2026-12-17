@@ -92,6 +92,7 @@ spec fn row(t:Expected,i:usize,p:int,end:int)->bool {
     &&& i<t.graph@.len()==g.len()
     &&& n.op==g[i as int].op && 1<=n.op<=33 && n.refs<8
     &&& crate::derivation::inputs(g,i as int,n)
+    &&& crate::derivation::arity(g[i as int],n.refs)
     &&& exists |f:int| #[trigger] group_ok(t,i,p,f,end)
 }
 
@@ -228,7 +229,7 @@ fn multiplication(a: &[Aux], f: Factor, start: Accum, end: usize) -> Check<Accum
 ))]
 fn group(t: Expected, i: usize, p: usize) -> Check<usize> {
     let n = t.graph[i];
-    if n.op == 0 || n.op > 33 || !binds(t.goals, i, &n) {
+    if !binds(t.goals, i, &n) || !crate::derivation::canonical(&t.goals[i], n.refs) {
         return Err(MATCH);
     }
     let calc = matches!(n.op, 9..=14 | 23 | 30 | 31 | 33);
@@ -327,7 +328,7 @@ pub(crate) fn check(t: Expected) -> Check<()> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-spec fn options(a:Seq<App>,i:int,n:int,chosen:int)->bool {
+pub(crate) open spec fn options(a:Seq<App>,i:int,n:int,chosen:int)->bool {
     &&& 0<=i<a.len() && a[i].args@.len()==n && 0<=chosen<n
     &&& forall |k:int| 0<=k<n ==> ({
         let j=#[trigger] a[i].args@[k];
@@ -343,7 +344,7 @@ spec fn digit(a:Seq<App>,i:int,s:Step,w:u32)->bool {
     &&& options(a,i,4,2*((s.value>>w)&1)+flag)
 }
 
-spec fn board(a:Seq<App>,root:int)->bool {
+pub(crate) open spec fn board(a:Seq<App>,root:int)->bool {
     0<=root<a.len() && a[root].id==2 && a[root].args@.len()==64
 }
 
@@ -359,7 +360,7 @@ spec fn calculated(a:Seq<App>,root:int,s:Step,n:int)->bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> options(a@,i as int,n as int,chosen as int),
 ))]
-fn choices(a: &[App], i: usize, n: usize, chosen: usize) -> Check<()> {
+pub(crate) fn choices(a: &[App], i: usize, n: usize, chosen: usize) -> Check<()> {
     if i >= a.len() || a[i].args.len() != n || chosen >= n {
         return Err(MATCH);
     }
@@ -414,7 +415,7 @@ fn calculate(a: &[App], root: usize, s: &Step) -> Check<()> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-spec fn wire(name:Seq<u8>,src:u64,w:u64)->bool {
+pub(crate) open spec fn wire(name:Seq<u8>,src:u64,w:u64)->bool {
     name==seq![114u8]+(crate::text::decimal(src)+(seq![119u8]+crate::text::decimal(w)))
 }
 
@@ -448,7 +449,7 @@ pub(crate) closed spec fn wired(t:Expected,j:int,a:Seq<App>,root:int)->bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> wire(name.0@,src,w),
 ))]
-fn wire_name(name: Cursor, src: u64, w: u64) -> Check<()> {
+pub(crate) fn wire_name(name: Cursor, src: u64, w: u64) -> Check<()> {
     let mut b = name;
     crate::text::eat(&mut b, &[b'r'])?;
     crate::text::number(&mut b, src)?;
@@ -971,6 +972,7 @@ spec fn projections(b:Seq<Cursor>,a:Seq<App>,root:int,s:Step,n:int)->bool {
 
 spec fn result(t:Expected,i:usize,a:Seq<App>,root:int)->bool {
     &&& i<t.goals@.len()
+    &&& crate::board::covered(t.goals@[i as int].op) ==> crate::board::checked(t,i,a,root,64)
     &&& arithmetic(t.goals@[i as int].op) ==> ({
         let g=t.goals@[i as int];
         &&& referenced(t.names@,a,root,i as u64,g.out,64)
@@ -1062,6 +1064,9 @@ fn output(t: Expected, i: usize, a: &[App], root: usize) -> Check<()> {
         return Err(MATCH);
     }
     let g = t.goals[i];
+    if matches!(g.op, 15 | 19 | 21 | 25..=29) {
+        return crate::board::verify(t, i, a, root);
+    }
     if !matches!(g.op, 9..=14 | 23 | 30 | 31 | 33) {
         return Ok(());
     }
@@ -1536,6 +1541,7 @@ proof fn arithmetic_goal(t:Expected,i:usize,p:int,end:int,s:Step)
 proof fn input(t:Expected,j:int,p:int,i:usize)
     requires ordered(t,j,p), 0<=j<=i<t.graph@.len(),
     ensures t.graph@[i as int].op==t.goals@[i as int].op,
+        k0::arity(t.goals@[i as int],t.graph@[i as int].refs),
         k0::inputs(t.goals@,i as int,t.graph@[i as int]),
     decreases i-j,
 {
@@ -1548,7 +1554,8 @@ pub open spec fn judgment(t:Expected,i:int)->bool {
     let g=t.goals@[i];
     &&& t.graph@.len()==t.goals@.len()
     &&& n.op==g.op && k0::inputs(t.goals@,i,n)
-    &&& arithmetic(n.op) ==> k0::meaning(g)
+    &&& k0::arity(g,n.refs)
+    &&& (arithmetic(n.op) || crate::board::covered(n.op)) ==> k0::meaning(g)
 }
 
 pub(crate) proof fn meaning(t:Expected,i:usize,a:Seq<App>,root:int)
@@ -1557,8 +1564,9 @@ pub(crate) proof fn meaning(t:Expected,i:usize,a:Seq<App>,root:int)
 {
     input(t,0,0,i);
     let g=t.goals@[i as int];
-    if !arithmetic(g.op) {return;}
     assert(result(t,i,a,root));
+    if crate::board::covered(g.op) {crate::board::meaning(t,i,a,root);}
+    if !arithmetic(g.op) {return;}
     let (end,s)=choose |end:int,s:Step| #[trigger] result_step(t.aux@,i,g.op,end,s)
         && g.out==s.value && projections(t.bodies@,a,root,s,64);
     locate(t,0,0,i,end);
