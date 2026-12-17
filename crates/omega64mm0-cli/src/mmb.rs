@@ -119,7 +119,7 @@ fn views(strings: &[String]) -> Vec<Cursor<'_>> {
     strings.iter().map(|s| Cursor(s.as_bytes())).collect()
 }
 
-// verus-boundary 278737d041d5a1a2dcd89a6856d2dbab9a597f0e3e29bb157ca8363bf2235142 Borrows target, graph, goal and auxiliary buffers for core verification.
+// verus-boundary 006a5b57dd7922591b5a59df7bac5694d9b1ea0220cc8e16c4e4a82f65f2c852 Borrows target, graph, goal and auxiliary buffers for core verification.
 pub(super) fn verify(
     target: &Target,
     graph: &[omega64mm0_core::Node],
@@ -129,13 +129,8 @@ pub(super) fn verify(
     let names = views(&target.names);
     let bodies = views(&target.bodies);
     let rows = views(&target.rows);
-    let preamble = include_str!("../../../spec/selectors.mm0")
-        .split_once("def low")
-        .ok_or("invalid MM0 preamble")?
-        .0;
     let expected = Expected {
         source: Cursor(target.text.as_bytes()),
-        preamble: Cursor(preamble.as_bytes()),
         names: &names,
         bodies: &bodies,
         rows: &rows,
@@ -264,7 +259,6 @@ mod tests {
             let check_as = |table: &[Cursor], stated: &[omega64mm0_core::Goal], proof: &State| {
                 let spec = Expected {
                     source: Cursor(t.text.as_bytes()),
-                    preamble: Cursor(t.text.split_once("def low").unwrap().0.as_bytes()),
                     names: &names,
                     bodies: table,
                     rows: &rows,
@@ -433,7 +427,6 @@ mod tests {
             let rows = views(&t.rows);
             let spec = Expected {
                 source: Cursor(t.text.as_bytes()),
-                preamble: Cursor(t.text.split_once("def low").unwrap().0.as_bytes()),
                 names: &names,
                 bodies: &bodies,
                 rows: &rows,
@@ -520,7 +513,6 @@ mod tests {
             let check = |table: &[Cursor]| {
                 let spec = Expected {
                     source: Cursor(t.text.as_bytes()),
-                    preamble: Cursor(t.text.split_once("def low").unwrap().0.as_bytes()),
                     names: &names,
                     bodies: table,
                     rows: &rows,
@@ -587,7 +579,6 @@ mod tests {
         let compare = |st: &State, text: &str| {
             let spec = Expected {
                 source: Cursor(&[]),
-                preamble: Cursor(&[]),
                 names: &names,
                 bodies: &bodies,
                 rows: &[Cursor(text.as_bytes())],
@@ -622,7 +613,6 @@ mod tests {
         let rows = views(&target.rows);
         let spec = Expected {
             source: Cursor(target.text.as_bytes()),
-            preamble: Cursor(target.text.split_once("def low").unwrap().0.as_bytes()),
             names: &names,
             bodies: &bodies,
             rows: &rows,
@@ -632,6 +622,68 @@ mod tests {
             hyp: Cursor(target.hyp.as_bytes()),
         };
         assert_eq!(spec.check_source(), Ok(()));
+        let mut mismatches = Vec::new();
+        for (from, to) in [
+            ("provable sort prop;", "sort prop;"),
+            ("sort bit;", "sort bit;\naxiom injected: $ ok $;"),
+            ("term ok: bit;", "term alt: bit;"),
+            ("term bad: bit;", "term none: bit;"),
+            ("term board", "term box"),
+            ("(b0 b1 b2 ", "(b1 b0 b2 "),
+            ("b62 b63: bit): prop;", "b62: bit): prop;"),
+            ("b63: bit): prop;", "b63: bit): bit;"),
+        ] {
+            let altered = target.text.replacen(from, to, 1);
+            assert_ne!(altered, target.text);
+            let mut bad = spec;
+            bad.source = Cursor(altered.as_bytes());
+            if bad.check_source() != Err(MATCH) {
+                mismatches.push(from);
+            }
+        }
+        for (k, name) in ["bad", "ok", "box"].iter().enumerate() {
+            let mut altered = names.clone();
+            altered[k] = Cursor(name.as_bytes());
+            let mut bad = spec;
+            bad.names = &altered;
+            if bad.check_source() != Err(MATCH) {
+                mismatches.push(*name);
+            }
+        }
+        for alias in [
+            "ok", "bad", "board", "bit", "prop", "f", "t", "b0", "b63", "low x", "a\naxiom", "",
+            "_", "\u{03bb}", "0gate", "low;",
+        ] {
+            let altered = target
+                .text
+                .replacen("def low ", &format!("def {alias} "), 1);
+            assert_ne!(altered, target.text);
+            let mut revised = names.clone();
+            revised[3] = Cursor(alias.as_bytes());
+            let mut bad = spec;
+            bad.source = Cursor(altered.as_bytes());
+            bad.names = &revised;
+            if bad.check_source() != Err(MATCH) {
+                mismatches.push(alias);
+            }
+        }
+        let premise = &target.hyp[2..target.hyp.len() - 2];
+        for (case, other) in [
+            ("wrong first", premise.replacen("ok", "bad", 1)),
+            ("wrong last", format!("board{} bad", " ok".repeat(63))),
+            ("short", format!("board{}", " ok".repeat(63))),
+            ("long", format!("board{}", " ok".repeat(65))),
+        ] {
+            let altered = target.text.replace(premise, &other);
+            let hyp = format!("( {other} )");
+            let mut bad = spec;
+            bad.source = Cursor(altered.as_bytes());
+            bad.hyp = Cursor(hyp.as_bytes());
+            if bad.check_source() != Err(MATCH) {
+                mismatches.push(case);
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:?}");
         for (from, to) in [
             ("_b7 b8 _b9", "b7 _b8 _b9"),
             ("b0 b1 b2 b3:", "b0 b2 b1 b3:"),

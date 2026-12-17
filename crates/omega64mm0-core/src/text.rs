@@ -20,7 +20,6 @@ pub enum Aux {
 #[derive(Clone, Copy)]
 pub struct Expected<'a> {
     pub source: Cursor<'a>,
-    pub preamble: Cursor<'a>,
     pub names: &'a [Cursor<'a>],
     pub bodies: &'a [Cursor<'a>],
     pub rows: &'a [Cursor<'a>],
@@ -294,10 +293,19 @@ pub closed spec fn corresponds(t:Expected,i:usize,thm:bool,st:State,e:usize,vars
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires 3<=id<usize::MAX,
-    ensures r.is_ok() ==> old(b).0@==signature(id)+final(b).0@,
+    ensures r==unused(id,k),
 ))]
-fn definition(b: &mut Cursor, id: usize) -> Check<()> {
+fn unused_formal(id: usize, k: usize) -> bool {
+    (id == 3 && k != 0)
+        || (id == 4 && k != 1)
+        || (id >= 25 && id < 89 && k != 8 * ((id - 25) % 8) + (id - 25) / 8)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 2<=id<usize::MAX,
+    ensures r.is_ok() ==> old(b).0@==formals(id,crate::machine::arity(id) as usize,crate::machine::arity(id))+final(b).0@,
+))]
+fn parameters(b: &mut Cursor, id: usize) -> Check<()> {
     let n = arity(id, usize::MAX).ok_or(MATCH)?;
     eat(b, &[b'('])?;
     let mut k = 0;
@@ -310,10 +318,7 @@ fn definition(b: &mut Cursor, id: usize) -> Check<()> {
         if k != 0 {
             eat(b, &[b' '])?;
         }
-        if (id == 3 && k != 0)
-            || (id == 4 && k != 1)
-            || (id >= 25 && id < 89 && k != 8 * ((id - 25) % 8) + (id - 25) / 8)
-        {
+        if unused_formal(id, k) {
             eat(b, &[b'_'])?;
         }
         variable(b, k, n)?;
@@ -321,6 +326,15 @@ fn definition(b: &mut Cursor, id: usize) -> Check<()> {
         proof! {assert(ext_equal(old(b).0@,formals(id,n,k+1)+b.0@));}
         k += 1;
     }
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires 3<=id<usize::MAX,
+    ensures r.is_ok() ==> old(b).0@==signature(id)+final(b).0@,
+))]
+fn definition(b: &mut Cursor, id: usize) -> Check<()> {
+    parameters(b, id)?;
     eat(
         b,
         &[
@@ -560,12 +574,39 @@ spec fn lines(t:Expected,i:int,b:Seq<u8>)->bool
     if i>=t.bodies@.len()+t.rows@.len() {b.len()==0}
     else {exists |label:Seq<u8>,rest:Seq<u8>| #[trigger] line(t,i,b,label,rest) && lines(t,i+1,rest)}
 }
+spec fn preamble()->Seq<u8> {
+    b"provable sort prop;\nsort bit;\nterm ok: bit;\nterm bad: bit;\nterm board "@
+        +formals(2,64,64)+b": bit): prop;\n"@
+}
+spec fn primitives(names:Seq<Cursor>)->bool {
+    &&& names.len()>=3
+    &&& names[0].0@==b"ok"@
+    &&& names[1].0@==b"bad"@
+    &&& names[2].0@==b"board"@
+}
+spec fn letter(c:u8)->bool {
+    65<=c<=90 || 97<=c<=122
+}
+spec fn identifier(s:Seq<u8>)->bool {
+    &&& s.len()>0 && letter(s[0])
+    &&& forall |j:int| 1<=j<s.len() ==> letter(#[trigger] s[j]) || 48<=s[j]<=57
+    &&& s!=b"ok"@ && s!=b"bad"@ && s!=b"board"@ && s!=b"prop"@ && s!=b"bit"@
+    &&& s!=b"f"@ && s!=b"t"@
+    &&& s[0]==98 ==> exists |j:int| 1<=j<s.len() && letter(#[trigger] s[j])
+}
+spec fn premise(k:int)->Seq<u8>
+    decreases k,
+{
+    if k<=0 {b"( board"@} else {premise(k-1)+b" ok"@}
+}
 pub closed spec fn source(t:Expected)->bool {
     let src=t.source.0@;
-    let n=t.preamble.0@.len() as int;
+    let n=preamble().len() as int;
     &&& crate::witness::schedule(t)
     &&& t.graph@.len()>0 && t.rows@.len()==t.aux@.len()+t.graph@.len()
-    &&& n<=src.len() && src.take(n)==t.preamble.0@
+    &&& primitives(t.names@) && t.hyp.0@==premise(64)+seq![32u8,41u8]
+    &&& forall |j:int| 3<=j<t.names@.len() ==> identifier(#[trigger] t.names@[j].0@)
+    &&& n<=src.len() && src.take(n)==preamble()
     &&& lines(t,0,src.skip(n))
 }
 pub(crate) proof fn nonempty(t:Expected)
@@ -755,6 +796,139 @@ fn expression(b: &mut Cursor, x: Cursor) -> Check<()> {
     }
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> old(b).0@==preamble()+final(b).0@,
+))]
+fn check_header(b: &mut Cursor) -> Check<()> {
+    eat(
+        b,
+        b"provable sort prop;\nsort bit;\nterm ok: bit;\nterm bad: bit;\nterm board ",
+    )?;
+    parameters(b, 2)?;
+    eat(b, b": bit): prop;\n")?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(b).0@,preamble()+b.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> primitives(names@),
+))]
+fn check_primitives(names: &[Cursor]) -> Check<()> {
+    if names.len() < 3 {
+        return Err(MATCH);
+    }
+    let mut ok = names[0];
+    let mut bad = names[1];
+    let mut board = names[2];
+    eat(&mut ok, b"ok")?;
+    eat(&mut bad, b"bad")?;
+    eat(&mut board, b"board")?;
+    if !ok.0.is_empty() || !bad.0.is_empty() || !board.0.is_empty() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(names@[0].0@,b"ok"@));
+        assert(ext_equal(names@[1].0@,b"bad"@));
+        assert(ext_equal(names@[2].0@,b"board"@));
+    }
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> s@!=reserved@,
+))]
+fn distinct(s: &[u8], reserved: &[u8]) -> Check<()> {
+    if s.len() != reserved.len() {
+        return Ok(());
+    }
+    let mut j = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant j<=s.len(),s.len()==reserved.len(),
+        decreases s.len()-j,
+    ))]
+    while j < s.len() {
+        if s[j] != reserved[j] {
+            return Ok(());
+        }
+        j += 1;
+    }
+    Err(MATCH)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r==letter(c),
+))]
+fn is_letter(c: u8) -> bool {
+    (b'A' <= c && c <= b'Z') || (b'a' <= c && c <= b'z')
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> identifier(s@),
+))]
+fn check_identifier(s: &[u8]) -> Check<()> {
+    if s.is_empty() || !is_letter(s[0]) {
+        return Err(MATCH);
+    }
+    // A borrow wire such as b1w0 must remain distinct from a formal b1.
+    let mut another_letter = false;
+    let mut j = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 1<=j<=s.len(),letter(s@[0]),
+            forall |k:int| 1<=k<j ==> letter(#[trigger] s@[k]) || 48<=s@[k]<=57,
+            another_letter ==> exists |k:int| 1<=k<j && letter(#[trigger] s@[k]),
+        decreases s.len()-j,
+    ))]
+    while j < s.len() {
+        let c = s[j];
+        if is_letter(c) {
+            another_letter = true;
+            #[cfg(verus_keep_ghost)]
+            proof! {assert(exists |k:int| 1<=k<j+1 && letter(#[trigger] s@[k]));}
+        } else if c < b'0' || c > b'9' {
+            return Err(MATCH);
+        }
+        j += 1;
+    }
+    if s[0] == b'b' && !another_letter {
+        return Err(MATCH);
+    }
+    distinct(s, b"ok")?;
+    distinct(s, b"bad")?;
+    distinct(s, b"board")?;
+    distinct(s, b"prop")?;
+    distinct(s, b"bit")?;
+    distinct(s, b"f")?;
+    distinct(s, b"t")
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> hyp.0@==premise(64)+seq![32u8,41u8],
+))]
+fn check_premise(hyp: Cursor) -> Check<()> {
+    let mut b = hyp;
+    eat(&mut b, b"( board")?;
+    let mut k = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant k<=64,hyp.0@==premise(k as int)+b.0@,
+        decreases 64-k,
+    ))]
+    while k < 64 {
+        eat(&mut b, b" ok")?;
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(ext_equal(hyp.0@,premise(k+1)+b.0@));}
+        k += 1;
+    }
+    eat(&mut b, &[b' ', b')'])?;
+    if !b.0.is_empty() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(hyp.0@,premise(64)+seq![32u8,41u8]));}
+    Ok(())
+}
+
 impl Expected<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires i<self.bodies@.len()+self.rows@.len(),self.bodies@.len()+3==self.names@.len()<=usize::MAX,
@@ -824,11 +998,23 @@ impl Expected<'_> {
         let total = n + self.rows.len();
         crate::witness::check(*self)?;
         let mut b = self.source;
-        eat(&mut b, self.preamble.0)?;
+        check_primitives(self.names)?;
+        let mut j = 3usize;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant 3<=j<=self.names@.len(),
+                forall |k:int| 3<=k<j ==> identifier(#[trigger] self.names@[k].0@),
+            decreases self.names@.len()-j,
+        ))]
+        while j < self.names.len() {
+            check_identifier(self.names[j].0)?;
+            j += 1;
+        }
+        check_premise(self.hyp)?;
+        check_header(&mut b)?;
         #[cfg(verus_keep_ghost)]
         proof! {
-            let len=self.preamble.0@.len() as int;
-            assert(ext_equal(self.source.0@.take(len),self.preamble.0@));
+            let len=preamble().len() as int;
+            assert(ext_equal(self.source.0@.take(len),preamble()));
             assert(ext_equal(self.source.0@.skip(len),b.0@));
         }
         let mut i = 0;

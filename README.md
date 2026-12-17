@@ -28,8 +28,12 @@ Acceptance requires at least one theorem and exact exhaustion of every
 section. The [expression checker](crates/omega64mm0-core/src/text.rs)
 matches the actual proof handles against the supplied definition bodies,
 hypotheses and conclusions. It checks those expressions against the MM0
-source in declaration order. The CLI fixes the preamble, reconstructs
-the complete specification and compares it with the submitted bytes.
+source in declaration order. The core fixes the two sorts, the three
+primitive names, the ordered 64 board parameters and the all-ok premise.
+It rejects definition names that break token boundaries or shadow a
+primitive, sort or formal. The CLI reconstructs the complete specification
+and compares it with the submitted bytes. The origin and uniqueness of
+the entire definition name table remain outside the verified contract.
 The core checks each bit signature and matches output theorem names to
 the supplied program nodes. It checks link names against earlier references
 and recomputes each named arithmetic residue. The [witness checker](crates/omega64mm0-core/src/witness.rs)

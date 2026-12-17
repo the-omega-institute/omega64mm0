@@ -385,9 +385,19 @@ and data sections, leaving exactly five zero bytes in the proof stream.
 The production file.rs verifies that success implies this ordered relation
 for the supplied target and the expression checks below.
 
-The production text.rs checks the supplied source against the supplied
-preamble and the ordered table of expressions. Each definition names the
-matching term. Only the outer parentheses of a complete application are
+The production text.rs requires the exact selector preamble. It declares
+provable sort prop, sort bit, terms ok and bad of sort bit, then board
+with bit parameters b0 through b63 in order and result sort prop. The
+first three term names must be ok, bad and board in that order. Require
+the same board with exactly 64 ok arguments as the premise of each theorem.
+
+Each definition names the matching term. A selector name starts with an
+ASCII letter and continues with ASCII letters or decimal digits. Reserve
+the two sorts, the three primitives and the parameters f and t. Reserve b
+and b followed only by digits for indexed parameters. A wire such as b1w0
+is distinct from b1. This lexical check leaves the origin and uniqueness
+of the full definition table open. The ordered expressions must match
+the source. Only the outer parentheses of a complete application are
 omitted between dollar delimiters. Each theorem uses the same hypothesis
 text and its own conclusion. Consume every line. Require the exact bit
 signature for the MM0B term number. Match f and t in order for binary
@@ -400,7 +410,7 @@ these theorems, check the supplied auxiliary sequence. For each link name
 require the referenced slot and its actual earlier row. For each calc name
 require the given row, step, sign and operands and recompute the residue
 modulo 2^64. All decimal fields are canonical unsigned numbers. The CLI
-still supplies the parsed graph, auxiliary sequence, fixed preamble, name
+still supplies the parsed graph, auxiliary sequence, name
 table and reconstructed file. It requires byte equality with the submitted
 MM0 file. See Arithmetic witnesses for the additional checks on the
 sequence and on the actual applications behind those labels.
