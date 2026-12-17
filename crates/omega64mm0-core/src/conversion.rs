@@ -53,11 +53,53 @@ pub open spec fn normal(a: Seq<App>, defs: Seq<usize>, vars: usize, i: int) -> O
     }
 }
 
+// Evaluate a definition in an arbitrary environment of bit values.
+// This definition substitutes actuals at leaves, unlike normal which
+// returns a formal parameter index and never receives the environment.
+pub open spec fn instantiate(a: Seq<App>, defs: Seq<usize>, args: Seq<bool>, i: int) -> Option<bool>
+    decreases i,
+{
+    if i < 0 || i >= a.len() { None } else {
+        let h = a[i].id;
+        let xs = a[i].args@;
+        if h == VAR {
+            if i < args.len() && xs.len()==0 {Some(args[i])} else {None}
+        } else if h < 2 {
+            if xs.len()==0 {Some(h==0)} else {None}
+        } else if h==2 || h>=defs.len() || defs[h as int]>=xs.len() {
+            None
+        } else {
+            let child=xs[defs[h as int] as int];
+            if child < i {instantiate(a,defs,args,child as int)} else {None}
+        }
+    }
+}
+
+proof fn substitution(a: Seq<App>, defs: Seq<usize>, vars: usize, i: int, index: usize, args: Seq<bool>)
+    requires normal(a,defs,vars,i)==Some(index), args.len()==vars,
+    ensures
+        if vars==0 {
+            index < 2 && instantiate(a,defs,args,i)==Some(index==0)
+        } else {
+            index < vars && instantiate(a,defs,args,i)==Some(args[index as int])
+        },
+    decreases i,
+{
+    assert(0<=i<a.len());
+    let h=a[i].id;
+    if 2<h<VAR {
+        let child=a[i].args@[defs[h as int] as int];
+        assert(child<i);
+        substitution(a,defs,vars,child as int,index,args);
+    }
+}
+
 pub open spec fn all_ok(a: Seq<App>, defs: Seq<usize>, root: int, n: int) -> bool {
     &&& 0 <= root < a.len()
     &&& a[root].id == 2 && a[root].args@.len()==64
     &&& forall |k:int| 0 <= k < n ==> (#[trigger] a[root].args@[k]) < root
         && normal(a,defs,0,a[root].args@[k] as int)==Some(0usize)
+        && instantiate(a,defs,Seq::empty(),a[root].args@[k] as int)==Some(true)
 }
 }
 
@@ -119,26 +161,43 @@ pub fn reduce(
     ensures
         *final(fuel) <= *old(fuel),
         r.is_err() ==> final(defs)@ == old(defs)@,
-        r.is_ok() ==> term==old(defs).len() && term>=3 && vars>0 &&
-            final(defs)@ == old(defs)@.push(final(defs)@[term as int]) &&
+        r.is_ok() ==> term+1==old(defs).len() && term>=3 && vars>0 &&
+            old(defs)@[term as int]==VAR &&
+            final(defs)@ == old(defs)@.update(term as int,final(defs)@[term as int]) &&
             final(defs)@[term as int]<vars &&
             normal(arena@,old(defs)@,vars,root as int)==Some(final(defs)@[term as int]),
+        r.is_ok() ==> forall |args:Seq<bool>| args.len()==vars ==>
+            #[trigger] instantiate(arena@,old(defs)@,args,root as int) ==
+                Some(args[final(defs)@[term as int] as int]),
 ))]
 pub fn declare(
     arena: &[App],
-    defs: &mut alloc::vec::Vec<usize>,
+    defs: &mut [usize],
     term: usize,
     vars: usize,
     root: usize,
     fuel: &mut usize,
 ) -> Result<(), ReductionError> {
-    if term < 3 || term != defs.len() || vars == 0 || arity(term, usize::MAX) != Some(vars) {
+    if term < 3
+        || term >= defs.len()
+        || term + 1 != defs.len()
+        || defs[term] != VAR
+        || vars == 0
+        || arity(term, usize::MAX) != Some(vars)
+    {
         return Err(ReductionError::Invalid);
     }
     match reduce(arena, defs, vars, root, fuel) {
         Err(e) => Err(e),
         Ok(v) => {
-            defs.push(v);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert forall |args:Seq<bool>| args.len()==vars implies
+                    #[trigger] instantiate(arena@,defs@,args,root as int)==Some(args[v as int]) by {
+                    substitution(arena@,defs@,vars,root as int,v,args);
+                }
+            }
+            defs[term] = v;
             Ok(())
         }
     }
@@ -182,6 +241,8 @@ pub fn close_board(
         if value != 0 {
             return Err(ReductionError::BadBit(k));
         }
+        #[cfg(verus_keep_ghost)]
+        proof! { substitution(arena@,defs@,0,bit as int,value,Seq::empty()); }
         k += 1;
     }
     Ok(())

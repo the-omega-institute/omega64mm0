@@ -301,7 +301,7 @@ impl State {
 
 // The stripped profile lays out terms, then theorems, in declaration order.
 // No hidden axioms, local declarations, detached tables or debug sections.
-// verus-boundary 0a3c6a2fd58ee02502851577952d5ad0a41794e13bf8c6960f41c0ddeb78fc53 Binds MMB declarations to the expected text and dispatches proof checks and independent normalization. Decoding and arena construction remain external.
+// verus-boundary 8055440838698b81733f3331e9d5c9dc03519d999a4fc7bf7cbf01306048d25d Binds MMB declarations to expected text and dispatches proof checks and independent normalization. Decoding, allocation and arena construction remain external.
 pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
     let mut header = Cursor(bytes);
     let nt = target.names.len();
@@ -330,7 +330,7 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
         }
     }
     let mut defs = Vec::with_capacity(nt);
-    let mut projections = Vec::with_capacity(nt);
+    let mut projections = vec![VAR; nt];
     let mut data = 48 + nt * 8;
     let mut fuel = bytes.len().saturating_mul(64);
     for i in 0..nt + nh {
@@ -367,7 +367,6 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
                 return Err(CODE);
             }
             defs.push(Cursor(&[]));
-            projections.push(VAR);
             continue;
         }
         let mut st = State::default();
@@ -386,12 +385,11 @@ pub(super) fn verify(target: &Target, bytes: &[u8]) -> Check<()> {
             )?;
         } else {
             st.matches(e, &target.bodies[i - 3], &target.names, arity > 2)?;
-            conversion::declare(&st.arena, &mut projections, i, arity, e, &mut fuel).map_err(
-                |err| match err {
+            conversion::declare(&st.arena, &mut projections[..=i], i, arity, e, &mut fuel)
+                .map_err(|err| match err {
                     ReductionError::Limit => LIMIT,
                     _ => "invalid MM0 projection",
-                },
-            )?;
+                })?;
             defs.push(Cursor(&u.0[..len]));
         }
         data += len;
@@ -487,7 +485,7 @@ mod tests {
     fn declaration_order_and_ground_normalization() {
         use conversion::{close_board, declare, reduce};
         use ReductionError::*;
-        let mut defs = vec![VAR; 3];
+        let mut defs = [VAR; 6];
         let mut body = vec![
             App {
                 id: VAR,
@@ -499,18 +497,22 @@ mod tests {
             },
         ];
         let mut fuel = 4;
-        assert_eq!(declare(&body, &mut defs, 3, 2, 0, &mut fuel), Ok(()));
+        assert_eq!(declare(&body, &mut defs[..4], 3, 2, 0, &mut fuel), Ok(()));
         body.push(App {
             id: 3,
             args: vec![1, 0],
         });
-        assert_eq!(declare(&body, &mut defs, 4, 2, 2, &mut fuel), Ok(()));
-        assert_eq!(defs, [VAR, VAR, VAR, 0, 1]);
+        assert_eq!(declare(&body, &mut defs[..5], 4, 2, 2, &mut fuel), Ok(()));
+        assert_eq!(defs, [VAR, VAR, VAR, 0, 1, VAR]);
+        assert_eq!(
+            declare(&body, &mut defs[..5], 4, 2, 0, &mut fuel),
+            Err(Invalid)
+        );
         for (id, n) in [(4, 2), (6, 2), (5, 0), (5, 4)] {
             assert_eq!(declare(&body, &mut defs, id, n, 2, &mut fuel), Err(Invalid));
         }
         assert_eq!(declare(&body, &mut defs, 5, 2, 2, &mut fuel), Err(Limit));
-        assert_eq!(defs.len(), 5);
+        assert_eq!(defs, [VAR, VAR, VAR, 0, 1, VAR]);
         assert_eq!(reduce(&body, &defs, 0, 0, &mut 1), Err(Invalid));
         let mut a = vec![
             App {
