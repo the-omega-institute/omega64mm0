@@ -135,8 +135,24 @@ nine difference bits per active subtraction and nine sum bits with eight
 carries per active addition. A new lane resets borrow and carry to low.
 Every result application has its own consecutive row and column name.
 Only the shared miss selector can suppress an update. Hit uses its inverse
-at column zero and low elsewhere. Independently of this wiring check the
-file reader calls the verified step helper with output checking enabled.
+at column zero and low elsewhere.
+
+The file reader checks the names and bodies of low and high (IDs 3, 4),
+union (9 through 12), sum (89 through 96), borrow (97 through 104) and
+carry (105 through 112). The reader obtains the 28 Boolean entries from
+the bodies. It checks even unused rows. For the index 4x+2y+z, the sum
+bit equals both x+y+z minus twice the carry and x-y-z plus twice the
+borrow. When y equals z, the borrow is y. Otherwise it is the complement
+of x. This proves the two short branches of the borrow selector.
+
+For an n-bit suffix with incoming borrow b and carry c, ripple returns
+the low n bits v and final flags B and C. The induction establishes
+x-z-b+y+c = v + 2^n(C-B), 0 <= v < 2^n and B iff x < z+b.
+With n=9 and b=c=0, union over the six B flags decides the miss.
+Only on a global hit must all C flags be zero. The file reader computes
+the ninth carry as a guard even though it has no result wire. It also
+checks input digits after a miss. The CLI domain precheck and the
+native step function are unnecessary premises for this file theorem.
 
 ### Arithmetic witnesses
 
@@ -220,11 +236,10 @@ input (0,0,1) into 35 with residues (2,3,0).
 
 The file postcondition established covers every row of all 33 operations.
 It does not call check_closed or the native dispatcher. The readers share
-the occurrence counter and the arithmetic helper for step and hit.
+the occurrence counter. The file reader checks step and hit separately.
 The MM0 conversions retain their board hypothesis. The file theorem
-does not establish the CLI parser, the origin of the name table, a
-derivation of the lane arithmetic solely from the fixed gates or general
-MM0 soundness.
+does not establish the CLI parser, the origin of the entire name table
+or general MM0 soundness.
 
 ### Board judgments
 

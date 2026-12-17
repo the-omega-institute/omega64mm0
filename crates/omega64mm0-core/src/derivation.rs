@@ -730,7 +730,7 @@ fn points(g: &Goal) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(ok =>
     ensures ok ==> lane_domain(*g), ok && check_output ==> lanes(*g),
 ))]
-pub(crate) fn step(g: &Goal, check_output: bool) -> bool {
+fn step(g: &Goal, check_output: bool) -> bool {
     if g.y >= 0x1000000000000000 || g.z >= 0x1000000000000000 {
         return false;
     }

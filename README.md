@@ -41,16 +41,18 @@ file::verify implies input binding and arity on every row and the K0 result
 relation for all 33 operations via [established](crates/omega64mm0-core/src/derivation.rs).
 The 23 [board operations](crates/omega64mm0-core/src/board.rs) include both
 six-channel operations.
-The latter include both Section 38.25 uniqueness routes, the two survivors
+The board proofs cover both Section 38.25 uniqueness routes, the two survivors
 without direction, the reverse direction and the weakened shift example.
 The proof follows the actual declaration stream without invoking the native
 rule dispatcher. For count, eyes and shell the checker binds both arms of
 each counter transition and proves the selected bit by induction on the
 remaining input. For step and hit it binds all six sets of definitions
-and the shared miss selector. It reuses the verified lane arithmetic
-helper to check the whole result. The theorem assumes the typed inputs.
-It does not prove the CLI parser or derive six-channel arithmetic from
-the MM0 tables alone.
+and the shared miss selector. The file checker reads the two constants
+and all 28 union, sum, borrow and carry entries from the supplied MM0
+definitions. Verus proves the resulting nine-bit ripple calculation and
+six-channel decision without calling the native step helper. The CLI
+still prechecks the input domain. The file theorem assumes typed inputs
+and leaves parsing and general MM0 soundness open.
 The CLI counts auxiliary arithmetic and reference conversions separately from
 program rows. Rust reconstructs their order and checks each reference binding.
 The fixed tables check both the digit and the carry or borrow for each column.

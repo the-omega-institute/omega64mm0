@@ -173,6 +173,10 @@ mod tests {
             ("shell 63 0 0", 3, 2, "low", "high"),
             ("step 511 1 1024", 511, 0, "m1l1", "low"),
             ("hit 511 1 1024", 0, 0, "m1l1", "low"),
+            ("step 256 255 0", 511, 8, "s1w8", "low"),
+            ("step 256 0 1", 255, 8, "d1w8", "low"),
+            ("step 255 1 0", 256, 8, "s1w8", "low"),
+            ("hit 511 511 511", 1, 0, "m1l0", "low"),
             ("step 1 1 1", 1, 8, "s1w8", "s1w7"),
             ("hit 1 1 1", 1, 0, "t f", "f t"),
             ("step 0 1125899906842624 0", 1u64 << 50, 50, "s1w50", "low"),
@@ -287,6 +291,17 @@ mod tests {
             }
             let check = |table: &[Cursor]| check_as(table, &goals, &st);
             assert_eq!(check(&bodies), Ok(()), "{src}");
+            if matches!(src, "step 511 1 1024" | "hit 511 1 1024") {
+                // Unused head bits cannot turn an illegal operand into a miss.
+                for pos in 60..64 {
+                    let mut other = goals.clone();
+                    other[1].y |= 1u64 << pos;
+                    assert_eq!(check_as(&bodies, &other, &st), Err(MATCH));
+                    other[1].y = 1;
+                    other[1].z |= 1u64 << pos;
+                    assert_eq!(check_as(&bodies, &other, &st), Err(MATCH));
+                }
+            }
             if graph[1].op == 3 && col == 56 {
                 // Input bits 6 and 7 are both zero, yet the projection must use 7.
                 let mut altered = bodies.clone();
@@ -296,6 +311,27 @@ mod tests {
                 assert_eq!(check(&altered), Err(MATCH));
             }
             if src == "step 1025 1025 1025" {
+                for id in (3..5).chain(9..13).chain(89..113) {
+                    let mut altered = bodies.clone();
+                    let k = id - 3;
+                    altered[k] = Cursor(match t.bodies[k].as_str() {
+                        "f" => b"t",
+                        "t" => b"f",
+                        "( low f t )" => b"( high f t )",
+                        "( high f t )" => b"( low f t )",
+                        _ => panic!("unexpected lane table {}", t.names[id]),
+                    });
+                    if check(&altered) != Err(MATCH) {
+                        accepted.push(match id {
+                            3 => "low",
+                            4 => "high",
+                            9..=12 => "union",
+                            89..=96 => "sum",
+                            97..=104 => "borrow",
+                            _ => "carry",
+                        });
+                    }
+                }
                 for (name, left, right) in [
                     ("d1w0", "sum000", "sum001"),
                     ("b1w0", "borrow010", "borrow110"),

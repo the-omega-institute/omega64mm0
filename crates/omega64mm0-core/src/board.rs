@@ -1576,11 +1576,12 @@ proof fn counter_root(t:Expected,c:Counter,v:u64,g:Goal,w:u64)
 
 #[cfg(verus_keep_ghost)]
 verus! {
-spec fn lut(kind:u8,d:int)->Seq<u8> {
+spec fn lut_name(kind:u8,d:int)->Seq<u8> {
     let tag=if kind==0 {seq![115u8,117u8,109u8]} else if kind==1 {seq![99u8,97u8,114u8,114u8,121u8]}
         else {seq![98u8,111u8,114u8,114u8,111u8,119u8]};
-    leaf(tag+seq![(48+d/4) as u8,(48+d/2%2) as u8,(48+d%2) as u8])
+    tag+seq![(48+d/4) as u8,(48+d/2%2) as u8,(48+d%2) as u8]
 }
+spec fn lut(kind:u8,d:int)->Seq<u8> {leaf(lut_name(kind,d))}
 spec fn two(s:Signal,kind:u8,a:int,b:int)->Seq<u8> {
     pair(name(s),lut(kind,a),lut(kind,b))
 }
@@ -1602,15 +1603,26 @@ spec fn borrow_body(x:Signal,high:bool,z:Signal)->Seq<u8> {
 ))]
 fn lut_entry(p: &mut Cursor, kind: u8, d: u8) -> Check<()> {
     eat(p, &[b'(', b' '])?;
+    read_lut_name(p, kind, d)?;
+    eat(p, &[b' ', b'f', b' ', b't', b' ', b')'])?;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(old(p).0@,lut(kind,d as int)+p.0@));}
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires d<8,
+    ensures r.is_ok() ==> old(p).0@==lut_name(kind,d as int)+final(p).0@,
+))]
+fn read_lut_name(p: &mut Cursor, kind: u8, d: u8) -> Check<()> {
     match kind {
         0 => eat(p, &[b's', b'u', b'm'])?,
         1 => eat(p, &[b'c', b'a', b'r', b'r', b'y'])?,
         _ => eat(p, &[b'b', b'o', b'r', b'r', b'o', b'w'])?,
     }
     eat(p, &[b'0' + d / 4, b'0' + d / 2 % 2, b'0' + d % 2])?;
-    eat(p, &[b' ', b'f', b' ', b't', b' ', b')'])?;
     #[cfg(verus_keep_ghost)]
-    proof! {assert(ext_equal(old(p).0@,lut(kind,d as int)+p.0@));}
+    proof! {assert(ext_equal(old(p).0@,lut_name(kind,d as int)+p.0@));}
     Ok(())
 }
 
@@ -1962,6 +1974,7 @@ spec fn outputs(t:Expected,i:usize,g:Goal,a:Seq<App>,root:int,base:usize,miss:Si
 pub(crate) closed spec fn channel_result(t:Expected,i:usize,a:Seq<App>,root:int)->bool {
     let g=t.goals@[i as int];
     &&& i<t.goals@.len() && (g.op==7 || g.op==8)
+    &&& exists |a:LaneTables| #[trigger] bound_tables(t,a)
     &&& k0::lanes(g)
     &&& exists |base:usize,miss:Signal| groups(t,i,g,6,miss,base as int)
         && #[trigger] outputs(t,i,g,a,root,base,miss,64)
@@ -1979,11 +1992,14 @@ pub(crate) proof fn channel_meaning(t:Expected,i:usize,a:Seq<App>,root:int)
 ))]
 pub(crate) fn channels(t: Expected, i: usize, a: &[App], root: usize) -> Check<()> {
     let g = t.goals[i];
-    if !crate::derivation::step(&g, true)
-        || root >= a.len()
-        || a[root].id != 2
-        || a[root].args.len() != 64
-    {
+    let tables = read_tables(t)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        table_contract(t,tables);
+        assert(exists |q:LaneTables| #[trigger] bound_tables(t,q));
+    }
+    table_lanes(&tables, g)?;
+    if root >= a.len() || a[root].id != 2 || a[root].args.len() != 64 {
         return Err(MATCH);
     }
     let first = a[root].args[0];
@@ -2045,4 +2061,330 @@ proof fn append_group(t:Expected,i:usize,g:Goal,l:u64,p:Signal,next:Signal,q:int
         && groups(t,i,g,(m-1) as u64,old,k));
     reveal_with_fuel(groups,2);
 }
+}
+
+// Entries 0..4 select union. The next three blocks of eight are the
+// sum, borrow and carry rows in selectors.mm0, in declaration order.
+type LaneTables = [bool; 28];
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn table_value(k:int)->bool {
+    1<=k<=3 || k==5 || k==6 || k==8 || k==11
+        || 13<=k<=15 || k==19 || k==23 || 25<=k<=27
+}
+
+spec fn table_name(k:int)->Seq<u8> {
+    if k<4 {label(9+k)} else {
+        lut_name(if k<12 {0u8} else if k<20 {2u8} else {1u8},(k-4)%8)
+    }
+}
+
+spec fn table_entry(t:Expected,k:int,value:bool)->bool {
+    let id=if k<4 {9+k} else {85+k};
+    &&& value==table_value(k)
+    &&& id<t.names@.len() && id-3<t.bodies@.len()
+    &&& t.names@[id].0@==table_name(k)
+    &&& t.bodies@[id-3].0@==leaf(pin(if value {1} else {0},false,0))
+}
+
+spec fn constants(t:Expected)->bool {
+    &&& t.names@.len()>=5 && t.bodies@.len()>=2
+    &&& t.names@[3].0@==pin(0,false,0) && t.names@[4].0@==pin(1,false,0)
+    &&& t.bodies@[0].0@==seq![102u8] && t.bodies@[1].0@==seq![116u8]
+}
+
+spec fn bound_tables(t:Expected,a:LaneTables)->bool {
+    constants(t) && forall |k:int| 0<=k<28 ==> table_entry(t,k,#[trigger] a@[k])
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> constants(t),
+))]
+fn check_constants(t: Expected) -> Check<()> {
+    if t.names.len() < 5 || t.bodies.len() < 2 {
+        return Err(MATCH);
+    }
+    let mut low = t.names[3];
+    let mut high = t.names[4];
+    let mut f = t.bodies[0];
+    let mut yes = t.bodies[1];
+    eat(&mut low, &[b'l', b'o', b'w'])?;
+    eat(&mut high, &[b'h', b'i', b'g', b'h'])?;
+    eat(&mut f, &[b'f'])?;
+    eat(&mut yes, &[b't'])?;
+    if !low.0.is_empty() || !high.0.is_empty() || !f.0.is_empty() || !yes.0.is_empty() {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(0u64>>0&1==0 && 1u64>>0&1!=0) by(bit_vector);
+        assert(ext_equal(t.names@[3].0@,pin(0,false,0)));
+        assert(ext_equal(t.names@[4].0@,pin(1,false,0)));
+        assert(ext_equal(t.bodies@[0].0@,seq![102u8]));
+        assert(ext_equal(t.bodies@[1].0@,seq![116u8]));
+    }
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires k<28,
+    ensures r.is_ok() ==> table_entry(t,k as int,r.unwrap()),
+))]
+fn read_entry(t: Expected, k: usize) -> Check<bool> {
+    let id = if k < 4 { 9 + k } else { 85 + k };
+    if id >= t.names.len() || id - 3 >= t.bodies.len() {
+        return Err(MATCH);
+    }
+    let mut tag = t.names[id];
+    if k < 4 {
+        eat(&mut tag, &[b'u', b'n', b'i', b'o', b'n'])?;
+        eat(&mut tag, &[b'0' + (k / 2) as u8, b'0' + (k % 2) as u8])?;
+    } else {
+        read_lut_name(
+            &mut tag,
+            if k < 12 {
+                0
+            } else if k < 20 {
+                2
+            } else {
+                1
+            },
+            ((k - 4) % 8) as u8,
+        )?;
+    }
+    let mut body = t.bodies[id - 3];
+    if !tag.0.is_empty() || body.0.len() < 3 {
+        return Err(MATCH);
+    }
+    let value = body.0[2] == b'h';
+    operand(&mut body, value as u64, false, 0)?;
+    eat(&mut body, &[b'f', b' ', b't', b' ', b')'])?;
+    if !body.0.is_empty() || value != matches!(k,1..=3|5|6|8|11|13..=15|19|23|25..=27) {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(t.names@[id as int].0@,table_name(k as int)));
+        assert(ext_equal(t.bodies@[id-3].0@,leaf(pin(value as u64,false,0))));
+    }
+    Ok(value)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> bound_tables(t,r.unwrap()),
+))]
+fn read_tables(t: Expected) -> Check<LaneTables> {
+    check_constants(t)?;
+    let mut tables = [false; 28];
+    let mut j = 0usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant j<=28,forall |k:int| 0<=k<j ==> table_entry(t,k,#[trigger] tables@[k]),
+        decreases 28-j,
+    ))]
+    while j < 28 {
+        tables[j] = read_entry(t, j)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall |k:int| 0<=k<j+1 implies table_entry(t,k,#[trigger] tables@[k]) by {}
+        }
+        j += 1;
+    }
+    Ok(tables)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn verified_luts(a:LaneTables)->bool {
+    forall |k:int| 0<=k<28 ==> #[trigger] a@[k]==table_value(k)
+}
+
+proof fn table_contract(t:Expected,a:LaneTables)
+    requires bound_tables(t,a),
+    ensures verified_luts(a),
+{
+    assert forall |k:int| 0<=k<28 implies #[trigger] a@[k]==table_value(k) by {
+        assert(table_entry(t,k,a@[k]));
+    }
+}
+
+spec fn index(x:bool,y:bool,z:bool)->int {4*(x as int)+2*(y as int)+(z as int)}
+
+proof fn entry_rule(a:LaneTables,x:bool,y:bool,z:bool)
+    requires verified_luts(a),
+    ensures
+        (x as int)+(y as int)+(z as int)==(a@[4+index(x,y,z)] as int)+2*(a@[20+index(x,y,z)] as int),
+        (x as int)-(y as int)-(z as int)==(a@[4+index(x,y,z)] as int)-2*(a@[12+index(x,y,z)] as int),
+        a@[12+index(x,y,z)]==if y==z {y} else {!x},
+        a@[2*(x as int)+(y as int)]==(x||y),
+{
+    let j=index(x,y,z);
+    assert(0<=j<8);
+    assert(a@[4+j]==table_value(4+j));
+    assert(a@[12+j]==table_value(12+j));
+    assert(a@[20+j]==table_value(20+j));
+    assert(a@[2*(x as int)+(y as int)]==table_value(2*(x as int)+(y as int)));
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires verified_luts(*a),
+    ensures sub ==> (x as int)-(y as int)-(z as int)==(r.0 as int)-2*(r.1 as int),
+        !sub ==> (x as int)+(y as int)+(z as int)==(r.0 as int)+2*(r.1 as int),
+        r.0==a@[4+index(x,y,z)],
+        r.1==a@[(if sub {12int} else {20int})+index(x,y,z)],
+))]
+fn lookup(a: &LaneTables, x: bool, y: bool, z: bool, sub: bool) -> (bool, bool) {
+    let j = 4 * (x as usize) + 2 * (y as usize) + (z as usize);
+    #[cfg(verus_keep_ghost)]
+    proof! {entry_rule(*a,x,y,z);}
+    let flag = if sub {
+        // The MM0 borrow gate only branches on x when y and z differ.
+        let k = if y {
+            if z {
+                7
+            } else if x {
+                6
+            } else {
+                2
+            }
+        } else if !z {
+            0
+        } else if x {
+            5
+        } else {
+            1
+        };
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(a@[12+k]==table_value(12+k));
+            assert(a@[12+k]==a@[12+index(x,y,z)]);
+        }
+        a[12 + k]
+    } else {
+        a[20 + j]
+    };
+    (a[4 + j], flag)
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn capacity(bits:u64)->int
+    decreases bits,
+{
+    if bits==0 {1} else {2*capacity((bits-1) as u64)}
+}
+
+proof fn capacity_range(bits:u64)
+    requires bits<=9,
+    ensures 1<=capacity(bits)<=512,
+{
+    assert(capacity(9)==512) by(compute_only);
+    reveal_with_fuel(capacity,10);
+}
+}
+
+// The outgoing carry of the ninth column is only a domain guard.
+// The output word contains the nine sum bits and no carry bit.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires verified_luts(*a),bits<=9,
+        x<capacity(bits),y<capacity(bits),z<capacity(bits),
+    ensures r.0<capacity(bits),
+        r.1==(x<z+(b as int)),
+        x-z-(b as int)+y+(c as int)==r.0+(if r.2 {capacity(bits)}else{0})-(if r.1 {capacity(bits)}else{0}),
+    decreases bits,
+))]
+fn ripple(
+    a: &LaneTables,
+    x: u64,
+    y: u64,
+    z: u64,
+    b: bool,
+    c: bool,
+    bits: u64,
+) -> (u64, bool, bool) {
+    if bits == 0 {
+        return (0, b, c);
+    }
+    let (d, next_b) = lookup(a, x % 2 == 1, z % 2 == 1, b, true);
+    let (v, next_c) = lookup(a, d, y % 2 == 1, c, false);
+    let (high, borrow, carry) = ripple(a, x / 2, y / 2, z / 2, next_b, next_c, bits - 1);
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        capacity_range(bits);
+        assert(capacity(bits)==2*capacity((bits-1) as u64));
+        assert(x%2==(if d {1int}else{0})+z%2+(b as int)-2*(next_b as int));
+        assert((d as int)+y%2+(c as int)==(v as int)+2*(next_c as int));
+        assert(borrow==(x<z+(b as int)));
+    }
+    (high * 2 + v as u64, borrow, carry)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires verified_luts(*a),g.op==7 || g.op==8,
+    ensures r.is_ok() ==> k0::lanes(g),
+))]
+fn table_lanes(a: &LaneTables, g: Goal) -> Check<()> {
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(capacity(9)==512) by(compute_only);}
+    if g.y >> 60 != 0 || g.z >> 60 != 0 {
+        return Err(MATCH);
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let y=g.y;
+        let z=g.z;
+        assert(y<0x1000000000000000 && z<0x1000000000000000) by(bit_vector)
+            requires y>>60==0,z>>60==0;
+    }
+    let mut miss = false;
+    let mut fits = true;
+    let mut same = g.out >> 60 == g.x >> 60;
+    let mut lane = 0u32;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant lane<=6, verified_luts(*a),capacity(9)==512,
+            forall |l:u32| l<lane ==> #[trigger] k0::legal(g,l),
+            miss==(exists |l:u32| l<lane && #[trigger] k0::lacks(g,l)),
+            !miss ==> fits==(forall |l:u32| l<lane ==> #[trigger] k0::next_digit(g,l)<=511),
+            !miss && fits ==> same==(g.out>>60==g.x>>60 &&
+                forall |l:u32| l<lane ==> #[trigger] k0::updated(g,l)),
+        decreases 6-lane,
+    ))]
+    while lane < 6 {
+        let w = 10 * lane;
+        let x = (g.x >> w) % 1024;
+        let y = (g.y >> w) % 1024;
+        let z = (g.z >> w) % 1024;
+        if x >= 512 || y >= 512 || z >= 512 {
+            return Err(MATCH);
+        }
+        let (v, b, c) = ripple(a, x, y, z, false, false, 9);
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            entry_rule(*a,miss,b,false);
+            assert(k0::legal(g,lane));
+            assert(b==k0::lacks(g,lane));
+            assert(!b ==> (c==(k0::next_digit(g,lane)>511)));
+            assert(!b && !c ==> (k0::updated(g,lane)==((g.out>>w)%1024==v)));
+        }
+        miss = a[2 * (miss as usize) + (b as usize)];
+        fits = fits && !c;
+        same = same && (g.out >> w) % 1024 == v;
+        lane += 1;
+    }
+    if !miss && !fits {
+        return Err(MATCH);
+    }
+    let ok = if g.op == 8 {
+        g.out == (!miss) as u64
+    } else if miss {
+        g.out == g.x
+    } else {
+        same
+    };
+    if !ok {
+        return Err(MATCH);
+    }
+    Ok(())
 }
