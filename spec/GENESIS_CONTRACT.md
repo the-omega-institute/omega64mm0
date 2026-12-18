@@ -273,9 +273,20 @@ position k reads the top-column `borrow` of step k, with `ok` at index
 1 minus the claimed bit. For a remainder, it reads `sum` at the last
 subtraction or positive increment, with `ok` at the claimed bit.
 
-An accepted conversion checks these local choices. The receiver must
-establish all guards, step connections, table coverage and output bits
-from the original request. This candidate has no production binding.
+The erased [division proof](../crates/omega64mm0-core/src/columns/division.rs)
+uses `from_pair` for a single row in a checked MM0/MMB pair. It requires
+the fixed reference check, the same canonical target, both exact board
+texts and their wiring. From the expanded entries it derives nonzero
+operands where required, the integer identity at each prefix, absence of
+shift overflow, the quotient and remainder bounds, and equality of all
+64 witness bits with the selected result. The positive remainder equals
+the divisor exactly on divisible inputs.
+
+The receiver must still bind the request to the original operation, row,
+operands and references. It must establish the wiring and exact coverage
+of used slots, including the two guard paths for positive division.
+A conversion alone does not check this binding. This candidate has no
+production binding. Valid input coverage by the compiler is separate.
 Use the six-conversion replay above with `division` in place of
 `inline` for the 24 conversions.
 

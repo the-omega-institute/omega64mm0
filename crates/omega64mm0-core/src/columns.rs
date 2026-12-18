@@ -6,6 +6,7 @@ use crate::text::Expected;
 use vstd::prelude::*;
 
 pub mod inline_product;
+pub mod division;
 
 verus! {
 
