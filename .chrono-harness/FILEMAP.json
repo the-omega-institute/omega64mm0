@@ -1190,6 +1190,14 @@
         {
           "kind": "runtime-input",
           "to": "file:tests/inline.mm1"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "file:tests/division.mm0"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "file:tests/division.mm1"
         }
       ]
     },
@@ -1207,6 +1215,30 @@
     },
     {
       "path": "tests/inline.mm1",
+      "owner": "omega-certificate",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:omega-certificate"
+        }
+      ]
+    },
+    {
+      "path": "tests/division.mm0",
+      "owner": "omega-certificate",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:omega-certificate"
+        }
+      ]
+    },
+    {
+      "path": "tests/division.mm1",
       "owner": "omega-certificate",
       "surface": "test",
       "cost": "unmeasured",

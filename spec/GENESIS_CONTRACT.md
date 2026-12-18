@@ -220,6 +220,65 @@ target/release/omega64mm0-cli verify --genesis spec/genesis.mm0 --target target/
 mm0-c target/inline.mmb < target/inline.mm0
 ```
 
+## Restoring division with the fixed genesis
+
+The [MM0 statements](../tests/division.mm0) and [MM1 proofs](../tests/division.mm1)
+use the original 126 definitions. The input rows are
+
+```text
+div 64 8 0
+mod 64 8 0
+quot 64 8 0
+rem 64 8 0
+div 0 2 0
+mod 0 2 0
+div 18446744073709551615 9223372036854775808 0
+mod 18446744073709551615 9223372036854775808 0
+quot 18446744073709551615 18446744073709551615 0
+rem 18446744073709551615 18446744073709551615 0
+quot $0 $2 0
+rem $0 $2 0
+```
+
+Check the raw operands and both labels at each row. Accumulate a bitwise
+OR from zero over all 64 divisor bits and require a final one. For
+`quot` and `rem` also check this guard on the dividend and use a checked
+subtraction of one, with no final borrow. Call the adjusted dividend N.
+For `div` and `mod` use the original dividend as N.
+
+Start with remainder R = 0. For k = 63 down to 0, shift R left one and
+append bit k of N to get A. Require the old top bit of R to be zero.
+Subtract the divisor y from A in 64 columns, starting with borrow zero.
+For input bits a, b and borrow c, the `sub` table gives d and e with
+a - b - c = d - 2e. Feed e to the next column. Let B be the final
+borrow and D the 64 resulting bits. The next quotient bit is 1 - B.
+Keep A if B = 1 and D otherwise. Use this remainder for the next step.
+
+After j steps the input prefix P has P = Q*y + R and 0 <= R < y.
+Appending a bit gives A <= 2*R+1 < 2*y. Also R <= P < 2^j before
+the next step, so the shift fits for j < 64. The final borrow decides
+whether one subtraction is needed. Updating Q to 2*Q + (1-B)
+preserves the integer identity. After 64 steps return Q or R. For
+`rem`, add one to R with final carry zero. This gives 1 <= R+1 <= y.
+For example 64 and 8 give (8,0) or (7,8). Checking a wrapping product
+alone would allow the false quotient 2^63 on 0 divided by 2.
+
+The sound board uses slots 0..7 for `add` and 8..15 for `sub`, indexed
+within each group by 4*a+2*b+c. Only argument 2*d+e is `ok`. Slots
+16..19 hold `union` at offset 2*a+b, with `ok` at the selected bit.
+Require every visited slot and no other slots. All unused entries through
+63 are literal `ok`. The ordinary remainder also includes the final
+subtraction of y or zero from A as selected by B. For a quotient, witness
+position k reads the top-column `borrow` of step k, with `ok` at index
+1 minus the claimed bit. For a remainder, it reads `sum` at the last
+subtraction or positive increment, with `ok` at the claimed bit.
+
+An accepted conversion checks these local choices. The receiver must
+establish all guards, step connections, table coverage and output bits
+from the original request. This candidate has no production binding.
+Use the six-conversion replay above with `division` in place of
+`inline` for the 24 conversions.
+
 ## Multiplication column candidate
 
 [Product definitions](product.mm0) extend the fixed prefix for the
