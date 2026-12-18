@@ -216,6 +216,49 @@ Clean promptly and preserve work. Use the host’s registered lifecycle entry to
 
 ## Project instructions
 
+### Omega64 architecture
+
+Keep this agreement in the three Omega64 repositories only. Change it
+only on explicit owner instruction. Preserve the [original acceptance
+criteria](https://github.com/the-omega-institute/omega64lang/issues/27).
+
+**Freeze the MM0 specification first.** For 0.2.0, settle the native
+64-bit definitions in [spec/genesis.mm0](spec/genesis.mm0) before
+building further compiler or receiver features on them. For each of the
+[33 operations](spec/judgments.md), follow the original operands, guards,
+references and intermediate values through MM0 definitions to the result.
+Show what the proof actually expands and what the receiver must bind.
+If a calculation is missing, work on the MM0 definitions and a proof
+instance first. Never fill that gap with a Rust evaluator, a Verus lemma,
+an answer in a premise or the name of a theorem. For example, a proof of
+42 + 0 alone cannot certify 6 times 7.
+
+Record the exact specification bytes by commit, tree and SHA-256 after
+[the specification checks](https://github.com/the-omega-institute/omega64mm0/issues/24).
+Use those bytes for downstream acceptance. A candidate digest, a passing
+check or agreement on this architecture does not freeze a release.
+Report specification status, verifier acceptance, downstream adoption
+and K5 release separately. Keep 0.1.0 permanently unchanged.
+
+```text
+omega64mm0   genesis.mm0  -- allowed declarations --> omega64lang
+omega64lang  same .o64 source and row graph
+             |-- generated .rs ------------------> rustc --> executable
+             |-- .mm0 with genesis prefix -------> target declarations
+             +-- .mm1 proof script --> mm0-rs ---> .mmb proof
+omega64mm0   fixed prefix + target + .mmb -------> checked conversions or rejection
+omega64mmX   independent source and requirements -> check wiring, proof and Rust trace
+             +-- wrong question, wrong proof or missing evidence --> no acceptance
+```
+
+The kernel does not bootstrap. MM0 states the rules and the claims.
+The Rust verifier checks the supplied specification and proof bytes in
+memory. Keep file I/O in the CLI and source parsing, operation selection
+and program execution outside this verifier. Verus can verify the checker
+and its interfaces. Report that evidence separately from MM0 derivations.
+The compiler bootstraps from `.o64`. Never patch generated Rust or move
+Omega64 policy into Chrono Harness.
+
 ### Frozen kernel
 
 Check [K5](https://github.com/the-omega-institute/omega64mm0/issues/10),
