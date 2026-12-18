@@ -206,8 +206,37 @@ occupied slots. Neither follows from the mere existence of an MMB file.
 The replay compares the bytes of 30 genesis definitions and all 64
 product definitions. The production receiver still has to establish
 both predicates from the same verified bytes and independent request.
-The existence proof does not establish that the compiler emits those
-bytes for every valid input.
+
+### Canonical multiplication programs
+
+For a graph of 1 to 4096 `times` rows, each argument is a 64-bit literal
+or a reference to an earlier row. Slot three is literal zero. The
+[graph proof](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7853120692)
+constructs the two boards from the resolved operands. `unique_render`
+shows that exactly one pair satisfies both predicates. `no_rewiring`
+proves that identical canonical MM0 bytes with the same initial prefix
+determine the entire graph, including the raw references and all results.
+
+The [script proof](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7853204364)
+uses the same names, premise and boards for MM0 and MM1. With the
+25,993-byte genesis and 5,120-byte product extension, `twin_budget`
+bounds both UTF-8 files. A pair of declarations costs at most 3,014
+bytes. Its two MM1 proofs cost exactly 24 bytes more in total.
+
+| File | Bound for n rows | Maximum at 4096 rows |
+|---|---|---|
+| MM0 | 31,113 + 3,014 n | 12,376,457 bytes |
+| MM1 | 31,113 + 3,038 n | 12,474,761 bytes |
+
+For example, let rows 0 and 1 multiply 6 by 7 and 7 by 6. Changing
+`times $0 3 0` to `times $1 3 0` preserves the result 126 and produced
+identical stripped MMB files. The MM0 and MM1 names must still change.
+Check the independently chosen graph against the actual target.
+
+These theorems cover a mathematical serializer for multiplication.
+They do not prove that the production compiler emits these bytes, that
+every script elaborates, or that the MMB, mixed programs and total cost
+fit their budgets. The prefix length alone cannot establish its contents.
 
 ### Sharing identical applications
 
