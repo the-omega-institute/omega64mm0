@@ -928,7 +928,7 @@ fn genesis_reference_checks_each_body_and_its_source() {
         hyp: Cursor(premise.as_bytes()),
     };
     assert_eq!(check(t, &proof), Ok(()));
-    for id in 113..129 {
+    for id in (5..17).chain(113..129) {
         let mut renamed = names.clone();
         renamed[id] = Cursor(b"alt000");
         assert_eq!(
@@ -937,14 +937,14 @@ fn genesis_reference_checks_each_body_and_its_source() {
             "name {id}"
         );
     }
-    for i in (0..2).chain(86..126) {
+    for i in (0..14).chain(86..126) {
         let mut bad = bodies.clone();
         // Each replacement is another well-formed expression of the same arity.
         let body = &terms.bodies[i];
         let altered = match i {
             0 | 1 => terms.bodies[1 - i].clone(),
-            86..=109 if body.contains(" low ") => body.replace(" low ", " high "),
-            86..=109 => body.replace(" high ", " low "),
+            2..=13 | 86..=109 if body.contains(" low ") => body.replace(" low ", " high "),
+            2..=13 | 86..=109 => body.replace(" high ", " low "),
             110..=117 => body.replace("carry", "borrow"),
             _ => body.replace("borrow", "carry"),
         };

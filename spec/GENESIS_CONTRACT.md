@@ -55,8 +55,9 @@ In the other direction, `from_checked` starts from the successful
 `verify_strict` postcondition. It takes two independently specified inputs.
 
 1. For a fixed version, [reference::check](../crates/omega64mm0-core/src/reference.rs)
-   checks the two selectors and 40 arithmetic definitions against the
-   expected wires. It checks all 16 combined names at slots 113 through
+   checks the two selectors, 12 bitwise definitions and 40 arithmetic
+   definitions against the expected wires. It checks the 12 bitwise names
+   at slots 5 through 16. It checks all 16 combined names at slots 113 through
    128 against the three binary digits of the inputs. The selected name
    transfers to each canonical layout by `same_genesis`. It then reuses
    the MM0 file checker on the same layout
@@ -104,6 +105,27 @@ For example, replacing the first `add000 ok bad bad bad` of 56 + 8 with
 `add000 ok ok bad bad` leaves an unused second ok. Using
 `add001 bad bad ok bad` supplies an incoming one instead. Both new
 conclusions can have valid MM0 proofs. Neither matches the original request.
+
+## Bitwise requests
+
+The three families begin at term IDs 5 (`meet`), 9 (`union`) and 13
+(`xor`). At position i, the two original input bits pick the term at
+`base + 2*x_i + y_i`. The candidate result bit fixes both arguments.
+Zero uses `ok bad` and one uses `bad ok`. Replacing both with `ok` can
+give a valid conversion but fails the independent request.
+
+For any two u64 inputs, `columns::logic_from_checked` recovers the actual
+accepted layout from `checked`. It requires the same-build reference
+check and a canonical layout of that target with a specified row matching
+`logic_request`. The proof reads all 64 calls in low-to-high order,
+checks the selected definition's expansion and derives the whole word
+as bitwise AND, OR or XOR. The request does not assume that equality.
+
+An independent receiver must select the row, choose the family from the
+source opcode, resolve earlier references and bind both arguments and the
+candidate word to that request. In particular, `meet` and `and` share
+one truth table and retain distinct source identities. The lemma does
+not by itself establish compiler emission or acceptance of these rows.
 
 ## Resource and trust limits
 

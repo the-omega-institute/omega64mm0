@@ -319,7 +319,11 @@ proof fn suffix_value(x:u64,y:u64,sub:bool,i:int)
     canonical_links(x,y,sub);
     if i==0 {
         radix64();
-        assert(0<=(x+signed(sub,y as int))%18446744073709551616int<=u64::MAX);
+        let total=x+signed(sub,y as int);
+        assert(0<=total%18446744073709551616int<=u64::MAX);
+        assert(total==total%18446744073709551616int+18446744073709551616int*top);
+        assert(radix(64)*top==18446744073709551616int*top);
+        assert(r.flags[0]==0);
     } else {
         suffix_value(x,y,sub,i-1);
         let j=i-1;
@@ -330,6 +334,11 @@ proof fn suffix_value(x:u64,y:u64,sub:bool,i:int)
         assert(radix(64-j)*top==2*(radix(64-i)*top)) by(nonlinear_arith)
             requires radix(64-j)==2*radix(64-i);
         assert(sum_wire(k)==digit(r.value as int,j));
+        assert(high(x as int,j)==2*high(x as int,i)+digit(x as int,j));
+        assert(high(y as int,j)==2*high(y as int,i)+digit(y as int,j));
+        assert(high(r.value as int,j)==2*high(r.value as int,i)+digit(r.value as int,j));
+        assert(high(x as int,i)+signed(sub,high(y as int,i)+r.flags[i])
+            ==high(r.value as int,i)+radix(64-i)*top);
     }
 }
 
@@ -572,7 +581,7 @@ pub open spec fn table_sources(t:Expected)->bool {
 
 proof fn read_pair(t:Expected,d:Seq<Definition>,id:int,j:usize,rest:Seq<usize>,
     op:int,x:int,tail:Seq<u8>)
-    requires crate::text::clean_names(t.names@),89<=id<129,id<t.names@.len(),id<d.len()+3,
+    requires crate::text::clean_names(t.names@),(5<=id<17 || 89<=id<129),id<t.names@.len(),id<d.len()+3,
         crate::file::definition_at(t,d,id-3),3<=op<id,crate::machine::arity(op as usize)==2,
         j<d[id-3].arena.len(),0<=x && x+1<d[id-3].vars,tail.len()>0,
         crate::text::spells(d[id-3].arena,t.names@,d[id-3].vars,
@@ -599,7 +608,7 @@ proof fn read_pair(t:Expected,d:Seq<Definition>,id:int,j:usize,rest:Seq<usize>,
 }
 
 proof fn read_table(t:Expected,d:Seq<Definition>,id:int,v:int)
-    requires crate::text::clean_names(t.names@),89<=id<113,id<t.names@.len(),id<d.len()+3,
+    requires crate::text::clean_names(t.names@),(5<=id<17 || 89<=id<113),id<t.names@.len(),id<d.len()+3,
         crate::file::definition_at(t,d,id-3),0<=v<2,t.bodies@[id-3].0@==table_text(t,v),
     ensures bit_table(d[id-3],v),
 {
@@ -608,6 +617,237 @@ proof fn read_table(t:Expected,d:Seq<Definition>,id:int,v:int)
     read_pair(t,d,id,b.root,seq![],3+v,0,seq![41u8]);
     assert(leaf(b.arena,0,VAR as int));
     assert(leaf(b.arena,1,VAR as int));
+}
+
+// The three bitwise families are already in the fixed prefix. Their two
+// input bits select one definition, whose actual body selects argument 0 or 1.
+pub open spec fn logic_id(base:int,x:u64,y:u64,i:usize)->int {
+    base+2*(((x>>i)&1) as int)+(((y>>i)&1) as int)
+}
+
+pub open spec fn logic_value(base:int,x:u64,y:u64)->u64 {
+    if base==5 { x & y } else if base==9 { x | y } else { x ^ y }
+}
+
+proof fn bit_choice(base:int,x:u64,y:u64,i:usize)
+    requires base==5 || base==9 || base==13,i<64,
+    ensures 5<=logic_id(base,x,y,i)<17,
+        crate::reference::logic_wire(logic_id(base,x,y,i))
+            ==((logic_value(base,x,y)>>i)&1) as int,
+{
+    let a=(x>>i)&1;
+    let b=(y>>i)&1;
+    assert(a<=1 && b<=1) by(bit_vector)
+        requires a==(x>>i)&1,b==(y>>i)&1,i<64;
+    if base==5 {
+        assert((((x & y)>>i)&1)==1 <==> (a==1 && b==1)) by(bit_vector)
+            requires a==(x>>i)&1,b==(y>>i)&1,i<64;
+    } else if base==9 {
+        assert((((x | y)>>i)&1)==1 <==> (a==1 || b==1)) by(bit_vector)
+            requires a==(x>>i)&1,b==(y>>i)&1,i<64;
+    } else {
+        assert((((x ^ y)>>i)&1)==1 <==> (a!=b)) by(bit_vector)
+            requires a==(x>>i)&1,b==(y>>i)&1,i<64;
+    }
+    let v=logic_value(base,x,y);
+    assert(((v>>i)&1)<=1) by(bit_vector);
+}
+
+pub proof fn logic_entry(t:Expected,mmb:Seq<u8>,d:Seq<Definition>,base:int,x:u64,y:u64,i:usize)
+    requires crate::reference::established(crate::GENESIS@),crate::text::canonical_text(t),
+        crate::file::accepted(mmb,t),complete_library(t,d),base==5 || base==9 || base==13,i<64,
+    ensures ({
+        let id=logic_id(base,x,y,i);
+        &&& 5<=id<17
+        &&& t.names@[id].0@==crate::reference::logic_name(id)
+        &&& head(d,id)==Some((((logic_value(base,x,y)>>i)&1) as usize))
+    }),
+{
+    crate::file::accepted_source(mmb,t);
+    bit_choice(base,x,y,i);
+    let id=logic_id(base,x,y,i);
+    let v=crate::reference::logic_wire(id);
+    crate::reference::selected_logic(t,id);
+    let u=choose |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u)
+        && crate::reference::spelling(u);
+    same_tables(t,u);
+    tables_from_text(t,d);
+    crate::text::names_clean(t);
+    assert(crate::file::definition_at(t,d,id-3));
+    read_table(t,d,id,v);
+    bit_head(d,id,v);
+}
+
+
+// The receiver fixes the family, both input words and the candidate word.
+// The two leaves of each call are complementary even on the unused branch.
+pub struct LogicWord {
+    pub base:int,
+    pub x:u64,
+    pub y:u64,
+    pub value:u64,
+}
+
+pub open spec fn logic_args(t:Expected,p:int,tail:Seq<u8>)->Seq<u8> {
+    t.names@[p].0@+seq![32u8]+(t.names@[1-p].0@+seq![32u8]+(seq![41u8,32u8]+tail))
+}
+
+pub open spec fn logic_cells(t:Expected,r:LogicWord,i:int)->Seq<u8>
+    decreases 64-i,
+{
+    if i>=64 {seq![41u8]} else {
+        let id=logic_id(r.base,r.x,r.y,i as usize);
+        let p=((r.value>>(i as usize))&1) as int;
+        call_text(t,id,logic_args(t,p,logic_cells(t,r,i+1)))
+    }
+}
+
+pub open spec fn logic_request(t:Expected,k:int,r:LogicWord)->bool {
+    &&& r.base==5 || r.base==9 || r.base==13
+    &&& 0<=k<t.rows@.len()
+    &&& t.rows@[k].0@==call_text(t,2,logic_cells(t,r,0))
+}
+
+proof fn logic_leaves(t:Expected,p:int,a:Seq<App>,j:usize,rest:Seq<usize>,tail:Seq<u8>)
+    requires crate::text::clean_names(t.names@),0<=p<2,
+        j<a.len()<=usize::MAX,rest.len()>0,a[j as int].args@.len()==2,
+        forall |q:int| 0<=q<2 ==> #[trigger] a[j as int].args@[q]<j,
+        crate::text::spells(a,t.names@,0,logic_args(t,p,tail),a[j as int].args@+seq![VAR]+rest),
+    ensures crate::text::spells(a,t.names@,0,tail,rest),
+        leaf(a,a[j as int].args@[0] as int,p),
+        leaf(a,a[j as int].args@[1] as int,1-p),
+{
+    let xs=a[j as int].args@;
+    let more=seq![VAR]+rest;
+    let todo=seq![xs[1]]+more;
+    let b=seq![41u8,32u8]+tail;
+    crate::conversion::formal_marker();
+    assert(ext_equal(xs+seq![VAR]+rest,seq![xs[0]]+todo));
+    crate::text::read_leaf(a,t.names@,xs[0],todo,p,t.names@[1-p].0@+seq![32u8]+b);
+    crate::text::read_leaf(a,t.names@,xs[1],more,1-p,b);
+    crate::text::read_close(a,t.names@,0,rest,tail);
+}
+
+proof fn logic_selected(d:Seq<Definition>,a:Seq<App>,j:usize,id:int,p:int,q:int)
+    requires j<a.len(),5<=id<17,id<d.len()+3,d[id-3].vars==2,
+        head(d,id)==Some(q as usize),0<=q<2,0<=p<2,
+        a[j as int].id==id,a[j as int].args@.len()==2,
+        forall |k:int| 0<=k<2 ==> #[trigger] a[j as int].args@[k]<j,
+        leaf(a,a[j as int].args@[0] as int,p),
+        leaf(a,a[j as int].args@[1] as int,1-p),
+    ensures (expand(d,a,0,j as int)==Some(0usize))==(p==q),
+{
+    crate::conversion::formal_marker();
+    let child=a[j as int].args@[q] as int;
+    assert(child<j);
+    assert(expand(d,a,0,j as int)==expand(d,a,0,child));
+    if p==q {
+        assert(leaf(a,child,0));
+        assert(expand(d,a,0,child)==Some(0usize));
+    } else {
+        assert(leaf(a,child,1));
+        assert(expand(d,a,0,child)==Some(1usize));
+    }
+}
+
+proof fn logic_scan(t:Expected,mmb:Seq<u8>,d:Seq<Definition>,r:LogicWord,
+    a:Seq<App>,xs:Seq<usize>,i:int)
+    requires crate::reference::established(crate::GENESIS@),crate::text::canonical_text(t),
+        crate::file::accepted(mmb,t),complete_library(t,d),
+        crate::text::clean_names(t.names@),t.names@.len()>=129,
+        crate::machine::formed(a,t.names@.len() as int,0),a.len()<=usize::MAX,
+        r.base==5 || r.base==9 || r.base==13,
+        0<=i<=64,xs.len()+i==64,
+        forall |p:int| 0<=p<xs.len() ==> #[trigger] xs[p]<a.len() && expand(d,a,0,xs[p] as int)==Some(0usize),
+        crate::text::spells(a,t.names@,0,logic_cells(t,r,i),xs+seq![VAR]),
+    ensures i<64 ==> r.value>>(i as usize)==logic_value(r.base,r.x,r.y)>>(i as usize),
+    decreases 64-i,
+{
+    let x=r.value;
+    let y=logic_value(r.base,r.x,r.y);
+    let w=i as usize;
+    if i<64 {
+        let id=logic_id(r.base,r.x,r.y,w);
+        let j=xs[0];
+        let rest=xs.skip(1)+seq![VAR];
+        let tail=logic_cells(t,r,i+1);
+        let p=((x>>w)&1) as int;
+        let q=((y>>w)&1) as int;
+        logic_entry(t,mmb,d,r.base,r.x,r.y,w);
+        crate::conversion::formal_marker();
+        assert(ext_equal(seq![j]+rest,xs+seq![VAR]));
+        crate::text::read_application(a,t.names@,0,j,rest,id,logic_args(t,p,tail));
+        assert(((x>>w)&1)<=1 && ((y>>w)&1)<=1) by(bit_vector);
+        logic_leaves(t,p,a,j,rest,tail);
+        assert(crate::file::definition_at(t,d,id-3));
+        logic_selected(d,a,j,id,p,q);
+        assert(p==q);
+        assert forall |k:int| 0<=k<xs.skip(1).len() implies
+            #[trigger] xs.skip(1)[k]<a.len() && expand(d,a,0,xs.skip(1)[k] as int)==Some(0usize) by {
+            assert(xs.skip(1)[k]==xs[k+1]);
+        }
+        logic_scan(t,mmb,d,r,a,xs.skip(1),i+1);
+        if w==63 {
+            assert(x>>w==y>>w) by(bit_vector)
+                requires w==63, (x>>w)&1==(y>>w)&1;
+        } else {
+            assert(x>>w==y>>w) by(bit_vector)
+                requires w<63, x>>((w+1) as usize)==y>>((w+1) as usize), (x>>w)&1==(y>>w)&1;
+        }
+    }
+}
+
+proof fn same_logic_cells(t:Expected,u:Expected,r:LogicWord,i:int)
+    requires same_names(t,u),t.names@.len()>=129,0<=i<=64,
+        r.base==5 || r.base==9 || r.base==13,
+    ensures logic_cells(t,r,i)==logic_cells(u,r,i),
+    decreases 64-i,
+{
+    if i<64 {
+        same_logic_cells(t,u,r,i+1);
+        bit_choice(r.base,r.x,r.y,i as usize);
+        let id=logic_id(r.base,r.x,r.y,i as usize);
+        assert(t.names@[id].0@==u.names@[id].0@);
+        let v=r.value;
+        let w=i as usize;
+        assert(((v>>w)&1)<=1) by(bit_vector);
+        let p=((v>>w)&1) as int;
+        assert(t.names@[p].0@==u.names@[p].0@);
+        assert(t.names@[1-p].0@==u.names@[1-p].0@);
+    }
+}
+
+pub proof fn logic_from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,k:int,r:LogicWord)
+    requires crate::checked(target,mmb,n),u.source.0@==target,
+        crate::reference::established(crate::GENESIS@),
+        crate::text::canonical_text(u),logic_request(u,k,r),
+    ensures n==u.rows@.len(),r.value==logic_value(r.base,r.x,r.y),
+{
+    let t=choose |t:Expected| t.source.0@==target && t.rows@.len()==n
+        && #[trigger] crate::file::accepted(mmb,t) && crate::file::expanded(t)
+        && crate::pairing(t.labels@)==Some(None)
+        && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@);
+    crate::file::accepted_source(mmb,t);
+    crate::text::checked_layout(t);
+    crate::text::same_text(t,u);
+    crate::text::names_clean(t);
+    crate::text::primitive_names(t);
+    same_logic_cells(t,u,r,0);
+    assert(t.names@[2].0@==u.names@[2].0@);
+    assert(logic_request(t,k,r));
+    crate::file::inspect_expansion(t);
+    let d=choose |d:Seq<Definition>| #[trigger] complete_library(t,d);
+    assert(crate::file::conclusion(t,d,k));
+    let (a,h,e)=choose |a:Seq<App>,h:usize,e:usize| #[trigger] conclusion_at(t,d,k,a,h,e);
+    crate::conversion::formal_marker();
+    let xs=a[e as int].args@;
+    assert(ext_equal(seq![e]+seq![],seq![e]));
+    crate::text::read_application(a,t.names@,0,e,seq![],2,logic_cells(t,r,0));
+    assert(ext_equal(xs+seq![VAR]+seq![],xs+seq![VAR]));
+    logic_scan(t,mmb,d,r,a,xs,0);
+    let x=r.value;
+    let y=logic_value(r.base,r.x,r.y);
+    assert(x>>0usize==x && y>>0usize==y) by(bit_vector);
 }
 
 proof fn read_combined(t:Expected,d:Seq<Definition>,id:int,s:int,f:int)

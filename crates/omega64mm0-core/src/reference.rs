@@ -18,7 +18,26 @@ pub open spec fn operation_name(k:int,sub:bool)->Seq<u8> {
     family+seq![(48+k/4) as u8,(48+(k/2)%2) as u8,(48+k%2) as u8]
 }
 
+pub open spec fn logic_name(id:int)->Seq<u8> {
+    let prefix=if id<9 {seq![109u8,101u8,101u8,116u8]}
+        else if id<13 {seq![117u8,110u8,105u8,111u8,110u8]} else {seq![120u8,111u8,114u8]};
+    let k=(id-5)%4;
+    prefix+seq![(48+k/2) as u8,(48+k%2) as u8]
+}
+
+pub open spec fn logic_wire(id:int)->int {
+    let k=(id-5)%4;
+    if id<9 {(k==3) as int} else if id<13 {(k!=0) as int} else {(k==1 || k==2) as int}
+}
+
+pub open spec fn logic_row(t:Expected,id:int)->bool {
+    &&& t.names@[id].0@==logic_name(id)
+    &&& t.bodies@[id-3].0@==table_text(t,logic_wire(id))
+}
+
 pub open spec fn spelling(t:Expected)->bool {
+    &&& t.bodies@.len()>=126
+    &&& forall |id:int| 5<=id<17 ==> #[trigger] logic_row(t,id)
     &&& t.names@.len()>=129
     &&& forall |i:int| 0<=i<8 ==> ({
         &&& (#[trigger] t.names@[113+i]).0@==operation_name(i,false)
@@ -40,6 +59,18 @@ pub proof fn selected_name(t:Expected,k:int,sub:bool)
     crate::text::same_genesis(t,u);
     assert(u.names@[113+k].0@==operation_name(k,false));
     assert(u.names@[121+k].0@==operation_name(k,true));
+}
+
+pub proof fn selected_logic(t:Expected,id:int)
+    requires established(crate::GENESIS@),crate::text::canonical_text(t),5<=id<17,
+    ensures logic_row(t,id),
+{
+    let u=choose |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u) && spelling(u);
+    crate::text::same_genesis(t,u);
+    assert(logic_row(u,id));
+    assert(t.names@[id].0@==u.names@[id].0@);
+    assert(t.bodies@[id-3].0@==u.bodies@[id-3].0@);
+    assert(t.names@[3].0@==u.names@[3].0@ && t.names@[4].0@==u.names@[4].0@);
 }
 
 spec fn row(t:Expected,k:int)->bool {
@@ -101,6 +132,49 @@ fn pair(t: Expected, b: Cursor, s: usize, f: usize) -> Check<()> {
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(r =>
+    requires t.names.len()>=129,t.bodies.len()>=126,
+    ensures r.is_ok() ==> forall |id:int| 5<=id<17 ==> #[trigger] logic_row(t,id),
+))]
+fn logic_tables(t: Expected) -> Check<()> {
+    let mut id = 5;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant 5<=id<=17,t.names.len()>=129,t.bodies.len()>=126,
+            forall |j:int| 5<=j<id ==> #[trigger] logic_row(t,j),
+        decreases 17-id,
+    ))]
+    while id < 17 {
+        let k = (id - 5) % 4;
+        let x = b'0' + (k / 2) as u8;
+        let y = b'0' + (k % 2) as u8;
+        let name = t.names[id].0;
+        let v = if id < 9 {
+            if !crate::same(name, &[b'm', b'e', b'e', b't', x, y]) {
+                return Err(MISMATCH);
+            }
+            (k == 3) as usize
+        } else if id < 13 {
+            if !crate::same(name, &[b'u', b'n', b'i', b'o', b'n', x, y]) {
+                return Err(MISMATCH);
+            }
+            (k != 0) as usize
+        } else {
+            if !crate::same(name, &[b'x', b'o', b'r', x, y]) {
+                return Err(MISMATCH);
+            }
+            (k == 1 || k == 2) as usize
+        };
+        selector(t, t.bodies[id - 3], v)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(name@,logic_name(id as int)));
+            assert(logic_row(t,id as int));
+        }
+        id += 1;
+    }
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(r =>
     ensures r.is_ok() ==> table_sources(t) && spelling(t),
 ))]
 fn tables(t: Expected) -> Check<()> {
@@ -111,6 +185,7 @@ fn tables(t: Expected) -> Check<()> {
     {
         return Err(MISMATCH);
     }
+    logic_tables(t)?;
     let mut k = 0;
     #[cfg_attr(verus_keep_ghost,verus_spec(
         invariant k<=8,t.names.len()>=129,t.bodies.len()>=126,
