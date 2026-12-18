@@ -377,6 +377,60 @@ Rows 5 and 7 give 55 through different source slots. The conversion
 alone cannot distinguish these requests. Production adoption and the
 all-input compilation proof remain open.
 
+## Six-lane step and hit
+
+Replay the [32 declarations](../tests/lanes.mm0) and their
+[proofs](../tests/lanes.mm1) as for inline using `lanes`. Both operations
+use the same 20 slots as restoring division. Number words from zero
+within each row. Bind the three original operands x, y and z to the
+[prime lanes](judgments.md#lane-rule), retaining all reference tags.
+
+```text
+step 0 0 1
+step 0 0 0
+hit 0 0 1
+hit 0 0 0
+step 511 1 1024
+hit 511 1 1024
+step 1024 511 1024
+hit 1024 511 1024
+step 0xf000000000000001 1024 1
+hit 0xf000000000000001 1024 1
+step $8 $4 $6
+hit $8 $4 $6
+step $0 $1 $0
+hit $0 $1 $0
+step 0 0 0x4000000000000
+hit 0 0 0x4000000000000
+```
+
+1. Subtract 2^60 from y and z at words 0 and 1. Both must borrow.
+   In lane i from 0 through 5, extract the ten bits at offset 10i
+   as e, a and d respectively. Words 2+4i through 4+4i subtract 512
+   from each digit. All three must borrow, including on a miss.
+2. Word 5+4i subtracts d from e. Feed its last borrow to a running
+   `union` starting at zero. Visit all six lanes. If the final bit is
+   one, skip every increment and choose the low 60 bits of x.
+3. Otherwise word 26+2i adds a to that lane's subtraction result.
+   Require zero final carry. Word 27+2i subtracts 512 from this sum
+   and must borrow. Choose the six sums in their original positions.
+4. The final word is number 26 on a miss or 38 on a hit. For `step`
+   add the high four bits of x in place to the chosen low 60 bits.
+   For `hit` subtract the final union bit from one. The witness reads
+   all 64 sum bits of this word. The sound board holds exactly the
+   entries visited by these words and the six union calls.
+
+For (511,1,1024) the second lane is short. The first lane would exceed
+511 if incremented. The correct result is unchanged 511 with hit zero.
+For (511,1,0) both operations must fail. For (0,0,1) and (0,0,0) the
+two steps give zero, but the guards and hit results differ. Verifying
+only an addition of zero cannot distinguish these paths.
+
+The receiver must bind the selected calls, all intermediate wires,
+branch, exact slot occupancy and both labels to one checked layout.
+A conversion alone does not check the order of visits. Production
+adoption and valid input compilation remain open.
+
 ## Multiplication column candidate
 
 [Product definitions](product.mm0) extend the fixed prefix for the
