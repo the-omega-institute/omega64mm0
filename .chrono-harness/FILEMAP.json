@@ -1157,6 +1157,46 @@
       ]
     },
     {
+      "path": "spec/product.mm0",
+      "owner": "omega-core",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "file:tests/product.mm0"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "file:tests/product.mm1"
+        }
+      ]
+    },
+    {
+      "path": "tests/product.mm0",
+      "owner": "omega-certificate",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:omega-certificate"
+        }
+      ]
+    },
+    {
+      "path": "tests/product.mm1",
+      "owner": "omega-certificate",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:omega-certificate"
+        }
+      ]
+    },
+    {
       "path": "tests/smoke.mm0",
       "owner": "omega-certificate",
       "surface": "test",

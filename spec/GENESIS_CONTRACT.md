@@ -127,6 +127,68 @@ candidate word to that request. In particular, `meet` and `and` share
 one truth table and retain distinct source identities. The lemma does
 not by itself establish compiler emission or acceptance of these rows.
 
+## Multiplication column candidate
+
+[Product definitions](product.mm0) extend the fixed prefix for the
+[opcode 23 experiment](https://github.com/the-omega-institute/omega64mm0/issues/24).
+They belong to the instance suffix. The fixed genesis still ends at
+`sub111`. Do not use a proof of the final addition to justify the factors.
+
+Read the six digits of `mUVACZD` from left to right. U and V are factor
+bits, A is the prior subtotal bit and C is carry in. Z and D claim the
+new subtotal bit and carry out. Each definition returns its first argument
+exactly when
+
+    A + U*V + C = Z + 2*D.
+
+`meetUV` chooses between adding 0 and adding 1. In either branch the
+selected `add` argument has index twice the computed sum bit plus the
+computed carry. Only slot `2*Z+D` contains `f`. For example, `m111001`
+accepts 1 + 1*1 + 0 = 0 + 2*1. Reversing the two output bits selects
+`m111010`, which returns `t`.
+
+The [statement](../tests/product.mm0) consumes all 64 cases in binary
+order. The 16 matching tuples use `ok bad`. The 48 mismatches use
+`bad ok` to check that they select the other argument. The
+[proof](../tests/product.mm1) supplies only the usual all-ok board.
+Run this separate MM0 replay after the build in the [README](../README.md).
+The Rust workspace tests alone do not run the MM1 elaborator.
+
+```sh
+cat spec/genesis.mm0 spec/product.mm0 tests/product.mm0 > target/product.mm0
+cat spec/genesis.mm0 spec/product.mm0 tests/product.mm1 > target/product.mm1
+mm0-rs compile -W -s target/product.mm1 target/product.mmb
+target/release/omega64mm0-cli verify --genesis spec/genesis.mm0 --target target/product.mm0 --proof target/product.mmb --require-witness
+mm0-c target/product.mmb < target/product.mm0
+```
+
+Expect one conditional conversion. Switching `m111001 ok bad` to
+`m111001 bad ok` in the script must fail strict compilation.
+
+### From columns to a product
+
+For stage k from 0 to 63, process columns i from k to 63.
+Require U = x[i-k], V = y[k], A = 0 at stage zero and otherwise A =
+Z[k-1,i]. Require C = 0 at i = k and otherwise C = D[k,i-1]. Keep
+columns below k unchanged. Each cell must select success and every cell
+must occur exactly once. The final bit at i is Z[i,i].
+
+Multiplying the cell equation by 2^i and summing over i cancels consecutive
+carries. The initial carry is zero. The last carry is checked and has
+weight 2^64. Thus, modulo 2^64, stage k adds x * y[k] * 2^k to the
+previous subtotal. Induction from zero gives x * (y mod 2^(k+1)) after
+stage k. The 64 diagonal bits therefore determine x*y modulo 2^64 under
+these wiring conditions.
+
+The local theorem does not enforce those conditions. For example, swapping
+`m110010` for `m010000` changes both a factor and the claimed sum. Both
+select success. The receiver must check the chosen definitions, the
+original source and raw references, all 2,080 positions, the connections
+above and every result bit. The existing receiver expects theorem lines
+immediately after genesis. This suffix still needs production binding,
+a machine-checked whole-word argument and a representation fitting the
+original 4,096-row resource limits. It cannot authorize a freeze.
+
 ## Resource and trust limits
 
 Target bytes are limited to 16 MiB and proof bytes to 32 MiB. The checker

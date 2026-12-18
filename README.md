@@ -18,6 +18,10 @@ mm0-c target/smoke.mmb < tests/smoke.mm0
 
 The CLI reports eight conversions under a board of 64 ok bits. The examples
 cover 56 + 8, MAX + 1, 64 - 8 and 0 - 1, including carry and borrow.
+The [multiplication column replay](spec/GENESIS_CONTRACT.md#multiplication-column-candidate)
+checks all 64 local input and output combinations separately. Whole-word
+wiring and production adoption remain open.
+
 The CLI reads files
 and passes their bytes to [verify_strict](crates/omega64mm0-core/src/lib.rs).
 The library checks the selected prefix and proof without any program input.
