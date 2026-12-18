@@ -331,6 +331,52 @@ F(2) = 1. A tail of 92 steps would require at least F(94) =
 92 steps including the first. The fourth example attains it. Production
 binding and all-input generation remain open.
 
+## Chinese remainders with checked addition and subtraction
+
+Replay [these statements](../tests/crt.mm0) and [the proof script](../tests/crt.mm1)
+as for inline, replacing `inline` with `crt`. The ten rows give 20 conversions.
+
+```text
+crt 0 0 0
+crt 1 1 1
+crt 2 2 2
+crt 0 3 3
+crt 1 0 4
+crt 1 3 0
+crt 2 3 4
+crt $1 $3 $0
+crt $2 $3 $4
+crt $0 $0 $0
+```
+
+Use the same slots as restoring division. For each subtraction require
+the final borrow to be one. Check x minus 3, y minus 4, z minus 5 and
+the reconstructed word minus 60. Every addition needs final carry zero.
+Start each word at flag zero and connect all 64 columns.
+
+For each of the three moduli, use a separate proposed quotient q.
+Double q to get d. For modulus 3 form d+q. For modulus 4 form d+d.
+For modulus 5 form d+d and add q again. Add the original residue to
+each multiple. Connect the three resulting words to each other.
+The witness uses all 64 sum calls of the last addition for modulus 5.
+The sound board contains precisely the slots needed for these ten
+additions and four subtractions. Unused slots are literal `ok`.
+
+For example, the row with residues (1,3,0) reconstructs 55 as
+3*18+1, 4*13+3 and 5*11+0. Adding 60 preserves the residues but
+115 minus 60 has no final borrow. Without the carry checks, modular
+wraparound could also break an integer reconstruction. The expression
+(40x + 45y + 36z) mod 60 gives a solution because each coefficient is
+one modulo its own modulus and zero modulo the others. The difference
+between any two solutions is divisible by 3, 4 and 5, hence by 60.
+The range check leaves at most one.
+
+The receiver must bind all three original slots, including references,
+to both labels and check all intermediate wires against the same board.
+Rows 5 and 7 give 55 through different source slots. The conversion
+alone cannot distinguish these requests. Production adoption and the
+all-input compilation proof remain open.
+
 ## Multiplication column candidate
 
 [Product definitions](product.mm0) extend the fixed prefix for the
