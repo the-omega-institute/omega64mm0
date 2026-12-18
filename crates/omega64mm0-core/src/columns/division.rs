@@ -831,4 +831,104 @@ pub proof fn clock_limit(x:u64,y:u64)
     }
 }
 
+// CRT uses four strict bounds, then 3, 3 and 4 additions.
+// The quotients are the left operands of the three doublings.
+pub open spec fn crt_wire(w:Seq<Word>,x:u64,y:u64,z:u64,s:Seq<int>)->bool {
+    &&& w.len()==14
+    &&& forall |i:int| 0<=i<14 ==> ({
+        let a=#[trigger] w[i];
+        &&& uses(a,s)
+        &&& a.sub==(i<4) && a.flags[64]==if i<4 {1int} else {0int}
+    })
+    &&& forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 ==>
+        exists |i:int| 0<=i<14 && visits(#[trigger] w[i],j)
+    &&& w[0].left==x && w[0].right==3
+    &&& w[1].left==y && w[1].right==4
+    &&& w[2].left==z && w[2].right==5
+    &&& w[3].left==w[13].value && w[3].right==60
+    &&& w[4].left==w[4].right
+    &&& w[5].left==w[4].value && w[5].right==w[4].left
+    &&& w[6].left==w[5].value && w[6].right==x
+    &&& w[7].left==w[7].right
+    &&& w[8].left==w[7].value && w[8].right==w[7].value
+    &&& w[9].left==w[8].value && w[9].right==y
+    &&& w[10].left==w[10].right
+    &&& w[11].left==w[10].value && w[11].right==w[10].value
+    &&& w[12].left==w[11].value && w[12].right==w[10].left
+    &&& w[13].left==w[12].value && w[13].right==z
+    &&& w[6].value==w[13].value && w[9].value==w[13].value
+}
+
+// The sum reader only inspects after when quotient is false.
+pub open spec fn crt_last(w:Seq<Word>)->Request {
+    Request{x:0,positive:false,quotient:false,gx:seq![],gy:seq![],
+        before:w[13],after:w[13],work:Run{n:0,y:0,q:0,r:seq![],sub:seq![]}}
+}
+
+pub open spec fn crt_pair(u:Expected,row:int,s:Seq<int>,w:Seq<Word>,x:u64,y:u64,z:u64,t:u64)->bool {
+    &&& 0<=row && sound(u,2*row+1,s) && crt_wire(w,x,y,z,s)
+    &&& u.rows@[2*row].0@==call_text(u,2,bits(u,crt_last(w),t,0))
+}
+
+pub open spec fn residues(t:int,x:u64,y:u64,z:u64)->bool {
+    0<=t<60 && t%3==x && t%4==y && t%5==z
+}
+
+pub proof fn crt_formula(x:u64,y:u64,z:u64)
+    requires x<3,y<4,z<5,
+    ensures residues((40*x+45*y+36*z)%60,x,y,z),
+{}
+
+// 40+45+36 = 1+2*60. Substituting the three reconstructions
+// gives the quotient of the weighted sum without a case split.
+proof fn reconstruct(t:int,x:u64,y:u64,z:u64,a:int,b:int,c:int)
+    requires 0<=t<60,t==3*a+x,t==4*b+y,t==5*c+z,
+    ensures t==(40*x+45*y+36*z)%60,
+{
+    let q=2*t-2*a-3*b-3*c;
+    assert(40*x+45*y+36*z==60*q+t);
+    lemma_fundamental_div_mod_converse(40*x+45*y+36*z,60,q,t);
+}
+
+pub proof fn crt_unique(a:int,b:int,x:u64,y:u64,z:u64)
+    requires residues(a,x,y,z),residues(b,x,y,z),
+    ensures a==b,
+{
+    reconstruct(a,x,y,z,a/3,a/4,a/5);
+    reconstruct(b,x,y,z,b/3,b/4,b/5);
+}
+
+proof fn crt_words(w:Seq<Word>,x:u64,y:u64,z:u64,s:Seq<int>)
+    requires crt_wire(w,x,y,z,s),forall |i:int| 0<=i<14 ==> result(#[trigger] w[i]),
+    ensures x<3,y<4,z<5,w[13].value<60,w[13].value==3*w[4].left+x,
+        w[13].value==4*w[7].left+y,w[13].value==5*w[10].left+z,
+{
+    assert(w[6].value==3*w[4].left+x);
+    assert(w[9].value==4*w[7].left+y);
+    assert(w[13].value==5*w[10].left+z);
+}
+
+pub proof fn from_crt(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<int>,
+    w:Seq<Word>,x:u64,y:u64,z:u64,t:u64)
+    requires crate::checked(target,mmb,n),u.source.0@==target,
+        crate::reference::established(crate::GENESIS@),
+        crate::text::canonical_text(u),crt_pair(u,row,s,w,x,y,z,t),
+    ensures n==u.rows@.len(),x<3,y<4,z<5,residues(t as int,x,y,z),
+        t==w[13].value,t==3*w[4].left+x,t==4*w[7].left+y,t==5*w[10].left+z,
+        t==(40*x+45*y+36*z)%60,
+        forall |i:int| 0<=i<14 ==> result(#[trigger] w[i]),
+{
+    let (v,d)=open_sound(target,mmb,n,u,row,s);
+    assert forall |i:int| 0<=i<14 implies result(#[trigger] w[i]) && valid_word(w[i]) by {
+        assert(uses(w[i],s));
+        checked_word(w[i],s);
+        exact_word(w[i]);
+    }
+    close_witness(v,d,u,2*row,crt_last(w),t);
+    assert(t==w[13].value);
+    crt_words(w,x,y,z,s);
+    reconstruct(t as int,x,y,z,w[4].left as int,w[7].left as int,w[10].left as int);
+    crt_formula(x,y,z);
+}
+
 }
