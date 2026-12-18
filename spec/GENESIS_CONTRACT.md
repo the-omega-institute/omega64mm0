@@ -127,6 +127,32 @@ candidate word to that request. In particular, `meet` and `and` share
 one truth table and retain distinct source identities. The lemma does
 not by itself establish compiler emission or acceptance of these rows.
 
+## Multiplication from the selected definitions
+
+For original words x and y, [product.rs](../crates/omega64mm0-core/src/product.rs)
+selects the same checked layout and complete definition table as the final
+addition. It masks the low and high halves of y without moving their bits.
+For each half it starts at zero and scans the 64 bits from high to low.
+Each step doubles the accumulator and adds x gated by the current bit.
+Both operations use the expansion of the actual `meet` and `add` definitions.
+For each column the selected argument p gives sum bit p/2 and carry p%2.
+The word recurrence starts with carry zero and drops only the last carry.
+
+Given `checked` and the same-build `established` reference,
+`product::parts_value` proves that both folded words equal their respective
+partial products modulo 2^64. The receiver must bind these two words in
+order to a specific addition board using `request`. With that wiring,
+`product::product_from_checked` recovers the unique final flags and the
+residue of x times y. No product or intermediate flag is a premise of the
+folds.
+
+Verus proves the folds for every pair of words. The per-row MMB contains
+the final addition only. For example, 6 times 7 and 42 plus 0 can share
+that addition and proof. Source operation, original factors, references,
+and exact board selection remain independent receiver obligations. This
+result alone cannot certify the origin of a row or count as an MM0
+derivation of all intermediate multiplication steps.
+
 ## Resource and trust limits
 
 Target bytes are limited to 16 MiB and proof bytes to 32 MiB. The checker

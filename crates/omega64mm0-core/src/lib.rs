@@ -11,6 +11,8 @@ pub mod columns;
 pub mod conversion;
 pub mod file;
 pub mod machine;
+#[cfg(verus_keep_ghost)]
+pub mod product;
 pub mod reader;
 pub mod reference;
 pub mod text;

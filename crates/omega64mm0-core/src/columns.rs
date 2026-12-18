@@ -522,6 +522,34 @@ proof fn read_cells(t:Expected,r:Word,i:int,a:Seq<App>,xs:Seq<usize>)
     }
 }
 
+// All derived operations select the same accepted layout and definition table.
+pub(crate) open spec fn checked_target<'a>(target:Seq<u8>,mmb:Seq<u8>,n:usize)->Expected<'a> {
+    choose |t:Expected| t.source.0@==target && t.rows@.len()==n
+        && #[trigger] crate::file::accepted(mmb,t) && crate::file::expanded(t)
+        && crate::pairing(t.labels@)==Some(None)
+        && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@)
+}
+
+pub(crate) open spec fn definitions(t:Expected)->Seq<Definition> {
+    choose |d:Seq<Definition>| #[trigger] complete_library(t,d)
+}
+
+pub(crate) proof fn recover_target(target:Seq<u8>,mmb:Seq<u8>,n:usize)
+    requires crate::checked(target,mmb,n),
+    ensures ({
+        let t=checked_target(target,mmb,n);
+        &&& t.source.0@==target && t.rows@.len()==n
+        &&& crate::file::accepted(mmb,t) && crate::file::expanded(t)
+        &&& crate::text::source(t) && crate::text::canonical_text(t)
+        &&& complete_library(t,definitions(t))
+    }),
+{
+    let t=checked_target(target,mmb,n);
+    crate::file::accepted_source(mmb,t);
+    crate::text::checked_layout(t);
+    crate::file::inspect_expansion(t);
+}
+
 pub proof fn from_text(t:Expected,mmb:Seq<u8>,k:int,r:Word)
     requires crate::file::accepted(mmb,t),crate::file::expanded(t),table_sources(t),
         links(r),0<=k<t.rows@.len(),t.rows@[k].0@==board_text(t,r),
@@ -529,7 +557,7 @@ pub proof fn from_text(t:Expected,mmb:Seq<u8>,k:int,r:Word)
 {
     crate::file::accepted_source(mmb,t);
     crate::file::inspect_expansion(t);
-    let d=choose |d:Seq<Definition>| #[trigger] complete_library(t,d);
+    let d=definitions(t);
     tables_from_text(t,d);
     crate::text::names_clean(t);
     crate::conversion::formal_marker();
@@ -823,20 +851,15 @@ pub proof fn logic_from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,k:
         crate::text::canonical_text(u),logic_request(u,k,r),
     ensures n==u.rows@.len(),r.value==logic_value(r.base,r.x,r.y),
 {
-    let t=choose |t:Expected| t.source.0@==target && t.rows@.len()==n
-        && #[trigger] crate::file::accepted(mmb,t) && crate::file::expanded(t)
-        && crate::pairing(t.labels@)==Some(None)
-        && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@);
-    crate::file::accepted_source(mmb,t);
-    crate::text::checked_layout(t);
+    recover_target(target,mmb,n);
+    let t=checked_target(target,mmb,n);
     crate::text::same_text(t,u);
     crate::text::names_clean(t);
     crate::text::primitive_names(t);
     same_logic_cells(t,u,r,0);
     assert(t.names@[2].0@==u.names@[2].0@);
     assert(logic_request(t,k,r));
-    crate::file::inspect_expansion(t);
-    let d=choose |d:Seq<Definition>| #[trigger] complete_library(t,d);
+    let d=definitions(t);
     assert(crate::file::conclusion(t,d,k));
     let (a,h,e)=choose |a:Seq<App>,h:usize,e:usize| #[trigger] conclusion_at(t,d,k,a,h,e);
     crate::conversion::formal_marker();
@@ -991,12 +1014,8 @@ pub proof fn from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,k:int,x:
         sub && x==0 ==> r.value==(-(y as int))%18446744073709551616int,
         sub && x==0 ==> (r.flags[64]==1)==(y!=0),
 {
-    let t=choose |t:Expected| t.source.0@==target && t.rows@.len()==n
-        && #[trigger] crate::file::accepted(mmb,t) && crate::file::expanded(t)
-        && crate::pairing(t.labels@)==Some(None)
-        && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@);
-    crate::file::accepted_source(mmb,t);
-    crate::text::checked_layout(t);
+    recover_target(target,mmb,n);
+    let t=checked_target(target,mmb,n);
     crate::text::same_text(t,u);
     let reference=choose |v:Expected| crate::text::canonical_text(v) && #[trigger] table_sources(v)
         && crate::reference::spelling(v);
