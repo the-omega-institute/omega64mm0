@@ -245,6 +245,21 @@ spec fn balance(w:Wiring,k:int,i:int)->int {
         +w.carry[k][i]-high(total(w,k),i)
 }
 
+// Splitting at the low bit commutes with multiplication by a single bit.
+proof fn split_product(j:int,u:int,v:int,x:int,next:int)
+    requires 0<=u<2,0<=v<2,j/4==2*u+v,x==2*next+u,
+    ensures x*v==2*(next*v)+selected(j),
+{
+    if v==0 {
+        assert(selected(j)==0);
+        assert(x*v==0 && next*v==0);
+    } else {
+        assert(v==1);
+        assert(selected(j)==u);
+        assert(x*v==x && next*v==next);
+    }
+}
+
 proof fn column(w:Wiring,s:Seq<int>,k:int,i:int)
     requires connected(w,s),shape(s),0<=k<64,0<=i<64-k,
         forall |p:int| 0<=p<16 ==> #[trigger] correct(s,p),
@@ -265,14 +280,7 @@ proof fn column(w:Wiring,s:Seq<int>,k:int,i:int)
     assert(high(w.subtotal[k] as int,i)==2*high(w.subtotal[k] as int,i+1)+a);
     assert(high(total(w,k),i)==2*high(total(w,k),i+1)+digit(total(w,k),i));
     assert(a+selected(j)+c==digit(total(w,k),i)+2*w.carry[k][i+1]);
-    let x=high(w.x as int,i);
-    let next=high(w.x as int,i+1);
-    if v==0 {
-        assert(selected(j)==0 && x*v==0 && next*v==0);
-    } else {
-        assert(v==1 && selected(j)==u && x*v==x && next*v==next);
-    }
-    assert(x*v==2*(next*v)+selected(j));
+    split_product(j,u,v,high(w.x as int,i),high(w.x as int,i+1));
 }
 
 proof fn carry_sum(w:Wiring,s:Seq<int>,k:int,i:int)
