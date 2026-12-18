@@ -319,8 +319,17 @@ The witness board reads the 64 sum bits of the last increment. A receiver
 must bind every step, the last increment, the original operands and
 references. In particular, the same set of table entries cannot reveal
 their order or multiplicity. The statement alone does not certify that
-the supplied sequence is the requested clock. Production binding and
-all-input generation remain open.
+the supplied sequence is the requested clock.
+
+For this wiring, `division::from_clock` proves that every non-final
+remainder is positive, the last remainder is zero and each count equals
+the number of divisions so far. The result is the Euclidean step count.
+After the first step the operands are strictly ordered. For k further
+steps their lower bounds are F(k+2) and F(k+1), starting with F(1) =
+F(2) = 1. A tail of 92 steps would require at least F(94) =
+19740274219868223167 in a 64-bit word. This gives an upper bound of
+92 steps including the first. The fourth example attains it. Production
+binding and all-input generation remain open.
 
 ## Multiplication column candidate
 

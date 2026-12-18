@@ -480,14 +480,14 @@ pub open spec fn bits(t:Expected,v:Request,z:u64,k:int)->Seq<u8>
     }
 }
 
-proof fn same_bits(t:Expected,u:Expected,v:Request,z:u64,k:int,s:Seq<int>)
-    requires same_names(t,u),t.names@.len()>=129,connected(v,s),0<=k<=64,
+proof fn same_bits(t:Expected,u:Expected,v:Request,z:u64,k:int)
+    requires same_names(t,u),t.names@.len()>=129,derived(v),0<=k<=64,
     ensures bits(t,v,z,k)==bits(u,v,z,k),
     decreases 64-k,
 {
     if k<64 {
-        same_bits(t,u,v,z,k+1,s);
-        assert(step(v.work,k));
+        same_bits(t,u,v,z,k+1);
+        if v.quotient {assert(step(v.work,k));}
         let h=bit_id(v,k);
         let p=choice(v,z,k);
         assert(0<=triple(v,k)<8);
@@ -534,8 +534,8 @@ proof fn recover(t:Word,k:int)
 }
 
 spec fn derived(v:Request)->bool {
-    &&& run(v.work)
-    &&& forall |j:int| 0<=j<64 ==> #[trigger] valid_word(v.work.sub[j])
+    &&& v.quotient ==> run(v.work)
+    &&& v.quotient ==> forall |j:int| 0<=j<64 ==> #[trigger] valid_word(v.work.sub[j])
     &&& !v.quotient ==> links(v.after) && valid_word(v.after)
 }
 
@@ -585,11 +585,16 @@ pub open spec fn pair(u:Expected,row:int,s:Seq<int>,v:Request,z:u64)->bool {
     &&& u.rows@[2*row].0@==call_text(u,2,bits(u,v,z,0))
 }
 
-pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<int>,v:Request,z:u64)
+proof fn open_sound(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<int>)
+    -> (data:(Expected,Seq<Definition>))
     requires crate::checked(target,mmb,n),u.source.0@==target,
         crate::reference::established(crate::GENESIS@),
-        crate::text::canonical_text(u),pair(u,row,s,v,z),
-    ensures n==u.rows@.len(),z==answer(v),outcome(v),
+        crate::text::canonical_text(u),0<=row,sound(u,2*row+1,s),
+    ensures n==u.rows@.len(),same_names(data.0,u),clean_names(data.0.names@),
+        data.0.names@.len()>=129,data.0.rows@.len()==n,
+        data.0.rows@[2*row].0@==u.rows@[2*row].0@,
+        tables(data.1),complete_library(data.0,data.1),
+        forall |j:int| 0<=j<20 ==> #[trigger] correct(s,j),
 {
     let k=2*row;
     let t=choose |t:Expected| t.source.0@==target && t.rows@.len()==n
@@ -608,8 +613,16 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
     let d=choose |d:Seq<Definition>| #[trigger] complete_library(t,d);
     tables_from_text(t,d);
     from_sound(t,d,mmb,u,k+1,s);
-    division(v,s);
-    same_bits(t,u,v,z,0,s);
+    (t,d)
+}
+
+proof fn close_witness(t:Expected,d:Seq<Definition>,u:Expected,k:int,v:Request,z:u64)
+    requires derived(v),same_names(t,u),clean_names(t.names@),t.names@.len()>=129,
+        tables(d),complete_library(t,d),0<=k<t.rows@.len(),k<u.rows@.len(),
+        t.rows@[k].0@==u.rows@[k].0@,u.rows@[k].0@==call_text(u,2,bits(u,v,z,0)),
+    ensures z==answer(v),
+{
+    same_bits(t,u,v,z,0);
     assert(t.names@[2].0@==u.names@[2].0@);
     assert(t.rows@[k].0@==call_text(t,2,bits(t,v,z,0)));
     assert(crate::file::conclusion(t,d,k));
@@ -620,6 +633,202 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
     read_application(a,t.names@,0,e,seq![],2,bits(t,v,z,0));
     assert(ext_equal(xs+seq![VAR]+seq![],xs+seq![VAR]));
     witness_scan(t,d,a,xs,v,z,0);
+}
+
+pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<int>,v:Request,z:u64)
+    requires crate::checked(target,mmb,n),u.source.0@==target,
+        crate::reference::established(crate::GENESIS@),
+        crate::text::canonical_text(u),pair(u,row,s,v,z),
+    ensures n==u.rows@.len(),z==answer(v),outcome(v),
+{
+    let (t,d)=open_sound(target,mmb,n,u,row,s);
+    division(v,s);
+    close_witness(t,d,u,2*row,v,z);
+}
+
+// A clock line reuses the same entries at every Euclidean division.
+// The initial and final counter words are never supplied as answers.
+pub struct Clock {
+    pub x:u64,
+    pub y:u64,
+    pub rounds:Seq<Run>,
+    pub guards:Seq<Seq<int>>,
+    pub counts:Seq<Word>,
+}
+
+pub open spec fn clock_step(c:Clock,s:Seq<int>,k:int)->bool {
+    let w=c.rounds[k];
+    let t=c.counts[k];
+    &&& guard(w.y,c.guards[k],s)
+    &&& w.r.len()==65 && w.r[64]==0 && w.sub.len()==64
+    &&& forall |i:int| 0<=i<64 ==> #[trigger] step(w,i) && uses(w.sub[i],s)
+    &&& w.n==if k==0 {c.x} else {c.rounds[k-1].y}
+    &&& w.y==if k==0 {c.y} else {c.rounds[k-1].r[0]}
+    &&& uses(t,s) && !t.sub && t.right==1
+    &&& t.left==if k==0 {0u64} else {c.counts[k-1].value}
+}
+
+pub open spec fn clock_visit(c:Clock,k:int,j:int)->bool {
+    let w=c.rounds[k];
+    ||| visits_guard(w.y,c.guards[k],j)
+    ||| visits(c.counts[k],j)
+    ||| exists |i:int| 0<=i<64 && visits(#[trigger] w.sub[i],j)
+}
+
+pub open spec fn clock_links(c:Clock,s:Seq<int>)->bool {
+    let n=c.rounds.len();
+    &&& n>0 && c.guards.len()==n && c.counts.len()==n
+    &&& forall |k:int| 0<=k<n ==> #[trigger] clock_step(c,s,k)
+    &&& c.rounds[n-1].r[0]==0
+    &&& forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 ==> exists |k:int|
+        0<=k<n && #[trigger] clock_visit(c,k,j)
+}
+
+pub open spec fn ticks(a:u64,b:u64)->nat
+    decreases b,
+{
+    if b==0 {0} else {1+ticks(b,(a%b) as u64)}
+}
+
+pub open spec fn transition(c:Clock,k:int)->bool {
+    let w=c.rounds[k];
+    &&& w.y>0 && w.r[0]<w.y
+    &&& w.r[0]==(w.n as int)%(w.y as int)
+    &&& w.n==(w.q as int)*(w.y as int)+w.r[0]
+    &&& (w.r[0]==0)==(k+1==c.rounds.len())
+    &&& c.counts[k].value==k+1 && c.counts[k].flags[64]==0
+}
+
+proof fn clock_divide(c:Clock,s:Seq<int>,k:int)
+    requires clock_links(c,s),shape(s),0<=k<c.rounds.len(),
+        forall |j:int| 0<=j<20 ==> #[trigger] correct(s,j),
+    ensures c.rounds[k].y>0,c.rounds[k].r[0]<c.rounds[k].y,
+        c.rounds[k].r[0]==(c.rounds[k].n as int)%(c.rounds[k].y as int),
+        c.rounds[k].n==(c.rounds[k].q as int)*(c.rounds[k].y as int)+c.rounds[k].r[0],
+        valid_word(c.counts[k]),
+{
+    let w=c.rounds[k];
+    assert(clock_step(c,s,k));
+    nonzero(w.y,c.guards[k],s);
+    assert forall |i:int| 0<=i<64 implies #[trigger] valid_word(w.sub[i]) by {
+        assert(step(w,i));
+        checked_word(w.sub[i],s);
+    }
+    ordinary(w);
+    checked_word(c.counts[k],s);
+}
+
+// The divisor loses at least one at each step. This bounds the actual
+// counter before proving the increment and excludes wraparound.
+proof fn clock_prefix(c:Clock,s:Seq<int>,k:int)
+    requires clock_links(c,s),shape(s),0<=k<c.rounds.len(),
+        forall |j:int| 0<=j<20 ==> #[trigger] correct(s,j),
+    ensures transition(c,k),c.rounds[k].y+k<=c.y,valid_word(c.counts[k]),
+    decreases k,
+{
+    assert(clock_step(c,s,k));
+    clock_divide(c,s,k);
+    if k>0 {clock_prefix(c,s,k-1);}
+    assert(c.rounds[k].y+k<=c.y);
+    assert(c.counts[k].left==k && k<u64::MAX);
+    exact_word(c.counts[k]);
+    if k+1<c.rounds.len() {
+        assert(clock_step(c,s,k+1));
+        nonzero(c.rounds[k+1].y,c.guards[k+1],s);
+    }
+}
+
+proof fn clock_suffix(c:Clock,s:Seq<int>,k:int)
+    requires clock_links(c,s),0<=k<c.rounds.len(),
+        forall |i:int| 0<=i<c.rounds.len() ==> #[trigger] transition(c,i),
+    ensures ticks(c.rounds[k].n,c.rounds[k].y)==c.rounds.len()-k,
+    decreases c.rounds.len()-k,
+{
+    let w=c.rounds[k];
+    assert(transition(c,k));
+    assert(ticks(w.n,w.y)==1+ticks(w.y,w.r[0]));
+    if k+1<c.rounds.len() {
+        assert(clock_step(c,s,k+1));
+        clock_suffix(c,s,k+1);
+    } else {
+        assert(w.r[0]==0 && ticks(w.y,0)==0);
+    }
+}
+
+// Only the final add is read from the witness. Previous increments
+// and all division rounds are checked against the shared sound entries.
+pub open spec fn counter(c:Clock)->Request {
+    let last=c.rounds.len()-1;
+    Request{x:c.x,positive:false,quotient:false,gx:seq![],gy:c.guards[last],
+        before:c.counts[last],after:c.counts[last],work:c.rounds[last]}
+}
+
+pub open spec fn clock_pair(u:Expected,row:int,s:Seq<int>,c:Clock,z:u64)->bool {
+    &&& 0<=row && sound(u,2*row+1,s) && clock_links(c,s)
+    &&& u.rows@[2*row].0@==call_text(u,2,bits(u,counter(c),z,0))
+}
+
+pub proof fn from_clock(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<int>,c:Clock,z:u64)
+    requires crate::checked(target,mmb,n),u.source.0@==target,
+        crate::reference::established(crate::GENESIS@),
+        crate::text::canonical_text(u),clock_pair(u,row,s,c,z),
+    ensures n==u.rows@.len(),c.y>0,1<=z<=c.y,z<=92,z==ticks(c.x,c.y),z==c.rounds.len(),
+        forall |i:int| 0<=i<c.rounds.len() ==> #[trigger] transition(c,i),
+{
+    let (t,d)=open_sound(target,mmb,n,u,row,s);
+    assert forall |i:int| 0<=i<c.rounds.len() implies #[trigger] transition(c,i) by {
+        clock_prefix(c,s,i);
+    }
+    clock_suffix(c,s,0);
+    clock_limit(c.x,c.y);
+    assert(clock_step(c,s,0));
+    let last=c.rounds.len()-1;
+    clock_prefix(c,s,last);
+    assert(clock_step(c,s,last));
+    close_witness(t,d,u,2*row,counter(c),z);
+}
+
+// The first division need not be ordered. Its tail is strictly ordered.
+// k remaining divisions there require at least (F(k+2), F(k+1)).
+spec fn adjacent(k:int)->(int,int)
+    decreases k,
+{
+    if k<=0 {(1int,1int)} else {
+        let (a,b)=adjacent(k-1);
+        (a+b,a)
+    }
+}
+
+proof fn ordered_lower(x:u64,y:u64,k:int)
+    requires x>y,1<=k<=ticks(x,y),
+    ensures x>=adjacent(k).0,y>=adjacent(k).1,
+    decreases k,
+{
+    if y==0 {assert(ticks(x,0)==0);}
+    if k==1 {
+        assert(adjacent(0)==(1int,1int));
+    } else {
+        let r=x%y;
+        assert(k-1<=ticks(y,r));
+        ordered_lower(y,r,k-1);
+        let a=x as int;
+        let b=y as int;
+        assert(a>=b+r) by {
+            vstd::arithmetic::div_mod::lemma_fundamental_div_mod(a,b);
+            assert(a/b>=1);
+            assert(b*(a/b)>=b) by(nonlinear_arith) requires b>0,a/b>=1;
+        }
+    }
+}
+
+pub proof fn clock_limit(x:u64,y:u64)
+    ensures ticks(x,y)<=92,
+{
+    if ticks(x,y)>92 {
+        if y==0 {assert(ticks(x,y)==0);}
+        ordered_lower(y,x%y,92);
+        assert(adjacent(92).0==19740274219868223167int) by(compute_only);
+    }
 }
 
 }
