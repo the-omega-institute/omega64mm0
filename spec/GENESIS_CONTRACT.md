@@ -144,6 +144,12 @@ exactly when some position needs that input. In both additions place
 one `ok` at index `2*Z+D` and `bad` in the three other positions.
 The branch selected by `meetUV` checks `A + U*V + C = Z + 2*D`.
 Unused slots and slots 16 through 63 contain literal `ok`.
+In particular, V = 0 adds zero for the entire stage. The initial carry
+is zero, so every incoming carry at that stage is zero. Slots 1, 3, 9
+and 11 (V = 0, C = 1) must be empty. Keep their four literal tokens.
+Row 3 of the [4,096-row example](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854340832)
+uses all 12 remaining slots with factors 9503899755861107956 and
+5096184999620234291.
 
 At stage k, the witness uses `sumA(U*V)0` with the middle digit set
 to the selected factor bit product. Its two arguments put `ok` at the
@@ -163,7 +169,21 @@ The [proof and counterexamples](https://github.com/the-omega-institute/omega64mm
 establish the word equality under the wiring conditions. The
 [production receiver](https://github.com/the-omega-institute/omega64mmX/issues/42#issuecomment-7854079372)
 still rejects the original first sound board at byte 27,644.
-Production binding and general resource bounds remain open.
+For the [canonical text](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854292525),
+either file determines the ordered multiplication graph given the same
+prefix and initial values. This includes both raw reference tags. A
+nonempty tail cannot encode that same graph. The [four empty slots](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854340832)
+bound the sound board body to 912 bytes. For at most 4,096 multiplication
+rows with the 25,993-byte prefix the bounds are 10,864,009 bytes for
+MM0 and 10,962,313 for MM1. These bounds apply to the specified renderer.
+
+The [MMB bound](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854292525)
+of 28,751,687 bytes requires the stated record layout and command limits.
+The actual 4,096-row multiplication proof uses 7,356,174 bytes. The
+replay accounts for 237,475 direct expansions and 630,737 expansions
+covered by saved conversions. The exporter still needs a general proof
+of those limits. Production binding, mixed program bounds and time
+and memory obligations remain open.
 
 Replay the six conversions using the same tools as the smoke example.
 

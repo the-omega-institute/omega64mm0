@@ -18,7 +18,11 @@ mm0-c target/smoke.mmb < tests/smoke.mm0
 
 The CLI reports eight conversions under a board of 64 ok bits. The examples
 cover 56 + 8, MAX + 1, 64 - 8 and 0 - 1, including carry and borrow.
-The [multiplication column replay](spec/GENESIS_CONTRACT.md#multiplication-column-candidate)
+The [inline multiplication replay](spec/GENESIS_CONTRACT.md#inline-multiplication-with-the-fixed-genesis)
+uses the original 126 definitions. It checks six conversions for three
+rows. The last row references the first of two equal values. The
+production receiver still rejects the first sound board.
+The separate [extended table](spec/GENESIS_CONTRACT.md#multiplication-column-candidate)
 checks all 64 local input and output combinations and two boards for
 6 times 7. The [whole-word theorem](spec/GENESIS_CONTRACT.md#from-columns-to-a-product)
 covers every pair of 64-bit factors under the stated wiring conditions.
