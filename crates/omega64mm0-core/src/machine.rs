@@ -1,5 +1,5 @@
-//! State transitions for the stripped selector proof stream. The caller
-//! reserves storage. No declaration can start from an earlier statement.
+//! State transitions for the stripped selector proof stream.
+//! No declaration can start from an earlier statement.
 extern crate alloc;
 use crate::conversion::{self, App, Entry, VAR};
 use crate::reader::{Cursor, CODE};
@@ -12,12 +12,6 @@ use vstd::prelude::*;
 use Entry::*;
 
 type Check<T> = Result<T, &'static str>;
-
-// Allocation has no proof authority. The core validates the length and
-// overwrites every argument with a checked handle from the live stack.
-pub trait ArgumentStorage {
-    fn slots(&self, n: usize) -> Vec<usize>;
-}
 
 #[derive(Default)]
 pub struct State {
@@ -156,7 +150,7 @@ impl State {
                 && bound(*final(self),input.0@,decl.0@,defs@,thm,params@,
                      old(projections)@,final(projections)@,r.unwrap().0,r.unwrap().1),
     ))]
-    pub fn bind<A: ArgumentStorage>(
+    pub fn bind(
         &mut self,
         input: Cursor,
         decl: Cursor,
@@ -166,7 +160,6 @@ impl State {
         projections: &mut [usize],
         fuel: &mut usize,
         work: &mut [usize],
-        storage: &A,
     ) -> Check<(usize, usize)> {
         let id = defs.len();
         let vars = if thm {
@@ -189,7 +182,7 @@ impl State {
             }
             j += 1;
         }
-        let e = self.execute(input, defs, thm, fuel, work, storage)?;
+        let e = self.execute(input, defs, thm, fuel, work)?;
         let used = unify(&self.arena, decl, params, e, self.hyp, fuel, work)?;
         if thm {
             match conversion::close_board(&self.arena, projections, e, fuel) {
@@ -235,7 +228,7 @@ pub open spec fn checked(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize) ->
 }
 
 // Includes arguments never chosen by a projection.
-pub(crate) open spec fn formed(a:Seq<App>,prior:int,vars:int)->bool {
+pub open spec fn formed(a:Seq<App>,prior:int,vars:int)->bool {
     &&& vars<=a.len()
     &&& forall |i:int| 0<=i<a.len() ==> ({
         let x=#[trigger] a[i];
@@ -328,14 +321,13 @@ impl State {
                 && checked(input.0@,thm,defs@,*final(self),r.unwrap())
                 && finished(*final(self),thm,r.unwrap()),
     ))]
-    pub fn execute<A: ArgumentStorage>(
+    pub fn execute(
         &mut self,
         input: Cursor,
         defs: &[Cursor],
         thm: bool,
         fuel: &mut usize,
         work: &mut [usize],
-        storage: &A,
     ) -> Check<usize> {
         self.begin(defs.len(), thm)?;
         let mut p = input;
@@ -346,7 +338,7 @@ impl State {
             decreases *fuel,
         ))]
         loop {
-            if let Some(e) = self.step(&mut p, defs, thm, fuel, work, storage)? {
+            if let Some(e) = self.step(&mut p, defs, thm, fuel, work)? {
                 return Ok(e);
             }
         }
@@ -408,14 +400,13 @@ impl State {
                 Some(e)=>executes(*old(self),old(p).0@,thm,defs@,*final(self),e)
             },
     ))]
-    pub fn step<A: ArgumentStorage>(
+    pub fn step(
         &mut self,
         p: &mut Cursor,
         defs: &[Cursor],
         thm: bool,
         fuel: &mut usize,
         work: &mut [usize],
-        storage: &A,
     ) -> Check<Option<usize>> {
         if *fuel == 0
             || self.arena.len() > CAP
@@ -441,7 +432,15 @@ impl State {
         }
         if op == 0x10 || op == 0x11 {
             let size = conversion::arity(n, defs.len()).ok_or("MMB forward reference")?;
-            self.application(n, defs.len(), storage.slots(size), op == 0x11)?;
+            let mut args = Vec::new();
+            #[cfg_attr(verus_keep_ghost, verus_spec(
+                invariant args.len() <= size,
+                decreases size - args.len(),
+            ))]
+            while args.len() < size {
+                args.push(0);
+            }
+            self.application(n, defs.len(), args, op == 0x11)?;
         } else {
             self.change(op, n, thm, defs, fuel, work)?;
         }

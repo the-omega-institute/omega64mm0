@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "omega64mm0-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "omega64mm0-core",
 ]
 
 [[package]]
 name = "omega64mm0-core"
-version = "0.1.0"
+version = "0.2.0"

@@ -1,28 +1,21 @@
 //! Canonical byte spelling of one selector expression, using the same
 //! application handles as the stripped proof. No expansion into a string.
-use crate::conversion::{arity, word, App, VAR};
+use crate::conversion::{arity, App, VAR};
 use crate::machine::State;
 use crate::reader::Cursor;
 use crate::unify::{prepend, LIMIT, MATCH};
-use crate::Node;
+use alloc::vec::Vec;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
 type Check<T> = Result<T, &'static str>;
 
-pub const SELECTORS: &[u8; 25993] = include_bytes!("../../../spec/selectors.mm0");
+pub const GENESIS: &[u8; 25993] = include_bytes!("../../../spec/genesis.mm0");
 
 // Expose the literal bytes of the three primitive names to the proof.
 const OK: [u8; 2] = [b'o', b'k'];
 const BAD: [u8; 3] = [b'b', b'a', b'd'];
 const BOARD: [u8; 5] = [b'b', b'o', b'a', b'r', b'd'];
-
-/// Auxiliary conversions precede the output theorem for each source row.
-#[derive(Clone, Copy)]
-pub enum Aux {
-    Link(usize, usize),
-    Calc(usize, usize, u64, u64, bool),
-}
 
 #[derive(Clone, Copy)]
 pub struct Expected<'a> {
@@ -30,9 +23,7 @@ pub struct Expected<'a> {
     pub names: &'a [Cursor<'a>],
     pub bodies: &'a [Cursor<'a>],
     pub rows: &'a [Cursor<'a>],
-    pub graph: &'a [Node],
-    pub goals: &'a [crate::Goal],
-    pub aux: &'a [Aux],
+    pub labels: &'a [Cursor<'a>],
     pub hyp: Cursor<'a>,
 }
 
@@ -291,7 +282,6 @@ pub closed spec fn corresponds(t:Expected,i:usize,thm:bool,st:State,e:usize,vars
         &&& nt<=i<nt+t.rows@.len() && vars==0 && st.hyp.is_some()
         &&& spells(a,t.names@,0,t.hyp.0@,seq![st.hyp.unwrap()])
         &&& spells(a,t.names@,0,t.rows@[i-nt].0@,seq![e])
-        &&& crate::witness::wired(t,i-nt,a,e as int)
     }else{
         &&& 3<=i<nt && i-3<t.bodies@.len() && st.hyp.is_none()
         &&& spells(a,t.names@,vars,t.bodies@[i-3].0@,seq![e])
@@ -366,48 +356,6 @@ fn definition(b: &mut Cursor, id: usize) -> Check<()> {
 
 impl Expected<'_> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> exists |name:Seq<u8>| #[trigger] named(*self,j as int,name)
-            && old(b).0@==name+final(b).0@,
-    ))]
-    fn theorem(&self, b: &mut Cursor, j: usize) -> Check<()> {
-        let g = self.graph;
-        if j < self.aux.len() {
-            match self.aux[j] {
-                Aux::Link(i, k) => {
-                    link_name(b, g, i, k)?;
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        let n=g@[i as int];
-                        let src=if k==0 {n.x} else if k==1 {n.y} else {n.z};
-                        assert(named(*self,j as int,link(i,k,src)));
-                    }
-                }
-                Aux::Calc(i, index, a, y, sub) => {
-                    if i >= g.len() {
-                        return Err(MATCH);
-                    }
-                    calc_name(b, i, index, a, y, sub)?;
-                    #[cfg(verus_keep_ghost)]
-                    proof! {
-                        let v=if sub {(a-y+0x10000000000000000)%0x10000000000000000}
-                            else {(a+y)%0x10000000000000000};
-                        assert(named(*self,j as int,calc(i,index,a,y,sub,v as u64)));
-                    }
-                }
-            }
-        } else {
-            let i = j - self.aux.len();
-            if i >= g.len() {
-                return Err(MATCH);
-            }
-            output_name(b, i, g[i])?;
-            #[cfg(verus_keep_ghost)]
-            proof! {assert(named(*self,j as int,output(i,g@[i as int])));}
-        }
-        Ok(())
-    }
-
-    #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires self.bodies@.len()+3==self.names@.len()<=usize::MAX,
         ensures r.is_ok() ==> field(*self,i as int,r.unwrap()@) && old(b).0@==r.unwrap()@+final(b).0@,
     ))]
@@ -419,16 +367,13 @@ impl Expected<'_> {
             #[cfg(verus_keep_ghost)]
             proof! {assert(field(*self,i as int,signature((i+3) as usize)));}
         } else {
-            self.theorem(b, i - n)?;
-            #[cfg(verus_keep_ghost)]
-            let before = *b;
+            let name = self.labels.get(i - n).ok_or(MATCH)?.0;
+            eat(b, name)?;
             eat(b, &[b':', b' '])?;
             #[cfg(verus_keep_ghost)]
             proof! {
-                let name=choose |m:Seq<u8>| #[trigger] named(*self,i-n,m) && input@==m+before.0@;
-                assert(ext_equal(input@,(name+seq![58u8,32u8])+b.0@));
-                theorem_group(*self,i-n,name);
-                assert(field(*self,i as int,name+seq![58u8,32u8]));
+                assert(ext_equal(input@,(name@+seq![58u8,32u8])+b.0@));
+                assert(field(*self,i as int,name@+seq![58u8,32u8]));
             }
         }
         #[cfg(verus_keep_ghost)]
@@ -466,8 +411,7 @@ impl Expected<'_> {
                 0,
                 work,
             )?;
-            matches(&st.arena, e, self.rows[i - nt], self.names, 0, work)?;
-            crate::witness::columns(*self, i - nt, &st.arena, e)
+            matches(&st.arena, e, self.rows[i - nt], self.names, 0, work)
         } else {
             if i < 3 || i >= nt || i - 3 >= self.bodies.len() || st.hyp.is_some() {
                 return Err(MATCH);
@@ -479,68 +423,6 @@ impl Expected<'_> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-pub(crate) open spec fn decimal(x:u64)->Seq<u8>
-    decreases x,
-{
-    let d=seq![(48+x%10) as u8];
-    if x<10 {d} else {decimal((x/10) as u64)+d}
-}
-
-spec fn output(i:usize,n:Node)->Seq<u8> {
-    b"row"@+(
-        decimal(i as u64)+(
-        seq![111u8,112u8]+(
-        decimal(n.op)+(
-        seq![114u8,101u8,102u8]+(
-        decimal(n.refs)+(
-        seq![120u8]+(
-        decimal(n.x)+(
-        seq![121u8]+(
-        decimal(n.y)+(
-        seq![122u8]+(
-        decimal(n.z))))))))))))
-}
-
-spec fn link(i:usize,k:usize,src:u64)->Seq<u8> {
-    b"link"@+(decimal(i as u64)+(seq![115u8]+(decimal(k as u64)
-        +(seq![114u8]+decimal(src)))))
-}
-
-spec fn calc(i:usize,j:usize,a:u64,b:u64,sub:bool,v:u64)->Seq<u8> {
-    b"calc"@+(
-        decimal(i as u64)+(
-        seq![110u8]+(
-        decimal(j as u64)+(
-        (if sub {seq![115u8,117u8,98u8]} else {seq![97u8,100u8,100u8]})+(
-        seq![120u8]+(
-        decimal(a)+(
-        seq![121u8]+(
-        decimal(b)+(
-        seq![118u8]+(
-        decimal(v)))))))))))
-}
-
-spec fn auxiliary(g:Seq<Node>,x:Aux,name:Seq<u8>)->bool {
-    match x {
-        Aux::Link(i,k)=>{
-            let n=g[i as int];
-            let src=if k==0 {n.x} else if k==1 {n.y} else {n.z};
-            i<g.len() && k<3 && (n.refs>>k)&1==1 && src<i && name==link(i,k,src)
-        },
-        Aux::Calc(i,j,a,b,sub)=>{
-            let v=if sub {(a-b+0x10000000000000000)%0x10000000000000000}
-                else {(a+b)%0x10000000000000000};
-            i<g.len() && name==calc(i,j,a,b,sub,v as u64)
-        },
-    }
-}
-
-spec fn named(t:Expected,j:int,name:Seq<u8>)->bool {
-    let i=j-t.aux@.len();
-    if i<0 {0<=j && auxiliary(t.graph@,t.aux@[j],name)}
-    else {i<t.graph@.len() && name==output(i as usize,t.graph@[i])}
-}
-
 // Term numbers 3 and 4 select f and t. Transpose terms 25..89 use
 // exactly one formal. Unused formals have an underscore in MM0.
 spec fn unused(id:usize,k:usize)->bool {
@@ -563,27 +445,10 @@ spec fn signature(id:usize)->Seq<u8> {
     formals(id,n as usize,n)+seq![58u8,32u8,98u8,105u8,116u8,41u8,58u8,32u8,98u8,105u8,116u8,32u8,61u8,32u8]
 }
 
-spec fn theorem_prefix(s:Seq<u8>)->bool {
-    ||| s.len()>=3 && s.take(3)==b"row"@
-    ||| s.len()>=4 && (s.take(4)==b"link"@ || s.take(4)==b"calc"@)
-}
-proof fn theorem_group(t:Expected,j:int,name:Seq<u8>)
-    requires named(t,j,name),
-    ensures theorem_prefix(name),
-{
-    if j<t.aux@.len() {
-        match t.aux@[j] {
-            Aux::Link(..)=>{assert(ext_equal(name.take(4),b"link"@));},
-            Aux::Calc(..)=>{assert(ext_equal(name.take(4),b"calc"@));},
-        }
-    } else {
-        assert(ext_equal(name.take(3),b"row"@));
-    }
-}
 spec fn field(t:Expected,i:int,label:Seq<u8>)->bool {
     let j=i-t.bodies@.len();
     if j<0 {label==signature((i+3) as usize)}
-    else {exists |name:Seq<u8>| #[trigger] named(t,j,name) && theorem_prefix(name) && label==name+seq![58u8,32u8]}
+    else {0<=j<t.labels@.len() && label==t.labels@[j].0@+seq![58u8,32u8]}
 }
 
 spec fn interior(x:Seq<u8>)->Seq<u8> {
@@ -603,6 +468,7 @@ spec fn content(t:Expected,i:int)->Seq<u8> {
 }
 spec fn plain(s:Seq<u8>)->bool {
     &&& s.len()>0
+    &&& s.len()>=5 && s[0]==40 ==> s[1]==32 && s[s.len()-2]==32 && s[s.len()-1]==41
     &&& forall |i:int| 0<=i<s.len() ==> 32<=#[trigger] s[i]<=126 && s[i]!=36 && s[i]!=59
 }
 spec fn separate(t:Expected,i:int)->bool {
@@ -610,8 +476,12 @@ spec fn separate(t:Expected,i:int)->bool {
     else {plain(t.hyp.0@) && plain(t.rows@[i-t.bodies@.len()].0@)}
 }
 spec fn line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)->bool {
+    &&& i==125 ==> rest.len()+GENESIS@.len()==t.source.0@.len()
+    &&& entry(t,i,b,label,rest)
+}
+
+spec fn entry(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)->bool {
     &&& field(t,i,label) && separate(t,i)
-    &&& i==125 ==> rest.len()+SELECTORS@.len()==t.source.0@.len()
     &&& b==start(t,i)+(label+(seq![36u8,32u8]+(content(t,i)+(seq![32u8,36u8,59u8,10u8]+rest))))
 }
 spec fn lines(t:Expected,i:int,b:Seq<u8>)->bool
@@ -631,14 +501,13 @@ spec fn primitives(names:Seq<Cursor>)->bool {
     &&& names[2].0@==BOARD@
 }
 spec fn letter(c:u8)->bool {
-    65<=c<=90 || 97<=c<=122
+    65<=c<=90 || 97<=c<=122 || c==95
 }
 spec fn identifier(s:Seq<u8>)->bool {
-    &&& s.len()>0 && letter(s[0])
+    &&& s.len()>0 && letter(s[0]) && s!=b"_"@
     &&& forall |j:int| 1<=j<s.len() ==> letter(#[trigger] s[j]) || 48<=s[j]<=57
     &&& s!=OK@ && s!=BAD@ && s!=BOARD@ && s!=b"prop"@ && s!=b"bit"@
     &&& s!=b"f"@ && s!=b"t"@
-    &&& !theorem_prefix(s)
     &&& s[0]==98 ==> exists |j:int| 1<=j<s.len() && letter(#[trigger] s[j])
 }
 // The witness is an untrusted list of term IDs in byte order.
@@ -768,7 +637,6 @@ pub(crate) proof fn premise_shape(t:Expected,i:usize,st:State,e:usize)
         let a=st.arena@;
         let h=st.hyp.unwrap();
         &&& spells(a,t.names@,0,t.hyp.0@,seq![h])
-        &&& crate::witness::wired(t,i-t.names@.len(),a,e as int)
         &&& forall |w:int| 0<=w<64 ==> ({
             let x=#[trigger] a[h as int].args@[w];
             x<h && a[x as int].id==0 && a[x as int].args@.len()==0
@@ -789,38 +657,644 @@ pub(crate) proof fn premise_shape(t:Expected,i:usize,st:State,e:usize)
 
 pub open spec fn fixed(t:Expected)->bool {
     &&& t.names@.len()>=129
-    &&& t.source.0@.len()>=SELECTORS@.len()
-    &&& t.source.0@.take(SELECTORS@.len() as int)==SELECTORS@
+    &&& t.source.0@.len()>=GENESIS@.len()
+    &&& t.source.0@.take(GENESIS@.len() as int)==GENESIS@
 }
 pub closed spec fn source(t:Expected)->bool {
     let src=t.source.0@;
     let n=preamble().len() as int;
-    &&& fixed(t)
-    &&& crate::witness::schedule(t)
-    &&& crate::board::generated(t)
-    &&& t.graph@.len()>0 && t.rows@.len()==t.aux@.len()+t.graph@.len()
+    &&& fixed(t) && t.names@.len()==t.bodies@.len()+3
+    &&& t.rows@.len()>0 && t.rows@.len()==t.labels@.len()
+    &&& unique_names(t.names@+t.labels@)
+    &&& forall |j:int| 0<=j<t.labels@.len() ==> identifier(#[trigger] t.labels@[j].0@)
     &&& primitives(t.names@) && t.hyp.0@==premise(64)+seq![32u8,41u8]
     &&& unique_names(t.names@)
     &&& forall |j:int| 3<=j<t.names@.len() ==> identifier(#[trigger] t.names@[j].0@)
     &&& n<=src.len() && src.take(n)==preamble()
     &&& lines(t,0,src.skip(n))
 }
-pub(crate) proof fn nonempty(t:Expected)
+// Invert the spelling judgment one token at a time. A name is consumed
+// through the following space, including when one name prefixes another.
+pub(crate) closed spec fn clean_names(n:Seq<Cursor>)->bool {
+    &&& primitives(n) && unique_names(n)
+    &&& forall |i:int| 0<=i<n.len() ==> ({
+        let s=(#[trigger] n[i]).0@;
+        s.len()>0 && s[0]!=40 && forall |j:int| 0<=j<s.len() ==> #[trigger] s[j]!=32
+    })
+}
+
+pub(crate) proof fn names_clean(t:Expected)
     requires source(t),
-    ensures t.graph@.len()>0,
-{}
-
-pub(crate) proof fn output_index(t:Expected,i:usize)
-    requires source(t), i<t.graph@.len(),
-    ensures t.aux@.len()+i<t.rows@.len(),
-{}
-
-pub(crate) proof fn output_meaning(t:Expected,i:usize,j:usize,st:State,e:usize,n:usize)
-    requires source(t), i<t.graph@.len(), j==t.names@.len()+t.aux@.len()+i,
-        corresponds(t,j,true,st,e,n),
-    ensures crate::witness::judgment(t,i as int),
+    ensures clean_names(t.names@),
 {
-    crate::witness::meaning(t,i,st.arena@,e as int);
+    let n=t.names@;
+    assert forall |i:int| 0<=i<n.len() implies ({
+        let s=(#[trigger] n[i]).0@;
+        s.len()>0 && s[0]!=40 && forall |j:int| 0<=j<s.len() ==> #[trigger] s[j]!=32
+    }) by {
+        let s=n[i].0@;
+        if i<3 {
+            assert(OK@==seq![111u8,107u8]);
+            assert(BAD@==seq![98u8,97u8,100u8]);
+            assert(BOARD@==seq![98u8,111u8,97u8,114u8,100u8]);
+        } else {assert(identifier(s));}
+        assert forall |j:int| 0<=j<s.len() implies #[trigger] s[j]!=32 by {
+            if i<3 { if j==0 {} else if j==1 {} else if j==2 {} else if j==3 {} }
+            else if j>0 {assert(letter(s[j]) || 48<=s[j]<=57);}
+        }
+    }
+}
+
+proof fn split_name(n:Seq<Cursor>,h:int,i:int,r:Seq<u8>,s:Seq<u8>)
+    requires clean_names(n),0<=h<n.len(),0<=i<n.len(),
+        n[h].0@+seq![32u8]+r==n[i].0@+seq![32u8]+s,
+    ensures h==i,r==s,
+{
+    let x=n[h].0@;
+    let y=n[i].0@;
+    let b=x+seq![32u8]+r;
+    assert(b==y+seq![32u8]+s);
+    assert(b[x.len() as int]==32);
+    assert(b[y.len() as int]==32);
+    if x.len()<y.len(){
+        assert(b[x.len() as int]==32 && y[x.len() as int]==32);
+    } else if y.len()<x.len(){
+        assert(b[y.len() as int]==32 && x[y.len() as int]==32);
+    }
+    assert(x.len()==y.len());
+    assert(ext_equal(b.take(x.len() as int),x));
+    assert(ext_equal(b.take(y.len() as int),y));
+    assert(ext_equal(b.skip(x.len() as int+1),r));
+    assert(ext_equal(b.skip(y.len() as int+1),s));
+}
+
+pub open spec fn formal_text(vars:usize,x:int)->Seq<u8> {
+    if vars==2 {if x==0 {seq![102u8]} else {seq![116u8]}}
+    else {seq![98u8,(48+x) as u8]}
+}
+
+// Fixed column definitions only use arities two and four. The tokens for
+// their formals cannot be confused with an application or either literal.
+pub(crate) proof fn read_formal(a:Seq<App>,n:Seq<Cursor>,vars:usize,prior:int,
+    j:usize,rest:Seq<usize>,x:int,b:Seq<u8>)
+    requires clean_names(n),0<=x<vars,vars==2 || vars==4,
+        crate::machine::formed(a,prior,vars as int),prior<=n.len(),prior<129,
+        j<a.len()<=usize::MAX,rest.len()>0 || b.len()==0,
+        spells(a,n,vars,formal_text(vars,x)+(if rest.len()==0 {b} else {seq![32u8]+b}),seq![j]+rest),
+    ensures j==x, a[j as int].id==VAR, a[j as int].args@.len()==0,spells(a,n,vars,b,rest),
+{
+    crate::conversion::formal_marker();
+    let text=formal_text(vars,x)+(if rest.len()==0 {b} else {seq![32u8]+b});
+    let todo=seq![j]+rest;
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<text.len()
+        && #[trigger] token(a,n,vars,text,todo,r,u) && spells(a,n,vars,r,u);
+    let h=a[j as int].id;
+    assert(text[0]!=40);
+    if h!=VAR {
+        assert(a[j as int].args@.len()==0);
+        assert(h<2);
+        assert(text[0]==n[h as int].0@[0]);
+        if h==0 {assert(OK@[0]==111);}
+        else {assert(BAD@[1]==97);assert(text[1]==97);}
+    }
+    assert(ext_equal(todo.skip(1),rest));
+    assert(j<vars);
+    if vars==2 {assert(text[0]==spelling(j,vars)[0]);}
+    else {assert(text[1]==spelling(j,vars)[1]);}
+    assert(j==x);
+    assert(ext_equal(formal_text(vars,x),spelling(j,vars)));
+    let off=if vars==2 {1int} else {2int};
+    let end=if rest.len()==0 {off} else {off+1};
+    assert(ext_equal(text.skip(end),b));
+    assert(ext_equal(text.skip(end),r));
+}
+
+pub(crate) proof fn read_application(a:Seq<App>,n:Seq<Cursor>,vars:usize,j:usize,rest:Seq<usize>,
+    id:int,b:Seq<u8>)
+    requires clean_names(n),0<=id<n.len(),j<a.len(),j!=VAR,
+        spells(a,n,vars,seq![40u8,32u8]+n[id].0@+seq![32u8]+b,seq![j]+rest),
+    ensures a[j as int].id==id,
+        spells(a,n,vars,b,a[j as int].args@+seq![VAR]+rest),
+{
+    let text=seq![40u8,32u8]+n[id].0@+seq![32u8]+b;
+    let todo=seq![j]+rest;
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<text.len()
+        && #[trigger] token(a,n,vars,text,todo,r,u) && spells(a,n,vars,r,u);
+    let x=a[j as int];
+    assert(text[0]==40);
+    if x.id==VAR {
+        assert(spelling(j,vars)[0]!=40);
+    }
+    let i=x.id as int;
+    assert(n[i].0@[0]!=40);
+    assert(ext_equal(todo.skip(1),rest));
+    assert(x.args@.len()>0);
+    assert(text==seq![40u8,32u8]+n[i].0@+(seq![32u8]+r));
+    assert(ext_equal(text.skip(2),n[id].0@+seq![32u8]+b));
+    assert(ext_equal(text.skip(2),n[i].0@+seq![32u8]+r));
+    split_name(n,id,i,b,r);
+}
+
+pub(crate) proof fn read_leaf(a:Seq<App>,n:Seq<Cursor>,j:usize,rest:Seq<usize>,id:int,b:Seq<u8>)
+    requires clean_names(n),0<=id<2,j<a.len(),j!=VAR,rest.len()>0,
+        spells(a,n,0,n[id].0@+seq![32u8]+b,seq![j]+rest),
+    ensures a[j as int].id==id,a[j as int].args@.len()==0,spells(a,n,0,b,rest),
+{
+    let text=n[id].0@+seq![32u8]+b;
+    let todo=seq![j]+rest;
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<text.len()
+        && #[trigger] token(a,n,0,text,todo,r,u) && spells(a,n,0,r,u);
+    assert(ext_equal(todo.skip(1),rest));
+    assert(text[0]!=40);
+    let i=a[j as int].id as int;
+    assert(ext_equal(n[id].0@+seq![32u8]+b,n[i].0@+seq![32u8]+r));
+    split_name(n,id,i,b,r);
+}
+
+pub(crate) proof fn read_close(a:Seq<App>,n:Seq<Cursor>,vars:usize,rest:Seq<usize>,b:Seq<u8>)
+    requires rest.len()>0,spells(a,n,vars,seq![41u8,32u8]+b,seq![VAR]+rest),
+    ensures spells(a,n,vars,b,rest),
+{
+    let text=seq![41u8,32u8]+b;
+    let todo=seq![VAR]+rest;
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<text.len()
+        && #[trigger] token(a,n,vars,text,todo,r,u) && spells(a,n,vars,r,u);
+    assert(ext_equal(todo.skip(1),rest));
+    assert(text==seq![41u8]+(seq![32u8]+r));
+    assert(ext_equal(text.skip(2),b));
+    assert(ext_equal(text.skip(2),r));
+}
+
+// A dollar-delimited expression omits the outer parentheses. The first
+// space in the interior distinguishes an application from an atom.
+spec fn spaced(b:Seq<u8>)->bool {
+    exists |k:int| 0<=k<b.len() && b[k]==32
+}
+
+spec fn restore(b:Seq<u8>)->Seq<u8> {
+    if spaced(b) {seq![40u8,32u8]+b+seq![32u8,41u8]} else {b}
+}
+
+proof fn restore_application(b:Seq<u8>,name:Seq<u8>,r:Seq<u8>)
+    requires plain(b),name.len()>0,r.len()>=2,b==seq![40u8,32u8]+name+(seq![32u8]+r),
+    ensures restore(interior(b))==b,
+{
+    assert(interior(b)[name.len() as int]==32);
+    assert(spaced(interior(b)));
+    assert(ext_equal(seq![40u8,32u8]+interior(b)+seq![32u8,41u8],b));
+}
+
+proof fn restore_formal(j:usize,vars:usize)
+    requires j<vars<=64,
+    ensures spelling(j,vars)[0]!=40,!spaced(spelling(j,vars)),
+{
+    let b=spelling(j,vars);
+    assert forall |i:int| 0<=i<b.len() implies #[trigger] b[i]!=32 by {
+        if i==0 {} else if i==1 {} else {assert(i==2);}
+    }
+}
+
+proof fn restore_expression(a:Seq<App>,names:Seq<Cursor>,vars:usize,j:usize,b:Seq<u8>)
+    requires plain(b),clean_names(names),j<a.len()<=usize::MAX,spells(a,names,vars,b,seq![j]),
+    ensures restore(interior(b))==b,
+{
+    crate::conversion::formal_marker();
+    let (r,t)=choose |r:Seq<u8>,t:Seq<usize>| r.len()<b.len()
+        && #[trigger] token(a,names,vars,b,seq![j],r,t) && spells(a,names,vars,r,t);
+    let h=a[j as int].id;
+    let xs=a[j as int].args@;
+    assert(seq![j].skip(1).len()==0);
+    if xs.len()==0 {
+        assert(t.len()==0 && r.len()==0);
+        if h==VAR {
+            assert(ext_equal(b,spelling(j,vars)));
+            restore_formal(j,vars);
+        } else {
+            assert(ext_equal(b,names[h as int].0@));
+            assert(!spaced(b));
+        }
+        assert(b[0]!=40);
+    } else {
+        let name=names[h as int].0@;
+        assert(b==seq![40u8,32u8]+name+(seq![32u8]+r));
+        assert(t.len()>=2);
+        let (s,u)=choose |s:Seq<u8>,u:Seq<usize>| s.len()<r.len()
+            && #[trigger] token(a,names,vars,r,t,s,u) && spells(a,names,vars,s,u);
+        assert(u.len()>0);
+        assert(s.len()>0);
+        assert(r.len()>=2);
+        restore_application(b,name,r);
+    }
+}
+
+// A receiver may supply a canonical text layout as evidence. It need
+// not supply an arena, an expansion witness or a proof of its own.
+pub closed spec fn canonical_text(t:Expected)->bool {
+    &&& source(t)
+    &&& forall |j:int| 0<=j<t.bodies@.len() ==> ({
+        let b=(#[trigger] t.bodies@[j]).0@;
+        restore(interior(b))==b
+    })
+    &&& forall |j:int| 0<=j<t.rows@.len() ==> ({
+        let b=(#[trigger] t.rows@[j]).0@;
+        restore(interior(b))==b
+    })
+}
+
+spec fn free(x:Seq<u8>,c:u8)->bool {
+    forall |i:int| 0<=i<x.len() ==> #[trigger] x[i]!=c
+}
+
+proof fn split(x:Seq<u8>,y:Seq<u8>,c:u8,r:Seq<u8>,s:Seq<u8>)
+    requires free(x,c),free(y,c),x+(seq![c]+r)==y+(seq![c]+s),
+    ensures x==y,r==s,
+{
+    let b=x+(seq![c]+r);
+    assert(b[x.len() as int]==c && b[y.len() as int]==c);
+    if x.len()<y.len() {assert(y[x.len() as int]==c);}
+    if y.len()<x.len() {assert(x[y.len() as int]==c);}
+    assert(ext_equal(b.take(x.len() as int),x));
+    assert(ext_equal(b.take(y.len() as int),y));
+    assert(ext_equal(b.skip(x.len() as int+1),r));
+    assert(ext_equal(b.skip(y.len() as int+1),s));
+}
+
+proof fn no_delimiters(s:Seq<u8>)
+    requires identifier(s),
+    ensures free(s,32),free(s,58),
+{
+    assert forall |i:int| 0<=i<s.len() implies #[trigger] s[i]!=32 && s[i]!=58 by {
+        if i>0 {assert(letter(s[i]) || 48<=s[i]<=57);}
+    }
+}
+
+proof fn body_delimiter(s:Seq<u8>)
+    requires plain(s),
+    ensures free(interior(s),36),
+{
+    assert forall |i:int| 0<=i<interior(s).len() implies #[trigger] interior(s)[i]!=36 by {
+        if s.len()>=5 && s[0]==40 {assert(interior(s)[i]==s[i+2]);}
+    }
+}
+
+proof fn same_expression(x:Seq<u8>,y:Seq<u8>,r:Seq<u8>,s:Seq<u8>)
+    requires plain(x),plain(y),restore(interior(x))==x,restore(interior(y))==y,
+        interior(x)+(seq![32u8,36u8,59u8,10u8]+r)==interior(y)+(seq![32u8,36u8,59u8,10u8]+s),
+    ensures x==y,r==s,
+{
+    body_delimiter(x);
+    body_delimiter(y);
+    let t=seq![59u8,10u8]+r;
+    let u=seq![59u8,10u8]+s;
+    assert(ext_equal(interior(x)+(seq![32u8,36u8]+t),interior(x)+(seq![32u8,36u8,59u8,10u8]+r)));
+    assert(ext_equal(interior(y)+(seq![32u8,36u8]+u),interior(y)+(seq![32u8,36u8,59u8,10u8]+s)));
+    split_dollar(interior(x),interior(y),t,u);
+    assert(ext_equal(t.skip(2),r));
+    assert(ext_equal(u.skip(2),s));
+}
+
+spec fn body_at(t:Expected,i:int)->Seq<u8> {
+    if i<t.bodies@.len(){t.bodies@[i].0@}else{t.rows@[i-t.bodies@.len()].0@}
+}
+
+spec fn key_at(t:Expected,i:int)->Seq<u8> {
+    if i<t.bodies@.len(){t.names@[i+3].0@}else{t.labels@[i-t.bodies@.len()].0@}
+}
+
+spec fn tag(t:Expected,i:int)->Seq<u8> {
+    if i<t.bodies@.len(){signature((i+3) as usize)+seq![36u8,32u8]}
+    else {seq![32u8,36u8,32u8]+interior(t.hyp.0@)+seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]}
+}
+
+spec fn tail(t:Expected,i:int,r:Seq<u8>)->Seq<u8> {
+    tag(t,i)+(interior(body_at(t,i))+(seq![32u8,36u8,59u8,10u8]+r))
+}
+
+proof fn split_line(t:Expected,i:int,b:Seq<u8>,l:Seq<u8>,r:Seq<u8>)
+    requires canonical_text(t),0<=i<t.bodies@.len()+t.rows@.len(),entry(t,i,b,l,r),
+    ensures ({
+        let d=i<t.bodies@.len();
+        let off=if d {4int} else {8int};
+        let sep=if d {32u8} else {58u8};
+        let x=body_at(t,i);
+        &&& b.len()>off && b[0]==if d {100u8} else {116u8}
+        &&& plain(x) && x==restore(interior(x))
+        &&& free(key_at(t,i),sep)
+        &&& b.skip(off)==key_at(t,i)+(seq![sep]+tail(t,i,r))
+    }),
+{
+    if i<t.bodies@.len() {
+        no_delimiters(t.names@[i+3].0@);
+        assert(ext_equal(b.skip(4),key_at(t,i)+(seq![32u8]+tail(t,i,r))));
+    } else {
+        no_delimiters(t.labels@[i-t.bodies@.len()].0@);
+        assert(ext_equal(b.skip(8),key_at(t,i)+(seq![58u8]+tail(t,i,r))));
+    }
+}
+
+proof fn same_line(t:Expected,u:Expected,i:int,b:Seq<u8>,l:Seq<u8>,m:Seq<u8>,r:Seq<u8>,s:Seq<u8>)
+    requires canonical_text(t),canonical_text(u),0<=i,
+        i<t.bodies@.len()+t.rows@.len(),i<u.bodies@.len()+u.rows@.len(),
+        entry(t,i,b,l,r),entry(u,i,b,m,s),
+    ensures (i<t.bodies@.len())==(i<u.bodies@.len()),
+        key_at(t,i)==key_at(u,i),body_at(t,i)==body_at(u,i),r==s,
+{
+    split_line(t,i,b,l,r);
+    split_line(u,i,b,m,s);
+    let d=i<t.bodies@.len();
+    assert(d==(i<u.bodies@.len()));
+    split(key_at(t,i),key_at(u,i),if d {32u8} else {58u8},tail(t,i,r),tail(u,i,s));
+    assert(tag(t,i)==tag(u,i));
+    let k=tag(t,i).len() as int;
+    assert(ext_equal(tail(t,i,r).skip(k),interior(body_at(t,i))+(seq![32u8,36u8,59u8,10u8]+r)));
+    assert(ext_equal(tail(u,i,s).skip(k),interior(body_at(u,i))+(seq![32u8,36u8,59u8,10u8]+s)));
+    same_expression(body_at(t,i),body_at(u,i),r,s);
+}
+
+proof fn same_lines(t:Expected,u:Expected,i:int,b:Seq<u8>,j:int)
+    requires canonical_text(t),canonical_text(u),0<=i,
+        i<=t.bodies@.len()+t.rows@.len(),i<=u.bodies@.len()+u.rows@.len(),
+        lines(t,i,b),lines(u,i,b),
+    ensures t.bodies@.len()+t.rows@.len()==u.bodies@.len()+u.rows@.len(),
+        i<=j<t.bodies@.len()+t.rows@.len() ==> ({
+            &&& (j<t.bodies@.len())==(j<u.bodies@.len())
+            &&& key_at(t,j)==key_at(u,j) && body_at(t,j)==body_at(u,j)
+        }),
+    decreases t.bodies@.len()+t.rows@.len()-i,
+{
+    if i==t.bodies@.len()+t.rows@.len() {
+        assert(b.len()==0);
+        if i<u.bodies@.len()+u.rows@.len() {
+            let (m,s)=choose |m:Seq<u8>,s:Seq<u8>| #[trigger] line(u,i,b,m,s) && lines(u,i+1,s);
+            split_line(u,i,b,m,s);
+        }
+        return;
+    }
+    let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
+    split_line(t,i,b,l,r);
+    assert(i<u.bodies@.len()+u.rows@.len());
+    let (m,s)=choose |m:Seq<u8>,s:Seq<u8>| #[trigger] line(u,i,b,m,s) && lines(u,i+1,s);
+    same_line(t,u,i,b,l,m,r,s);
+    same_lines(t,u,i+1,r,j);
+}
+
+proof fn plain_at(t:Expected,i:int,j:int,b:Seq<u8>)
+    requires lines(t,i,b),0<=i<=j<t.bodies@.len()+t.rows@.len(),
+    ensures plain(body_at(t,j)),
+    decreases j-i,
+{
+    let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
+    if i<j {plain_at(t,i+1,j,r);}
+}
+
+pub proof fn checked_layout(t:Expected)
+    requires source(t),crate::file::expanded(t),
+    ensures canonical_text(t),
+{
+    names_clean(t);
+    crate::file::inspect_expansion(t);
+    let d=choose |d:Seq<crate::conversion::Definition>| #[trigger] crate::file::complete_library(t,d);
+    assert forall |i:int| 0<=i<t.bodies@.len() implies ({
+        let b=(#[trigger] t.bodies@[i]).0@;
+        restore(interior(b))==b
+    }) by {
+        assert(crate::file::definition_at(t,d,i));
+        let v=d[i];
+        plain_at(t,0,i,t.source.0@.skip(preamble().len() as int));
+        restore_expression(v.arena,t.names@,v.vars,v.root,t.bodies@[i].0@);
+    }
+    assert forall |i:int| 0<=i<t.rows@.len() implies ({
+        let b=(#[trigger] t.rows@[i]).0@;
+        restore(interior(b))==b
+    }) by {
+        assert(crate::file::conclusion(t,d,i));
+        let (a,h,e)=choose |a:Seq<App>,h:usize,e:usize| #[trigger] crate::file::conclusion_at(t,d,i,a,h,e);
+        plain_at(t,0,i+t.bodies@.len(),t.source.0@.skip(preamble().len() as int));
+        restore_expression(a,t.names@,0,e,t.rows@[i].0@);
+    }
+}
+
+// Slice addresses may differ. All names, labels, bodies, their order
+// and the premise are uniquely determined by the source bytes.
+pub proof fn same_text(t:Expected,u:Expected)
+    requires canonical_text(t),canonical_text(u),t.source.0@==u.source.0@,
+    ensures t.bodies@.len()==u.bodies@.len(),t.rows@.len()==u.rows@.len(),
+        t.names@.len()==u.names@.len(),t.labels@.len()==u.labels@.len(),t.hyp.0@==u.hyp.0@,
+        forall |i:int| 0<=i<t.names@.len() ==> (#[trigger] t.names@[i]).0@==u.names@[i].0@,
+        forall |i:int| 0<=i<t.bodies@.len() ==> (#[trigger] t.bodies@[i]).0@==u.bodies@[i].0@,
+        forall |i:int| 0<=i<t.rows@.len() ==> (#[trigger] t.rows@[i]).0@==u.rows@[i].0@,
+        forall |i:int| 0<=i<t.labels@.len() ==> (#[trigger] t.labels@[i]).0@==u.labels@[i].0@,
+{
+    let b=t.source.0@.skip(preamble().len() as int);
+    let n=t.bodies@.len() as int;
+    let m=u.bodies@.len() as int;
+    same_lines(t,u,0,b,n);
+    same_lines(t,u,0,b,m);
+    assert(n==m);
+    assert forall |i:int| 0<=i<t.names@.len() implies (#[trigger] t.names@[i]).0@==u.names@[i].0@ by {
+        if i>=3 {same_lines(t,u,0,b,i-3);}
+        else if i==0 {} else if i==1 {} else {assert(i==2);}
+    }
+    assert forall |i:int| 0<=i<n implies (#[trigger] t.bodies@[i]).0@==u.bodies@[i].0@ by {
+        same_lines(t,u,0,b,i);
+    }
+    assert forall |i:int| 0<=i<t.rows@.len() implies (#[trigger] t.rows@[i]).0@==u.rows@[i].0@ by {
+        same_lines(t,u,0,b,i+n);
+    }
+    assert forall |i:int| 0<=i<t.labels@.len() implies (#[trigger] t.labels@[i]).0@==u.labels@[i].0@ by {
+        same_lines(t,u,0,b,i+n);
+    }
+}
+
+// At the last fixed definition the source checker compares the exact
+// offset. Strip only the suffix after that offset before comparing files.
+spec fn prefix_lines(t:Expected,i:int,b:Seq<u8>)->bool
+    decreases 126-i,
+{
+    if i>=126 {b.len()==0}
+    else {exists |l:Seq<u8>,r:Seq<u8>| #[trigger] entry(t,i,b,l,r) && prefix_lines(t,i+1,r)}
+}
+
+proof fn cut_prefix(t:Expected,i:int,b:Seq<u8>)
+    requires canonical_text(t),0<=i<=125,lines(t,i,b),
+    ensures ({
+        let k=b.len()+GENESIS@.len()-t.source.0@.len();
+        &&& 0<=k<=b.len() && prefix_lines(t,i,b.take(k))
+    }),
+    decreases 125-i,
+{
+    let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
+    let k=b.len()+GENESIS@.len()-t.source.0@.len();
+    let a=r.len()+GENESIS@.len()-t.source.0@.len();
+    if i<125 {cut_prefix(t,i+1,r);}
+    else {assert(a==0 && prefix_lines(t,126,r.take(a)));}
+    let p=r.take(a);
+    assert(ext_equal(b.take(k),start(t,i)+(l+(seq![36u8,32u8]+(content(t,i)+(seq![32u8,36u8,59u8,10u8]+p))))));
+    assert(entry(t,i,b.take(k),l,p));
+    assert(exists |label:Seq<u8>,remaining:Seq<u8>|
+        #[trigger] entry(t,i,b.take(k),label,remaining) && prefix_lines(t,i+1,remaining));
+}
+
+proof fn fixed_part(t:Expected)
+    requires canonical_text(t),
+    ensures prefix_lines(t,0,GENESIS@.skip(preamble().len() as int)),
+{
+    let n=preamble().len() as int;
+    let b=t.source.0@.skip(n);
+    cut_prefix(t,0,b);
+    assert(ext_equal(b.take(GENESIS@.len()-n),t.source.0@.take(GENESIS@.len() as int).skip(n)));
+}
+
+proof fn same_prefix(t:Expected,u:Expected,i:int,b:Seq<u8>,j:int)
+    requires canonical_text(t),canonical_text(u),0<=i<=126,prefix_lines(t,i,b),prefix_lines(u,i,b),i<=j<126,
+    ensures t.names@[j+3].0@==u.names@[j+3].0@,t.bodies@[j].0@==u.bodies@[j].0@,
+    decreases 126-i,
+{
+    if i<126 {
+        let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] entry(t,i,b,l,r) && prefix_lines(t,i+1,r);
+        let (m,s)=choose |m:Seq<u8>,s:Seq<u8>| #[trigger] entry(u,i,b,m,s) && prefix_lines(u,i+1,s);
+        same_line(t,u,i,b,l,m,r,s);
+        if i<j {same_prefix(t,u,i+1,r,j);}
+    }
+}
+
+pub proof fn same_genesis(t:Expected,u:Expected)
+    requires canonical_text(t),canonical_text(u),
+    ensures t.names@.len()>=129,u.names@.len()>=129,t.bodies@.len()>=126,u.bodies@.len()>=126,
+        forall |i:int| 0<=i<129 ==> (#[trigger] t.names@[i]).0@==u.names@[i].0@,
+        forall |i:int| 0<=i<126 ==> (#[trigger] t.bodies@[i]).0@==u.bodies@[i].0@,
+{
+    fixed_part(t);
+    fixed_part(u);
+    let b=GENESIS@.skip(preamble().len() as int);
+    assert forall |i:int| 0<=i<129 implies (#[trigger] t.names@[i]).0@==u.names@[i].0@ by {
+        if i>=3 {
+            same_prefix(t,u,0,b,i-3);
+        }
+        else if i==0 {} else if i==1 {} else {assert(i==2);}
+    }
+    assert forall |i:int| 0<=i<126 implies (#[trigger] t.bodies@[i]).0@==u.bodies@[i].0@ by {
+        same_prefix(t,u,0,b,i);
+    }
+}
+
+// A receiver can consume the same suffix as the checker without supplying
+// an arena, a second Expected or a derivation of the selected statements.
+pub closed spec fn remaining(t:Expected,k:int,b:Seq<u8>)->bool {
+    lines(t,126+k,b)
+}
+
+proof fn after_prefix(t:Expected,i:int,b:Seq<u8>)
+    requires canonical_text(t),0<=i<=125,lines(t,i,b),
+    ensures ({
+        let k=b.len()+GENESIS@.len()-t.source.0@.len();
+        &&& 0<=k<=b.len() && lines(t,126,b.skip(k))
+    }),
+    decreases 125-i,
+{
+    let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
+    let k=b.len()+GENESIS@.len()-t.source.0@.len();
+    let a=r.len()+GENESIS@.len()-t.source.0@.len();
+    if i<125 {after_prefix(t,i+1,r);}
+    else {assert(a==0);assert(ext_equal(r.skip(a),r));}
+    assert(ext_equal(b.skip(k),r.skip(a)));
+}
+
+pub proof fn primitive_names(t:Expected)
+    requires canonical_text(t),
+    ensures t.names@.len()>=129,t.names@[0].0@==seq![111u8,107u8],
+        t.names@[1].0@==seq![98u8,97u8,100u8],t.names@[2].0@==seq![98u8,111u8,97u8,114u8,100u8],
+{
+    assert(ext_equal(OK@,seq![111u8,107u8]));
+    assert(ext_equal(BAD@,seq![98u8,97u8,100u8]));
+    assert(ext_equal(BOARD@,seq![98u8,111u8,97u8,114u8,100u8]));
+}
+
+pub proof fn begin_rows(t:Expected)
+    requires canonical_text(t),
+    ensures remaining(t,0,t.source.0@.skip(GENESIS@.len() as int)),
+        GENESIS@.len()<=t.source.0@.len(),
+{
+    let n=preamble().len() as int;
+    let b=t.source.0@.skip(n);
+    after_prefix(t,0,b);
+    assert(ext_equal(b.skip(GENESIS@.len()-n),t.source.0@.skip(GENESIS@.len() as int)));
+}
+
+pub open spec fn statement(name:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>)->Seq<u8> {
+    seq![116u8,104u8,101u8,111u8,114u8,101u8,109u8,32u8]+name
+        +seq![58u8,32u8,36u8,32u8]+hyp+seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]
+        +body+seq![32u8,36u8,59u8,10u8]
+}
+
+proof fn split_dollar(x:Seq<u8>,y:Seq<u8>,u:Seq<u8>,v:Seq<u8>)
+    requires free(x,36),free(y,36),x+(seq![32u8,36u8]+u)==y+(seq![32u8,36u8]+v),
+    ensures x==y,u==v,
+{
+    let sp=seq![32u8];
+    assert(free(x+sp,36) && free(y+sp,36));
+    assert(ext_equal(x+(seq![32u8,36u8]+u),(x+sp)+(seq![36u8]+u)));
+    assert(ext_equal(y+(seq![32u8,36u8]+v),(y+sp)+(seq![36u8]+v)));
+    split(x+sp,y+sp,36,u,v);
+    assert(ext_equal((x+sp).take(x.len() as int),x));
+    assert(ext_equal((y+sp).take(y.len() as int),y));
+}
+
+proof fn read_content(x:Seq<u8>,y:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>,r:Seq<u8>,rest:Seq<u8>)
+    requires free(x,36),free(y,36),free(hyp,36),free(body,36),
+        x+(seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]+(y+(seq![32u8,36u8,59u8,10u8]+r)))
+        ==hyp+(seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]+(body+(seq![32u8,36u8,59u8,10u8]+rest))),
+    ensures y==body,r==rest,
+{
+    let sep=seq![32u8,62u8,32u8,36u8,32u8];
+    let e=seq![59u8,10u8];
+    let u=sep+(y+(seq![32u8,36u8]+(e+r)));
+    let v=sep+(body+(seq![32u8,36u8]+(e+rest)));
+    assert(ext_equal(x+(seq![32u8,36u8]+u),
+        x+(seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]+(y+(seq![32u8,36u8,59u8,10u8]+r)))));
+    assert(ext_equal(hyp+(seq![32u8,36u8]+v),
+        hyp+(seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]+(body+(seq![32u8,36u8,59u8,10u8]+rest)))));
+    split_dollar(x,hyp,u,v);
+    assert(ext_equal(u.skip(5),y+(seq![32u8,36u8]+(e+r))));
+    assert(ext_equal(v.skip(5),body+(seq![32u8,36u8]+(e+rest))));
+    split_dollar(y,body,e+r,e+rest);
+    assert(ext_equal((e+r).skip(2),r));
+    assert(ext_equal((e+rest).skip(2),rest));
+}
+
+// A definition at this offset would start with 'd'. The initial 't'
+// therefore also excludes extra definitions before the very first row.
+pub proof fn read_statement(t:Expected,k:int,name:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>,rest:Seq<u8>)
+    requires canonical_text(t),0<=k<t.rows@.len(),k==0 || t.bodies@.len()==126,
+        remaining(t,k,statement(name,hyp,body)+rest),
+        forall |i:int| 0<=i<name.len() ==> #[trigger] name[i]!=58,
+        forall |i:int| 0<=i<hyp.len() ==> #[trigger] hyp[i]!=36,
+        forall |i:int| 0<=i<body.len() ==> #[trigger] body[i]!=36,
+        exists |j:int| 0<=j<body.len() && #[trigger] body[j]==32,
+    ensures t.bodies@.len()==126,t.labels@[k].0@==name,
+        t.rows@[k].0@==seq![40u8,32u8]+body+seq![32u8,41u8],
+        remaining(t,k+1,rest),
+{
+    let i=126+k;
+    let b=statement(name,hyp,body)+rest;
+    assert(lines(t,i,b));
+    let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
+    split_line(t,i,b,l,r);
+    assert(b[0]==116);
+    assert(t.bodies@.len()==126);
+    let x=interior(t.hyp.0@);
+    let y=interior(t.rows@[k].0@);
+    let sep=seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8];
+    let e=seq![32u8,36u8,59u8,10u8];
+    let a=seq![32u8,36u8,32u8]+(hyp+(sep+(body+(e+rest))));
+    assert(ext_equal(b.skip(8),name+(seq![58u8]+a)));
+    split(key_at(t,i),name,58,tail(t,i,r),a);
+    body_delimiter(t.hyp.0@);
+    body_delimiter(t.rows@[k].0@);
+    assert(ext_equal(tail(t,i,r).skip(3),x+(sep+(y+(e+r)))));
+    assert(ext_equal(a.skip(3),hyp+(sep+(body+(e+rest)))));
+    read_content(x,y,hyp,body,r,rest);
+    assert(spaced(body));
 }
 
 proof fn add_line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)
@@ -831,143 +1305,6 @@ proof fn add_line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)
         assert(exists |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r));
     }
 }
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> old(b).0@==decimal(x)+final(b).0@,
-))]
-pub(crate) fn number(b: &mut Cursor, x: u64) -> Check<()> {
-    let mut n = 0;
-    let mut v = 0u64;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant n<=b.0.len(),n>0 ==> b.0@.take(n as int)==decimal(v),n==0 ==> v==0,
-        decreases b.0.len()-n,
-    ))]
-    while n < b.0.len() {
-        let c = b.0[n];
-        if c < b'0' || c > b'9' {
-            break;
-        }
-        let d = (c - b'0') as u64;
-        if (v == 0 && n != 0) || v > (u64::MAX - d) / 10 {
-            return Err(MATCH);
-        }
-        let next = v * 10 + d;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            assert(next/10==v && next%10==d);
-            assert(ext_equal(b.0@.take(n+1),b.0@.take(n as int)+seq![c]));
-            assert(b.0@.take(n+1)==decimal(next));
-        }
-        v = next;
-        n += 1;
-    }
-    if n == 0 || v != x {
-        return Err(MATCH);
-    }
-    b.take(n)?;
-    #[cfg(verus_keep_ghost)]
-    proof! {assert(ext_equal(old(b).0@,decimal(x)+b.0@));}
-    Ok(())
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> old(b).0@==output(i,n)+final(b).0@,
-))]
-fn output_name(b: &mut Cursor, i: usize, n: Node) -> Check<()> {
-    eat(b, b"row")?;
-    number(b, i as u64)?;
-    eat(b, &[b'o', b'p'])?;
-    number(b, n.op)?;
-    eat(b, &[b'r', b'e', b'f'])?;
-    number(b, n.refs)?;
-    eat(b, &[b'x'])?;
-    number(b, n.x)?;
-    eat(b, &[b'y'])?;
-    number(b, n.y)?;
-    eat(b, &[b'z'])?;
-    number(b, n.z)?;
-    #[cfg(verus_keep_ghost)]
-    proof! {assert(ext_equal(old(b).0@,output(i,n)+b.0@));}
-    Ok(())
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> i<g.len() && k<3 && (g@[i as int].refs>>k)&1==1
-        && ({let n=g@[i as int]; let src=if k==0 {n.x} else if k==1 {n.y} else {n.z};
-            src<i && old(b).0@==link(i,k,src)+final(b).0@}),
-))]
-fn link_name(b: &mut Cursor, g: &[Node], i: usize, k: usize) -> Check<()> {
-    if i >= g.len() || k >= 3 || (g[i].refs >> k) & 1 != 1 {
-        return Err(MATCH);
-    }
-    let n = g[i];
-    let src = if k == 0 {
-        n.x
-    } else if k == 1 {
-        n.y
-    } else {
-        n.z
-    };
-    if src >= i as u64 {
-        return Err(MATCH);
-    }
-    eat(b, b"link")?;
-    number(b, i as u64)?;
-    eat(b, &[b's'])?;
-    number(b, k as u64)?;
-    eat(b, &[b'r'])?;
-    number(b, src)?;
-    #[cfg(verus_keep_ghost)]
-    proof! {assert(ext_equal(old(b).0@,link(i,k,src)+b.0@));}
-    Ok(())
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(v =>
-    ensures v==if sub {(a-y+0x10000000000000000)%0x10000000000000000}
-        else {(a+y)%0x10000000000000000},
-))]
-fn residue(a: u64, y: u64, sub: bool) -> u64 {
-    let s = word(a, y, sub);
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        if s.overflow {
-            if sub {assert(s.value==a-y+0x10000000000000000);}
-            else {assert(s.value==a+y-0x10000000000000000);}
-        }
-    }
-    s.value
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> ({
-        let v=if sub {(a-y+0x10000000000000000)%0x10000000000000000}
-            else {(a+y)%0x10000000000000000};
-        old(b).0@==calc(i,j,a,y,sub,v as u64)+final(b).0@
-    }),
-))]
-fn calc_name(b: &mut Cursor, i: usize, j: usize, a: u64, y: u64, sub: bool) -> Check<()> {
-    let v = residue(a, y, sub);
-    eat(b, b"calc")?;
-    number(b, i as u64)?;
-    eat(b, &[b'n'])?;
-    number(b, j as u64)?;
-    if sub {
-        eat(b, &[b's', b'u', b'b'])?;
-    } else {
-        eat(b, &[b'a', b'd', b'd'])?;
-    }
-    eat(b, &[b'x'])?;
-    number(b, a)?;
-    eat(b, &[b'y'])?;
-    number(b, y)?;
-    eat(b, &[b'v'])?;
-    number(b, v)?;
-    #[cfg(verus_keep_ghost)]
-    proof! {
-        assert(ext_equal(old(b).0@,calc(i,j,a,y,sub,v)+b.0@));
-    }
-    Ok(())
 }
 
 // Parentheses surrounding a whole application are internal to the target
@@ -1076,7 +1413,7 @@ fn distinct(s: &[u8], reserved: &[u8], prefix: bool) -> Check<()> {
     ensures r==letter(c),
 ))]
 fn is_letter(c: u8) -> bool {
-    (b'A' <= c && c <= b'Z') || (b'a' <= c && c <= b'z')
+    (b'A' <= c && c <= b'Z') || (b'a' <= c && c <= b'z') || c == b'_'
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1109,16 +1446,14 @@ fn check_identifier(s: &[u8]) -> Check<()> {
     if s[0] == b'b' && !another_letter {
         return Err(MATCH);
     }
+    distinct(s, b"_", false)?;
     distinct(s, &OK, false)?;
     distinct(s, &BAD, false)?;
     distinct(s, &BOARD, false)?;
     distinct(s, b"prop", false)?;
     distinct(s, b"bit", false)?;
     distinct(s, b"f", false)?;
-    distinct(s, b"t", false)?;
-    distinct(s, b"row", true)?;
-    distinct(s, b"link", true)?;
-    distinct(s, b"calc", true)
+    distinct(s, b"t", false)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -1245,7 +1580,7 @@ impl Expected<'_> {
         self.check_content(b, i)?;
         eat(b, &[b' ', b'$', b';', b'\n'])?;
         // Term 128 is the last fixed definition (three primitives precede it).
-        if i == 125 && self.source.0.len().checked_sub(b.0.len()) != Some(SELECTORS.len()) {
+        if i == 125 && self.source.0.len().checked_sub(b.0.len()) != Some(GENESIS.len()) {
             return Err(MATCH);
         }
         #[cfg(verus_keep_ghost)]
@@ -1255,36 +1590,40 @@ impl Expected<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> source(*self) && unique_names(self.names@) && fixed(*self)
-            && crate::board::generated(*self),
+            && unique_names(self.labels@),
     ))]
-    /// Supply term IDs in strict byte order of their names. The source stays in declaration order.
-    pub fn check_source(&self, order: &[usize]) -> Check<()> {
+    pub fn check_source(&self) -> Check<Vec<usize>> {
         let n = self.bodies.len();
-        if self.graph.is_empty()
-            || self.graph.len() > self.rows.len()
-            || self.aux.len() != self.rows.len() - self.graph.len()
-        {
+        if self.rows.is_empty() || self.rows.len() != self.labels.len() {
             return Err(MATCH);
         }
         if self.names.len() < 3 || n != self.names.len() - 3 || self.rows.len() > usize::MAX - n {
             return Err(MATCH);
         }
         let total = n + self.rows.len();
-        crate::witness::check(*self)?;
-        crate::board::check_generated(*self)?;
         if self.names.len() < 129 {
             return Err(MATCH);
         }
         let mut after = self.source;
-        eat(&mut after, SELECTORS)?;
+        eat(&mut after, GENESIS)?;
         #[cfg(verus_keep_ghost)]
         proof! {
-            assert(ext_equal(self.source.0@.take(SELECTORS@.len() as int),SELECTORS@));
+            assert(ext_equal(self.source.0@.take(GENESIS@.len() as int),GENESIS@));
             assert(fixed(*self));
         }
         let mut b = self.source;
         check_primitives(self.names)?;
-        check_order(self.names, order)?;
+        let ids = declarations(*self)?;
+        let mut k = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant k<=self.labels.len(),
+                forall |i:int| 0<=i<k ==> identifier(#[trigger] self.labels@[i].0@),
+            decreases self.labels.len()-k,
+        ))]
+        while k < self.labels.len() {
+            check_identifier(self.labels[k].0)?;
+            k += 1;
+        }
         let mut j = 3usize;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant 3<=j<=self.names@.len(),
@@ -1317,6 +1656,118 @@ impl Expected<'_> {
         if !b.0.is_empty() {
             return Err(MATCH);
         }
-        Ok(())
+        Ok(ids)
     }
+}
+
+// A bottom-up merge constructs a candidate order. Only check_order below
+// establishes uniqueness, including collisions between defs and theorems.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> unique_names(names@),
+))]
+fn order(names: &[Cursor]) -> Check<Vec<usize>> {
+    let mut ids = Vec::new();
+    let mut next = Vec::new();
+    let n = names.len();
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant ids.len()<=n, decreases n-ids.len(),
+    ))]
+    while ids.len() < n {
+        let id = ids.len();
+        ids.push(id);
+    }
+    let mut width = 1usize;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant width>0, n==names.len(), decreases n-width,
+    ))]
+    while width < n {
+        let mut start = 0;
+        next.clear();
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant start<=n, width>0, n==names.len(), decreases n-start,
+        ))]
+        while start < n {
+            let mid = start + core::cmp::min(width, n - start);
+            let end = mid + core::cmp::min(width, n - mid);
+            let mut i = start;
+            let mut j = mid;
+            #[cfg_attr(verus_keep_ghost, verus_spec(
+                invariant i<=mid<=j<=end, decreases (mid-i)+(end-j),
+            ))]
+            while i < mid || j < end {
+                let take_left = if i == mid {
+                    false
+                } else if j == end {
+                    true
+                } else {
+                    let a = *ids.get(i).ok_or(MATCH)?;
+                    let b = *ids.get(j).ok_or(MATCH)?;
+                    check_before(names.get(a).ok_or(MATCH)?.0, names.get(b).ok_or(MATCH)?.0).is_ok()
+                };
+                if take_left {
+                    next.push(*ids.get(i).ok_or(MATCH)?);
+                    i += 1;
+                } else {
+                    next.push(*ids.get(j).ok_or(MATCH)?);
+                    j += 1;
+                }
+            }
+            start = end;
+        }
+        let temp = ids;
+        ids = next;
+        next = temp;
+        width += core::cmp::min(width, n - width);
+    }
+    check_order(names, &ids)?;
+    Ok(ids)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> unique_names(t.names@ + t.labels@)
+        && unique_names(t.names@) && unique_names(t.labels@),
+))]
+fn declarations(t: Expected) -> Check<Vec<usize>> {
+    let mut names = Vec::new();
+    if t.names.len() > usize::MAX - t.labels.len() {
+        return Err(LIMIT);
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=t.names.len(),names@ == t.names@.take(i as int),
+        decreases t.names.len()-i,
+    ))]
+    while i < t.names.len() {
+        names.push(t.names[i]);
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(ext_equal(names@,t.names@.take(i+1)));}
+        i += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(names@,t.names@));}
+    let mut j = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant j<=t.labels.len(),names@ == t.names@+t.labels@.take(j as int),
+        decreases t.labels.len()-j,
+    ))]
+    while j < t.labels.len() {
+        names.push(t.labels[j]);
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(ext_equal(names@,t.names@+t.labels@.take(j+1)));}
+        j += 1;
+    }
+    let ids = order(&names)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(names@,t.names@+t.labels@));
+        assert forall |i:int,j:int| 0<=i<j<t.names@.len() implies
+            #[trigger] t.names@[i].0@!=#[trigger] t.names@[j].0@ by {
+                assert(names@[i].0@!=names@[j].0@);
+            }
+        assert forall |i:int,j:int| 0<=i<j<t.labels@.len() implies
+            #[trigger] t.labels@[i].0@!=#[trigger] t.labels@[j].0@ by {
+                assert(names@[t.names@.len()+i].0@!=names@[t.names@.len()+j].0@);
+            }
+    }
+    Ok(ids)
 }

@@ -1,54 +1,283 @@
+//! Omega64 MM0 profile. The caller supplies bytes and has no proof authority.
 #![no_std]
 #![forbid(unsafe_code)]
 #![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
-mod alu;
-mod board;
+extern crate alloc;
+use alloc::vec::Vec;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+pub mod columns;
 pub mod conversion;
-mod derivation;
 pub mod file;
-pub mod input;
 pub mod machine;
-mod proof;
 pub mod reader;
+pub mod reference;
 pub mod text;
 pub mod unify;
-mod witness;
-pub use alu::eval;
-pub use derivation::{binds, check_closed, valid_lane_inputs, Failure, Node, CLOSED};
-pub use proof::{verify, Goal, MAGIC};
+use reader::Cursor;
+use text::Expected;
+pub use text::GENESIS;
+use unify::{CAP, LIMIT, MATCH};
 
-pub const OPS: [&str; 33] = [
-    "pinch",
-    "coherence",
-    "transpose",
-    "count",
-    "zoom",
-    "eyes",
-    "step",
-    "hit",
-    "dot",
-    "spin",
-    "quot",
-    "rem",
-    "crt",
-    "tick",
-    "plane",
-    "cell",
-    "shell",
-    "conj",
-    "no11",
-    "shadow",
-    "meet",
-    "plus",
-    "times",
-    "minus",
-    "and",
-    "or",
-    "xor",
-    "shl",
-    "shr",
-    "div",
-    "mod",
-    "neg",
-    "mulq",
-];
+type Check<T> = Result<T, &'static str>;
+
+// The views below are candidates. check_source reconstructs all bytes, including
+// delimiters, declarations, signatures and each occurrence of the premise.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> final(src).0.len()<old(src).0.len(),
+))]
+fn until<'a>(src: &mut Cursor<'a>, delimiter: u8) -> Check<&'a [u8]> {
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=src.0.len(), decreases src.0.len()-i,
+    ))]
+    while i < src.0.len() && src.0[i] != delimiter {
+        i += 1;
+    }
+    let part = src.take(i)?;
+    src.take(1)?;
+    Ok(part)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> final(line).0.len()<old(line).0.len(),
+))]
+fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
+    until(line, b'$')?;
+    let expr = until(line, b'$')?;
+    if expr.len() < 3 || expr.len() > 16777216 {
+        return Err(MATCH);
+    }
+    let mut i = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 1<=i<expr.len(),decreases expr.len()-i,
+    ))]
+    while i < expr.len() - 1 && expr[i] != b' ' {
+        i += 1;
+    }
+    let atom = i == expr.len() - 1;
+    let mut data = Vec::new();
+    if !atom {
+        data.push(b'(');
+        data.push(b' ');
+    }
+    let mut j = 1;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 1<=j<expr.len(),decreases expr.len()-j,
+    ))]
+    while j < expr.len() - 1 {
+        data.push(expr[j]);
+        j += 1;
+    }
+    if !atom {
+        data.push(b' ');
+        data.push(b')');
+    }
+    Ok(data)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.len()==buffers.len(),
+))]
+fn views(buffers: &[Vec<u8>]) -> Vec<Cursor<'_>> {
+    let mut result = Vec::new();
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=buffers.len(),result.len()==i, decreases buffers.len()-i,
+    ))]
+    while i < buffers.len() {
+        result.push(Cursor(buffers[i].as_slice()));
+        i += 1;
+    }
+    result
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn suffix(name:Seq<u8>,ending:Seq<u8>)->Option<Seq<u8>> {
+    let n=name.len()-ending.len();
+    if n>=0 && name.skip(n)==ending {Some(name.take(n))} else {None}
+}
+
+// The outer option rejects an invalid prefix. The inner option holds a pending stem.
+pub open spec fn pairing(names:Seq<Cursor>)->Option<Option<Seq<u8>>>
+    decreases names.len(),
+{
+    let k=names.len() as int;
+    if k<=0 {Some(None)} else {
+        let last=names[k-1].0@;
+        let prev=pairing(names.take(k-1));
+        let w=suffix(last,b"_witness"@);
+        let s=suffix(last,b"_sound"@);
+        if prev.is_none(){None}
+        else if w.is_some(){
+            if prev.unwrap().is_none() && w.unwrap().len()>0 {Some(w)} else {None}
+        }else if s.is_some(){
+            if prev.unwrap()==s {Some(None)} else {None}
+        }else{prev}
+    }
+}
+pub open spec fn stem(p:Option<&[u8]>)->Option<Seq<u8>>{
+    if p.is_some(){Some(p.unwrap()@)}else{None}
+}
+
+pub open spec fn checked(target:Seq<u8>,mmb:Seq<u8>,n:usize)->bool{
+    exists |t:Expected| t.source.0@==target && t.rows@.len()==n
+        && #[trigger] file::accepted(mmb,t) && file::expanded(t)
+        && pairing(t.labels@)==Some(None)
+        && text::fixed(t) && text::unique_names(t.names@) && text::unique_names(t.labels@)
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    ensures final(labels)@.len()==old(labels)@.len()+1,
+        final(labels)@.take(old(labels)@.len() as int)==old(labels)@,
+        final(labels)@[old(labels)@.len() as int].0@==name@,
+))]
+fn push_label<'a>(labels: &mut Vec<Cursor<'a>>, name: &'a [u8]) {
+    labels.push(Cursor(name));
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(labels@.take(old(labels)@.len() as int),old(labels)@));}
+}
+
+/// Check the fixed MM0 prefix and every MM0B conversion. The returned count
+/// is the number of conditional theorems, not the number of program rows.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> genesis@==GENESIS@ && checked(target@,mmb@,r.unwrap())
+        && r.unwrap()>0 && target.len()<=16777216 && mmb.len()<=33554432,
+))]
+pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> {
+    if genesis.len() != GENESIS.len() || genesis != GENESIS.as_slice() {
+        return Err("GENESIS_MISMATCH");
+    }
+    if target.len() > 16777216 || mmb.len() > 33554432 {
+        return Err(LIMIT);
+    }
+    let mut prefix = Cursor(target);
+    text::eat(&mut prefix, GENESIS)?;
+    let mut src = Cursor(target);
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant 0<=i<=5,decreases 5-i))]
+    while i < 5 {
+        until(&mut src, b'\n')?;
+        i += 1;
+    }
+    let mut names = Vec::new();
+    names.push(Cursor(b"ok"));
+    names.push(Cursor(b"bad"));
+    names.push(Cursor(b"board"));
+    let mut labels = Vec::new();
+    let mut definitions = Vec::new();
+    let mut conclusions = Vec::new();
+    let mut premise = Vec::new();
+    let mut pending: Option<&[u8]> = None;
+    #[cfg(verus_keep_ghost)]
+    proof! {reveal_with_fuel(pairing,2);}
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant pairing(labels@)==Some(stem(pending)),
+        decreases src.0.len(),
+    ))]
+    while !src.0.is_empty() {
+        let mut line = Cursor(until(&mut src, b'\n')?);
+        let kind = until(&mut line, b' ')?;
+        if kind == b"def".as_slice() && labels.is_empty() {
+            names.push(Cursor(until(&mut line, b' ')?));
+            definitions.push(formula(&mut line)?);
+        } else if kind == b"theorem".as_slice() {
+            let name = until(&mut line, b':')?;
+            pending = pair(pending, strip(name, b"_witness"), strip(name, b"_sound"))?;
+            push_label(&mut labels, name);
+            #[cfg(verus_keep_ghost)]
+            proof! {assert(pairing(labels@)==Some(stem(pending)));}
+            let h = formula(&mut line)?;
+            if conclusions.is_empty() {
+                premise = h;
+            }
+            conclusions.push(formula(&mut line)?);
+        } else {
+            return Err(MATCH);
+        }
+    }
+    if pending.is_some() {
+        return Err("MISSING_WITNESS_PROOF");
+    }
+    let bodies = views(&definitions);
+    let rows = views(&conclusions);
+    if rows.is_empty() {
+        return Err(MATCH);
+    }
+    let t = Expected {
+        source: Cursor(target),
+        names: &names,
+        bodies: &bodies,
+        rows: &rows,
+        labels: &labels,
+        hyp: Cursor(&premise),
+    };
+    let mut work = alloc::vec![0usize; CAP];
+    file::verify(mmb, t, &mut work)?;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(checked(target@,mmb@,rows.len())); }
+    Ok(rows.len())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r == ext_equal(a@, b@),
+))]
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a == b
+}
+
+// Same suffix policy as omegamm0-core spec.rs, commit 35e5fedc.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r.is_some() == (name.len() >= suffix.len() && name@.skip(name.len() - suffix.len()) == suffix@),
+        r.is_some() ==> r.unwrap()@ == name@.take(name.len() - suffix.len()),
+))]
+fn strip<'a>(name: &'a [u8], suffix: &[u8]) -> Option<&'a [u8]> {
+    if name.len() < suffix.len() {
+        return None;
+    }
+    let (stem, end) = name.split_at(name.len() - suffix.len());
+    if same(end, suffix) {
+        Some(stem)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        witness.is_some() ==> (
+            r.is_ok() == (pending.is_none() && witness.unwrap().len() > 0)
+            && (r.is_ok() ==> r.unwrap() == witness)
+        ),
+        witness.is_none() && sound.is_some() ==> (
+            r.is_ok() == (pending.is_some() && pending.unwrap()@ == sound.unwrap()@)
+            && (r.is_ok() ==> r.unwrap().is_none())
+        ),
+        witness.is_none() && sound.is_none() ==> r == Ok::<Option<&[u8]>, &'static str>(pending),
+))]
+fn pair<'a>(
+    pending: Option<&'a [u8]>,
+    witness: Option<&'a [u8]>,
+    sound: Option<&[u8]>,
+) -> Check<Option<&'a [u8]>> {
+    if let Some(stem) = witness {
+        if stem.len() == 0 || pending.is_some() {
+            return Err("MISSING_WITNESS_PROOF");
+        }
+        return Ok(Some(stem));
+    }
+    if let Some(stem) = sound {
+        return match pending {
+            Some(expected) if same(expected, stem) => Ok(None),
+            _ => Err("MISSING_WITNESS_PROOF"),
+        };
+    }
+    Ok(pending)
+}

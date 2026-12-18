@@ -733,6 +733,28 @@
       }
     },
     {
+      "path": "spec/ARCHITECTURE.md",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": "spec/GENESIS_CONTRACT.md",
+      "owner": "host",
+      "surface": "documentation",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": "spec/judgments.md",
       "owner": "host",
       "surface": "documentation",
@@ -875,7 +897,7 @@
       }
     },
     {
-      "path": "crates/omega64mm0-core/src/alu.rs",
+      "path": "crates/omega64mm0-core/src/columns.rs",
       "owner": "omega-core",
       "surface": "product",
       "cost": "unmeasured",
@@ -962,65 +984,7 @@
       }
     },
     {
-      "path": "crates/omega64mm0-core/src/board.rs",
-      "owner": "omega-core",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:omega-certificate"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:rust-proof-policy-tests"
-        },
-        {
-          "kind": "runtime-input",
-          "to": "project:omega-core"
-        }
-      ],
-      "verification": {
-        "role": "program",
-        "roots": [
-          {
-            "path": "crates/omega64mm0-core/src/lib.rs",
-            "operation": "verify.omega-core"
-          }
-        ]
-      }
-    },
-    {
-      "path": "crates/omega64mm0-core/src/witness.rs",
-      "owner": "omega-core",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:omega-certificate"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:rust-proof-policy-tests"
-        },
-        {
-          "kind": "runtime-input",
-          "to": "project:omega-core"
-        }
-      ],
-      "verification": {
-        "role": "program",
-        "roots": [
-          {
-            "path": "crates/omega64mm0-core/src/lib.rs",
-            "operation": "verify.omega-core"
-          }
-        ]
-      }
-    },
-    {
-      "path": "crates/omega64mm0-core/src/input.rs",
+      "path": "crates/omega64mm0-core/src/reference.rs",
       "owner": "omega-core",
       "surface": "product",
       "cost": "unmeasured",
@@ -1165,64 +1129,6 @@
       }
     },
     {
-      "path": "crates/omega64mm0-core/src/derivation.rs",
-      "owner": "omega-core",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:omega-certificate"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:rust-proof-policy-tests"
-        },
-        {
-          "kind": "runtime-input",
-          "to": "project:omega-core"
-        }
-      ],
-      "verification": {
-        "role": "program",
-        "roots": [
-          {
-            "path": "crates/omega64mm0-core/src/lib.rs",
-            "operation": "verify.omega-core"
-          }
-        ]
-      }
-    },
-    {
-      "path": "crates/omega64mm0-core/src/proof.rs",
-      "owner": "omega-core",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:omega-certificate"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:rust-proof-policy-tests"
-        },
-        {
-          "kind": "runtime-input",
-          "to": "project:omega-core"
-        }
-      ],
-      "verification": {
-        "role": "program",
-        "roots": [
-          {
-            "path": "crates/omega64mm0-core/src/lib.rs",
-            "operation": "verify.omega-core"
-          }
-        ]
-      }
-    },
-    {
       "path": "crates/omega64mm0-core/tests/cases.rs",
       "owner": "omega-certificate",
       "surface": "test",
@@ -1235,62 +1141,6 @@
       ]
     },
     {
-      "path": "spec/selectors.mm0",
-      "owner": "omega-core",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:omega-certificate"
-        },
-        {
-          "kind": "runtime-input",
-          "to": "project:omega-core"
-        }
-      ]
-    },
-    {
-      "path": "crates/omega64mm0-cli/src/selector.rs",
-      "owner": "omega-core",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:omega-certificate"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:rust-proof-policy-tests"
-        },
-        {
-          "kind": "runtime-input",
-          "to": "project:omega-core"
-        }
-      ]
-    },
-    {
-      "path": "crates/omega64mm0-cli/src/mmb.rs",
-      "owner": "omega-core",
-      "surface": "product",
-      "cost": "unmeasured",
-      "edges": [
-        {
-          "kind": "test-execution",
-          "to": "test:omega-certificate"
-        },
-        {
-          "kind": "test-execution",
-          "to": "test:rust-proof-policy-tests"
-        },
-        {
-          "kind": "runtime-input",
-          "to": "project:omega-core"
-        }
-      ]
-    },
-    {
       "path": "spec/genesis.mm0",
       "owner": "omega-core",
       "surface": "product",
@@ -1299,11 +1149,27 @@
         {
           "kind": "test-execution",
           "to": "test:omega-certificate"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:omega-core"
         }
       ]
     },
     {
-      "path": "tests/example.goal",
+      "path": "tests/smoke.mm0",
+      "owner": "omega-certificate",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:omega-certificate"
+        }
+      ]
+    },
+    {
+      "path": "tests/smoke.mm1",
       "owner": "omega-certificate",
       "surface": "test",
       "cost": "unmeasured",
