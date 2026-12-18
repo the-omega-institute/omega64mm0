@@ -426,6 +426,15 @@ For (511,1,0) both operations must fail. For (0,0,1) and (0,0,0) the
 two steps give zero, but the guards and hit results differ. Verifying
 only an addition of zero cannot distinguish these paths.
 
+The [erased proof](../crates/omega64mm0-core/src/columns/division/lanes.rs)
+`lanes::from_pair` assumes the same checked target and proof, the
+same-build reference, a canonical layout and the two wired boards.
+It derives the input ranges, the equivalence between no accumulated
+borrow and all six sufficient lanes, and the result of every word.
+When all six lanes suffice, even a request for the hit bit requires
+every increment to fit. The proof recovers each output digit of step and the original
+four head bits. It gives no construction for an arbitrary valid source.
+
 The receiver must bind the selected calls, all intermediate wires,
 branch, exact slot occupancy and both labels to one checked layout.
 A conversion alone does not check the order of visits. Production

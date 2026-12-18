@@ -1,6 +1,8 @@
 //! Two checked boards for a restoring division. The receiver supplies the
 //! original request and wiring. The quotient and bounds are conclusions.
 use super::*;
+
+pub mod lanes;
 use crate::text::{clean_names, spells, read_application, read_leaf};
 use crate::machine::formed;
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
