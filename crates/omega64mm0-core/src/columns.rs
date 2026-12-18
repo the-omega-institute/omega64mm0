@@ -758,7 +758,8 @@ pub proof fn from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,k:int,x:
     crate::file::accepted_source(mmb,t);
     crate::text::checked_layout(t);
     crate::text::same_text(t,u);
-    let reference=choose |v:Expected| crate::text::canonical_text(v) && #[trigger] table_sources(v);
+    let reference=choose |v:Expected| crate::text::canonical_text(v) && #[trigger] table_sources(v)
+        && crate::reference::spelling(v);
     same_tables(t,reference);
     same_cells(t,u,r,0);
     assert(t.names@[2].0@==u.names@[2].0@);

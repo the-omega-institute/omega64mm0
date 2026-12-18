@@ -56,7 +56,10 @@ In the other direction, `from_checked` starts from the successful
 
 1. For a fixed version, [reference::check](../crates/omega64mm0-core/src/reference.rs)
    checks the two selectors and 40 arithmetic definitions against the
-   expected wires, then reuses the MM0 file checker on the same layout
+   expected wires. It checks all 16 combined names at slots 113 through
+   128 against the three binary digits of the inputs. The selected name
+   transfers to each canonical layout by `same_genesis`. It then reuses
+   the MM0 file checker on the same layout
    and its proof. Verus proves that success establishes `table_sources`
    and a canonical reference with the compiled genesis prefix.
    [The text proof](../crates/omega64mm0-core/src/text.rs) uses the checked

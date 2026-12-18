@@ -1200,6 +1200,16 @@ proof fn after_prefix(t:Expected,i:int,b:Seq<u8>)
     assert(ext_equal(b.skip(k),r.skip(a)));
 }
 
+pub proof fn primitive_names(t:Expected)
+    requires canonical_text(t),
+    ensures t.names@.len()>=129,t.names@[0].0@==seq![111u8,107u8],
+        t.names@[1].0@==seq![98u8,97u8,100u8],t.names@[2].0@==seq![98u8,111u8,97u8,114u8,100u8],
+{
+    assert(ext_equal(OK@,seq![111u8,107u8]));
+    assert(ext_equal(BAD@,seq![98u8,97u8,100u8]));
+    assert(ext_equal(BOARD@,seq![98u8,111u8,97u8,114u8,100u8]));
+}
+
 pub proof fn begin_rows(t:Expected)
     requires canonical_text(t),
     ensures remaining(t,0,t.source.0@.skip(GENESIS@.len() as int)),

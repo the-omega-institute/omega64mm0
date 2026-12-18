@@ -928,6 +928,15 @@ fn genesis_reference_checks_each_body_and_its_source() {
         hyp: Cursor(premise.as_bytes()),
     };
     assert_eq!(check(t, &proof), Ok(()));
+    for id in 113..129 {
+        let mut renamed = names.clone();
+        renamed[id] = Cursor(b"alt000");
+        assert_eq!(
+            check(Expected { names: &renamed, ..t }, &proof),
+            Err("ARITHMETIC_TABLE_MISMATCH"),
+            "name {id}"
+        );
+    }
     for i in (0..2).chain(86..126) {
         let mut bad = bodies.clone();
         // Each replacement is another well-formed expression of the same arity.
