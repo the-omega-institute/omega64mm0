@@ -162,7 +162,8 @@ target/release/omega64mm0-cli verify --genesis spec/genesis.mm0 --target target/
 mm0-c target/product.mmb < target/product.mm0
 ```
 
-Expect one conditional conversion. Switching `m111001 ok bad` to
+Expect three conditional conversions, one for the table and two for the
+6 times 7 instance. Switching the first `m111001 ok bad` to
 `m111001 bad ok` in the script must fail strict compilation.
 
 ### From columns to a product
@@ -188,6 +189,45 @@ above and every result bit. The existing receiver expects theorem lines
 immediately after genesis. This suffix still needs production binding,
 a machine-checked whole-word argument and a representation fitting the
 original 4,096-row resource limits. It cannot authorize a freeze.
+
+### Sharing identical applications
+
+The example uses the stem `row0op23ref0x6y7z0`. It encodes the original
+two literals, zero reference mask and zero unused slot. Require these
+bytes from the independent request. Both boards use low coordinates first.
+
+* Witness slot k applies `mUVACZD ok bad` to cell (k,k). Read Z as
+  result bit k. In this example the set bits are 1, 3 and 5, giving 42.
+* Sound slot `16*(k div 16) + 8*U + 4*V + 2*A + C` holds the same
+  application for all cells (k,i) with i > k needing that input in the
+  group. An unused slot must be the literal `ok`. A used slot must spell
+  its own four inputs exactly and carry one pair of output digits Z,D.
+
+The two conversions cover distinct obligations. Starting with a zero
+subtotal, visit all 64 stages in order. At the diagonal use the witness,
+then visit the higher columns in order using the sound slots. At every
+visit derive UVAC from the two original factors and earlier outputs,
+require the matching application and read Z,D from that occurrence.
+After the last stage of each group compare the visited slots with the
+occupied slots in both directions. This also catches unused extra claims.
+Sharing works because for fixed UVAC the column equation has exactly one
+pair Z,D. A missing lookup cannot use the literal `ok` as evidence.
+
+```text
+Original graph and checked prior results --> x,y --> UVAC for each visit
+                                                       |
+MM0 and MMB --> checked matching application ----------+--> read Z,D
+                 |                                         |-- route to next visits
+                 +-- bad equation --> reject               +-- diagonal Z --> result
+Missing entry, wrong slot, wrong reference or extra entry --> reject
+```
+
+For example, deleting the first `m110010` application on the sound board
+and leaving `ok` still permits a new conversion. That loses the input
+needed at (0,1). A receiver must reject the missing entry. Conversely a
+wrong Z can leave the slot index unchanged and must fail the MM0 check.
+This replay tests the conversions. The receiver obligations above remain
+separate from the pure kernel judgment.
 
 ## Resource and trust limits
 

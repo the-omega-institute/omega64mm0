@@ -16,7 +16,7 @@
 这项检查只说明每条结论按所给定义展开后与前提相符。程序是否对应原题、业务约束是否成立、
 Rust 是否保持程序语义，仍须逐项验证。
 
-[乘法列复验](spec/GENESIS_CONTRACT.md#multiplication-column-candidate)单独检查 16 种输入与各自 4 种候选输出。整字接线、生产采用和 4096 行预算仍待验证。
+[乘法列复验](spec/GENESIS_CONTRACT.md#multiplication-column-candidate)检查 16 种输入与各自 4 种候选输出，并核验 6×7 的两条转换。整字接线、生产采用和全域资源上界仍待验证。
 
 [创世契约](spec/GENESIS_CONTRACT.md) · [架构](spec/ARCHITECTURE.md) ·
 [33 条指令和双路 42 原验收](spec/judgments.md) ·
