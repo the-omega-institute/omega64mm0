@@ -147,6 +147,41 @@ computed carry. Only slot `2*Z+D` contains `f`. For example, `m111001`
 accepts 1 + 1*1 + 0 = 0 + 2*1. Reversing the two output bits selects
 `m111010`, which returns `t`.
 
+### Expansion of one slot
+
+For a filled slot start with `mUVACZD ok bad`. Expand only the head of
+the expression at each step. Each choice acts on the arguments of that
+particular application.
+
+```text
+mUVACZD --> meetUV --> low/high --> addA(U*V)C --> sumA(U*V)C
+         --> low/high --> carryA(U*V)C --> low/high --> ok or bad
+```
+
+Here `(U*V)` denotes the digit selected by `meetUV`. The
+[expansion proof](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7853657277)
+uses the same function to print definition bodies and unfold applications.
+The printed bodies match the 30 relevant genesis definitions and all 64
+product definitions. The eight successive trees have 11, 11, 5, 7, 7, 3,
+3 and 1 nodes before sharing. The final leaf must be `ok`. For the
+unused sound slots the literal `ok` needs no unfolding.
+
+The [MMB replay](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7853769498)
+compares each direct unfolding with the next tree. Reuse requires a
+completed conversion of the same expression to `ok` in this declaration.
+For example, changing the saved conversion at byte 45784 of the three-row
+fixture from reference 17 to 18 fails even though both are conversions.
+That check concerns the supplied proof. Checking the source references
+requires the target text as well.
+
+The 48 nodes count work in the unshared trees. The
+[binary size bound](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7853432132)
+of 28,363,527 bytes for 4096 rows requires the stated file layout, command
+counts and encoded widths. The replay observed these on one full file.
+Showing that the exporter meets them for every valid graph remains open.
+
+### Conversion fixtures
+
 The [statement](../tests/product.mm0) consumes all 64 cases in binary
 order. The 16 matching tuples use `ok bad`. The 48 mismatches use
 `bad ok` to check that they select the other argument. The
@@ -188,6 +223,12 @@ original source and raw references, all 2,080 positions, the connections
 above and every result bit. The existing receiver expects theorem lines
 immediately after genesis. The [mixed 4,096-row replay](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7852683390)
 reproduces its rejection at byte 25,993, the first byte of the suffix.
+The current [statement recovery proof](../crates/omega64mm0-core/src/text.rs#L1268)
+assumes the statement starts at that offset and derives 126 definitions.
+For this candidate the receiver must first bind the entire product suffix
+in order. It must recover the first statement after 190 definitions at
+byte 31,113. Skipping an arbitrary 5,120 bytes cannot establish which
+definitions the proof used.
 Exact production binding and the full resource bounds remain open.
 
 The [Lean 4.35.0 proof and replay](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7852504871)
