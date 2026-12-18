@@ -259,6 +259,18 @@ and its interfaces. Report that evidence separately from MM0 derivations.
 The compiler bootstraps from `.o64`. Never patch generated Rust or move
 Omega64 policy into Chrono Harness.
 
+### Stage delivery
+
+Define the stage outcome and its original acceptance criteria in the
+owning issue before implementation. Push intermediate commits to the
+stage's integration branch and validate the pinned changes locally.
+Keep failures and partial results on that branch. Open a merge PR for
+the complete stage only after the local evidence covers its agreed
+scope. Run the required CI for that candidate, merge the stage and
+verify the landed tree and actual consumers. Never turn a partial
+result into a completed stage by narrowing its scope. A stage merge
+does not authorize a kernel freeze or release.
+
 ### Frozen kernel
 
 Check [K5](https://github.com/the-omega-institute/omega64mm0/issues/10),
