@@ -264,8 +264,15 @@ proof fn column(w:Wiring,s:Seq<int>,k:int,i:int)
     assert(high(w.x as int,i)==2*high(w.x as int,i+1)+u);
     assert(high(w.subtotal[k] as int,i)==2*high(w.subtotal[k] as int,i+1)+a);
     assert(high(total(w,k),i)==2*high(total(w,k),i+1)+digit(total(w,k),i));
-    if v==0 { assert(selected(j)==0); }
-    else { assert(v==1 && selected(j)==u); }
+    assert(a+selected(j)+c==digit(total(w,k),i)+2*w.carry[k][i+1]);
+    let x=high(w.x as int,i);
+    let next=high(w.x as int,i+1);
+    if v==0 {
+        assert(selected(j)==0 && x*v==0 && next*v==0);
+    } else {
+        assert(v==1 && selected(j)==u && x*v==x && next*v==next);
+    }
+    assert(x*v==2*(next*v)+selected(j));
 }
 
 proof fn carry_sum(w:Wiring,s:Seq<int>,k:int,i:int)
