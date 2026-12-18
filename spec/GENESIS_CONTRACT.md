@@ -173,9 +173,18 @@ For the [canonical text](https://github.com/the-omega-institute/omega64mm0/issue
 either file determines the ordered multiplication graph given the same
 prefix and initial values. This includes both raw reference tags. A
 nonempty tail cannot encode that same graph. The [four empty slots](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854340832)
-bound the sound board body to 912 bytes. For at most 4,096 multiplication
-rows with the 25,993-byte prefix the bounds are 10,864,009 bytes for
-MM0 and 10,962,313 for MM1. These bounds apply to the specified renderer.
+bound the sound board body to 912 bytes. Each row number appears twice.
+Compared with four digits per number, rows 0 through 999 save
+`2 * (10 + 100 + 1000) = 2220` bytes across 4,096 rows.
+
+For up to 4,096 multiplication rows and the 25,993-byte prefix the
+[exact text bounds](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854472669)
+are 10,861,789 bytes for MM0 and 10,960,093 for MM1. The specified
+renderer reaches both bounds by repeating row 4 of the same example,
+`times 16020095195020047174 18076079143432273565 0`. Padding each
+source line with a comment to 128 bytes including LF also exercises
+the 524,288-byte input limit. The [generated Rust](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854486115)
+returned 4073561209690383854 on every row.
 
 The [MMB bound](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854292525)
 of 28,751,687 bytes requires the stated record layout and command limits.
