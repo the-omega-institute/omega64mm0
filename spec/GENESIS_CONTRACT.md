@@ -290,6 +290,38 @@ production binding. Valid input coverage by the compiler is separate.
 Use the six-conversion replay above with `division` in place of
 `inline` for the 24 conversions.
 
+## Euclidean clock with the same division entries
+
+The [MM0 statements](../tests/tick.mm0) and [MM1 script](../tests/tick.mm1)
+use two boards per row. Replay as for inline with `tick` in place of
+`inline`. The six source rows request 1, 1, 8, 92, 3 and 1 steps.
+
+```text
+tick 0 2 0
+tick 64 8 0
+tick 55 34 0
+tick 7540113804746346429 12200160415121876738 0
+tick $2 $3 0
+tick 18446744073709551615 1 0
+```
+
+Start at (a,b) = (x,y) with a zero counter. Require a first step.
+For each step guard b with the union entries and use the 64 restoring
+steps above with N = a and divisor b. Feed the final remainder R and
+the old b into (a,b) = (b,R). Use the add entries to increment the
+previous counter by one, starting with carry zero. Include the step
+producing R = 0. Require the next divisor at the end to be zero.
+For (55,34) the complete remainder sequence is 21,13,8,5,3,2,1,0.
+
+The sound board is the exact union of visited slots for these guards,
+subtractions and increments. Keep one copy of each distinct entry.
+The witness board reads the 64 sum bits of the last increment. A receiver
+must bind every step, the last increment, the original operands and
+references. In particular, the same set of table entries cannot reveal
+their order or multiplicity. The statement alone does not certify that
+the supplied sequence is the requested clock. Production binding and
+all-input generation remain open.
+
 ## Multiplication column candidate
 
 [Product definitions](product.mm0) extend the fixed prefix for the
