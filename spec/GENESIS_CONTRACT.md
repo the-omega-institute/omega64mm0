@@ -127,6 +127,54 @@ candidate word to that request. In particular, `meet` and `and` share
 one truth table and retain distinct source identities. The lemma does
 not by itself establish compiler emission or acceptance of these rows.
 
+## Inline multiplication with the fixed genesis
+
+The [three statements and their witnesses](../tests/inline.mm0) and
+[proof script](../tests/inline.mm1) start directly after definition 126.
+This candidate reuses `meet`, `add` and `sum`. The extended table below
+remains a separate comparison with a different statement boundary.
+
+Apply the [column recurrence](#from-columns-to-a-product) to all 2,080
+positions, including the diagonal. For each row, use one table across
+all 64 stages. In the sound board, slot `8*U + 4*V + 2*A + C` contains
+
+    ( meetUV ( addA0C ... ) ( addA1C ... ) )
+
+exactly when some position needs that input. In both additions place
+one `ok` at index `2*Z+D` and `bad` in the three other positions.
+The branch selected by `meetUV` checks `A + U*V + C = Z + 2*D`.
+Unused slots and slots 16 through 63 contain literal `ok`.
+
+At stage k, the witness uses `sumA(U*V)0` with the middle digit set
+to the selected factor bit product. Its two arguments put `ok` at the
+claimed result bit and `bad` at the other bit. The receiver must link
+this choice to the sound slot for column k, follow each carry and
+subtotal, and check exact slot coverage in both directions.
+
+```text
+times 6 7 0    -> row 0 -> 42
+times 7 6 0    -> row 1 -> 42
+times $0 3 0   -> row 2 -> 126 using row 0
+```
+
+Changing the last reference to `$1` leaves every value and the compiled
+proof bytes unchanged. The receiver must still reject it for this source.
+The [proof and counterexamples](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854074093)
+establish the word equality under the wiring conditions. The
+[production receiver](https://github.com/the-omega-institute/omega64mmX/issues/42#issuecomment-7854079372)
+still rejects the original first sound board at byte 27,644.
+Production binding and general resource bounds remain open.
+
+Replay the six conversions using the same tools as the smoke example.
+
+```sh
+cat spec/genesis.mm0 tests/inline.mm0 > target/inline.mm0
+cat spec/genesis.mm0 tests/inline.mm1 > target/inline.mm1
+mm0-rs compile -W -s target/inline.mm1 target/inline.mmb
+target/release/omega64mm0-cli verify --genesis spec/genesis.mm0 --target target/inline.mm0 --proof target/inline.mmb --require-witness
+mm0-c target/inline.mmb < target/inline.mm0
+```
+
 ## Multiplication column candidate
 
 [Product definitions](product.mm0) extend the fixed prefix for the
