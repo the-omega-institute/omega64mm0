@@ -5,6 +5,8 @@ use crate::file::{complete_library, conclusion_at};
 use crate::text::Expected;
 use vstd::prelude::*;
 
+pub mod inline_product;
+
 verus! {
 
 // Symbol numbers include the three primitive terms. Each declaration can

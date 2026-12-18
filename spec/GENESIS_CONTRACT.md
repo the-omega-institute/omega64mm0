@@ -169,6 +169,22 @@ The [proof and counterexamples](https://github.com/the-omega-institute/omega64mm
 establish the word equality under the wiring conditions. The
 [production receiver](https://github.com/the-omega-institute/omega64mmX/issues/42#issuecomment-7854079372)
 still rejects the original first sound board at byte 27,644.
+
+The [erased Verus proof](../crates/omega64mm0-core/src/columns/inline_product.rs)
+`from_pair` uses the success contract of `verify_strict`, the same-build
+reference check and a canonical layout of those target bytes. At row
+`r` it reads the witness at `2*r` and the sound board at `2*r+1` from
+one checked definition table. It derives each occupied slot equation
+from the selected branch. Carry cancellation over the 2,080 connected
+positions gives the low 64 product bits. The independently read witness
+word equals that result.
+
+The receiver must establish `pair` from the original request and the
+target. This includes both board encodings, the initial zeros, all
+intermediate links and exact slot coverage. The theorem does not bind
+the source operands, labels or raw references by itself. It proves a
+conditional result for accepted proofs and gives no exporter guarantee.
+
 For the [canonical text](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854292525),
 either file determines the ordered multiplication graph given the same
 prefix and initial values. This includes both raw reference tags. A
