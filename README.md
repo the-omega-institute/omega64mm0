@@ -20,7 +20,9 @@ The CLI reports eight conversions under a board of 64 ok bits. The examples
 cover 56 + 8, MAX + 1, 64 - 8 and 0 - 1, including carry and borrow.
 The [multiplication column replay](spec/GENESIS_CONTRACT.md#multiplication-column-candidate)
 checks all 64 local input and output combinations and two boards for
-6 times 7. Whole-word wiring and production adoption remain open.
+6 times 7. The [whole-word theorem](spec/GENESIS_CONTRACT.md#from-columns-to-a-product)
+covers every pair of 64-bit factors under the stated wiring conditions.
+The production receiver still rejects this candidate suffix.
 
 The CLI reads files
 and passes their bytes to [verify_strict](crates/omega64mm0-core/src/lib.rs).

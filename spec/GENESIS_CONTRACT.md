@@ -186,9 +186,28 @@ The local theorem does not enforce those conditions. For example, swapping
 select success. The receiver must check the chosen definitions, the
 original source and raw references, all 2,080 positions, the connections
 above and every result bit. The existing receiver expects theorem lines
-immediately after genesis. This suffix still needs production binding,
-a machine-checked whole-word argument and a representation fitting the
-original 4,096-row resource limits. It cannot authorize a freeze.
+immediately after genesis. The [mixed 4,096-row replay](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7852683390)
+reproduces its rejection at byte 25,993, the first byte of the suffix.
+Exact production binding and the full resource bounds remain open.
+
+The [Lean 4.35.0 proof and replay](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7852504871)
+give a whole-word result for this two-board contract. For every pair
+of 64-bit inputs and every proposed word, `characterization` proves
+that checked, correctly wired boards yielding the word exist exactly
+when it is the product modulo 2^64. The proof constructs the subtotals
+and carries and checks the final carry at index 64. `exact_occupancy`
+relates occupied slots to the bit masks used to select them.
+The local Boolean expansion theorem uses no axioms. The whole-word
+theorems use Lean's `propext`, `Classical.choice` and `Quot.sound`.
+
+Here `Boards.checked` means that each supplied application selects
+success. `Bound` expresses the wiring, including the exact set of
+occupied slots. Neither follows from the mere existence of an MMB file.
+The replay compares the bytes of 30 genesis definitions and all 64
+product definitions. The production receiver still has to establish
+both predicates from the same verified bytes and independent request.
+The existence proof does not establish that the compiler emits those
+bytes for every valid input.
 
 ### Sharing identical applications
 
