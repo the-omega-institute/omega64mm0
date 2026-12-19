@@ -330,7 +330,7 @@ proof fn recover(p:Path,s:Seq<int>)
     construct::recover_words(p.words,s);
     assert forall |h:int| 0<=h<132 implies #[trigger] follows(p,h) by {forced(p,s,h);}
     same_prefix(p,132);
-    assert(p.words =~= build(p.x,p.y,p.k,p.conjugate).words);
+    assert(ext_equal(p.words,build(p.x,p.y,p.k,p.conjugate).words));
 }
 
 pub open spec fn bodies(t:Expected,i:int,x:u64,y:u64,k:u64,c:bool)->bool {

@@ -170,7 +170,7 @@ proof fn recover(w:Seq<Word>,x:u64,y:u64,z:u64,s:Seq<int>)
     assert(w[4]==b[4] && w[5]==b[5] && w[6]==b[6]);
     assert(w[7]==b[7] && w[8]==b[8] && w[9]==b[9]);
     assert(w[10]==b[10] && w[11]==b[11] && w[12]==b[12] && w[13]==b[13]);
-    assert(w =~= seq![w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7],w[8],w[9],w[10],w[11],w[12],w[13]]);
+    assert(ext_equal(w,seq![w[0],w[1],w[2],w[3],w[4],w[5],w[6],w[7],w[8],w[9],w[10],w[11],w[12],w[13]]));
 }
 
 pub open spec fn bodies(t:Expected,i:int,x:u64,y:u64,z:u64)->bool {
