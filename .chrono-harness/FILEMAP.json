@@ -1317,6 +1317,14 @@
         {
           "kind": "runtime-input",
           "to": "file:tests/hamilton.mm1"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "file:tests/counts.mm0"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "file:tests/counts.mm1"
         }
       ]
     },
@@ -1453,7 +1461,31 @@
       ]
     },
     {
+      "path": "tests/counts.mm0",
+      "owner": "omega-certificate",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:omega-certificate"
+        }
+      ]
+    },
+    {
       "path": "tests/hamilton.mm1",
+      "owner": "omega-certificate",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:omega-certificate"
+        }
+      ]
+    },
+    {
+      "path": "tests/counts.mm1",
       "owner": "omega-certificate",
       "surface": "test",
       "cost": "unmeasured",
