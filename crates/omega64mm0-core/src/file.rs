@@ -295,6 +295,25 @@ spec fn body(s:Scan)->Seq<u8> {
     b.subrange(1+reader::width(b[0]),reader::operand(b))
 }
 
+// The proof section starts after the two sort declarations. Only count
+// tags inside each body, excluding declaration headers and the trailer.
+pub open spec fn stream_commands(b:Seq<u8>)->int
+    decreases b.len(),
+{
+    if b.len()<=5 {0} else {
+        let header=1+reader::width(b[0]);
+        let end=reader::operand(b);
+        if header<=end<=b.len() {
+            crate::unify::commands(b.subrange(header,end),end-header)
+                + stream_commands(b.skip(end))
+        } else {0}
+    }
+}
+
+pub open spec fn proof_commands(b:Seq<u8>)->int {
+    stream_commands(b.skip(reader::little(b.skip(24),4)+4))
+}
+
 spec fn evidence(s:Scan,i:usize,thm:bool,n:usize,u:Block,used:usize,out:Seq<usize>,spent:int)->bool {
     exists |st:State,e:usize,params:Seq<usize>|
         params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,thm,
@@ -332,27 +351,43 @@ spec fn done(s:Scan,nt:usize)->bool {
     &&& s.defs@.len()==nt && s.proj@.len()==nt
     &&& proof_bytes(s).len()==5 && zeros(proof_bytes(s))
 }
+// The amount passed to checks is the exact remaining charge, excluding
+// the terminal credit. Each row consumes its recorded portion.
 spec fn checks(s:Scan,i:usize,nt:usize,total:usize,fuel:usize)->bool
     decreases total-i,
 {
-    if i>=total {i==total && done(s,nt)}
+    if i>=total {i==total && fuel==0 && done(s,nt)}
     else {exists |t:Scan,n:usize,u:Block,used:usize,rest:usize|
         #[trigger] row(s,t,i,nt,total,n,u,used,fuel-rest) && checks(t,(i+1) as usize,nt,total,rest)}
 }
-pub closed spec fn accepted(b:Seq<u8>,target:Expected)->bool {
+spec fn remainder(s:Scan,i:usize,nt:usize,total:usize,fuel:usize,left:usize)->bool {
+    left<=fuel && checks(s,i,nt,total,(fuel-left) as usize)
+}
+
+pub closed spec fn settled(b:Seq<u8>,target:Expected,left:usize)->bool {
+    &&& left<=64*b.len()
+    &&& exact_charge(b,target,(64*b.len()-left) as usize)
+}
+
+spec fn exact_charge(b:Seq<u8>,target:Expected,charge:usize)->bool {
     let nt=target.names@.len() as usize;
     let nh=target.rows@.len() as usize;
     &&& crate::text::source(target)
     &&& target.bodies@.len()+3==nt
     &&& nt+nh<=usize::MAX
     &&& exists |s:Scan| s.target==target && layout(b,nt,nh,s.file) && s.defs@.len()==0 && s.proj@.len()==0
-        && #[trigger] checks(s,0,nt,(nt+nh) as usize,(64*b.len()) as usize)
+        && #[trigger] checks(s,0,nt,(nt+nh) as usize,charge)
+}
+
+pub closed spec fn accepted(b:Seq<u8>,target:Expected)->bool {
+    exists |left:usize| #[trigger] settled(b,target,left)
 }
 
 pub proof fn accepted_source(b:Seq<u8>,t:Expected)
     requires accepted(b,t),
     ensures crate::text::source(t),
 {
+    let left=choose |left:usize| #[trigger] settled(b,t,left);
 }
 
 proof fn start_scan(b:Seq<u8>,target:Expected,scan:Scan,nt:usize,nh:usize,total:usize)
@@ -360,15 +395,17 @@ proof fn start_scan(b:Seq<u8>,target:Expected,scan:Scan,nt:usize,nh:usize,total:
         scan.defs@.len()==0, scan.proj@.len()==0, crate::text::source(target),
         nt==target.names@.len(), nh==target.rows@.len(),
         target.bodies@.len()+3==nt, nt+nh==total,
-    ensures checks(scan,0,nt,total,(64*b.len()) as usize) ==> accepted(b,target),
+    ensures forall |left:usize| #[trigger] remainder(scan,0,nt,total,(64*b.len()) as usize,left)
+        ==> settled(b,target,left),
 {
-    if checks(scan,0,nt,total,(64*b.len()) as usize) {
+    assert forall |left:usize| #[trigger] remainder(scan,0,nt,total,(64*b.len()) as usize,left)
+        implies settled(b,target,left) by {
         assert(nt+nh<=usize::MAX);
         assert((target.names@.len() as usize)==nt && (target.rows@.len() as usize)==nh);
         assert((nt+nh) as usize==total);
         assert(exists |s:Scan| s.target==target && layout(b,nt,nh,s.file)
-            && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,total,(64*b.len()) as usize));
-        assert(accepted(b,target));
+            && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,total,(64*b.len()-left) as usize));
+        assert(exact_charge(b,target,(64*b.len()-left) as usize));
     }
 }
 
@@ -478,6 +515,142 @@ proof fn board_values(a:Seq<App>,d:Seq<Definition>,p:Seq<usize>,e:usize,h:usize)
     }
 }
 
+proof fn charge_row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize,spent:int)
+    requires row(s,t,i,nt,total,n,u,used,spent),
+        proof_bytes(t).len()>=5,
+    ensures proof_bytes(s).len()>5,
+        stream_commands(proof_bytes(s)) >= stream_commands(proof_bytes(t)) + if i<3 {0int} else {1int},
+        stream_commands(proof_bytes(s)) + (if i<3 {0int} else if i<nt {2int} else {65int})
+            <= spent + stream_commands(proof_bytes(t)),
+{
+    let p=proof_bytes(s);
+    let k=crate::unify::commands(body(s),body(s).len() as int);
+    assert(stream_commands(p)==k+stream_commands(proof_bytes(t)));
+    if i>=3 {
+        let thm=i>=nt;
+        let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
+            params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,thm,
+                params,slots(s.proj@,thm),t.proj@,e,used,spent)
+                && crate::text::corresponds(s.target,i,thm,st,e,n);
+        let matching=crate::unify::commands(u.body.0@,used as int);
+        let reduction=machine::reduction_cost(st,slots(s.proj@,thm),thm,e);
+        machine::paid_tags(body(s),thm,s.defs@,st,e,spent-matching-reduction);
+    }
+}
+
+// Each entry is the actual charge of one accepted row, in file order.
+spec fn charges(s:Scan,i:usize,nt:usize,total:usize,c:Seq<usize>)->bool
+    decreases total-i,
+{
+    if i>=total {i==total && c.len()==0 && done(s,nt)}
+    else {c.len()>0 && exists |t:Scan,n:usize,u:Block,used:usize|
+        #[trigger] row(s,t,i,nt,total,n,u,used,c[0] as int)
+        && charges(t,(i+1) as usize,nt,total,c.skip(1))}
+}
+
+proof fn prepend_charge(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize,
+    amount:usize,tail:Seq<usize>)
+    requires row(s,t,i,nt,total,n,u,used,amount as int),
+        charges(t,(i+1) as usize,nt,total,tail),
+    ensures charges(s,i,nt,total,seq![amount]+tail),
+        total_cost(seq![amount]+tail)==amount+total_cost(tail),
+{
+    let c=seq![amount]+tail;
+    assert(c.skip(1)=~=tail);
+    assert(row(s,t,i,nt,total,n,u,used,c[0] as int));
+    assert(charges(t,(i+1) as usize,nt,total,c.skip(1)));
+    assert(exists |next:Scan,k:usize,v:Block,j:usize|
+        #[trigger] row(s,next,i,nt,total,k,v,j,c[0] as int)
+        && charges(next,(i+1) as usize,nt,total,c.skip(1)));
+}
+
+pub open spec fn debit(c:Seq<usize>,budget:nat)->Option<nat>
+    decreases c.len(),
+{
+    if c.len()==0 {Some(budget)}
+    else if c[0]>budget {None}
+    else {debit(c.skip(1),(budget-c[0]) as nat)}
+}
+
+pub open spec fn total_cost(c:Seq<usize>)->nat
+    decreases c.len(),
+{
+    if c.len()==0 {0} else {c[0] as nat + total_cost(c.skip(1))}
+}
+
+pub proof fn threshold(c:Seq<usize>,budget:nat)
+    ensures debit(c,budget)==if budget<total_cost(c) {None}
+        else {Some((budget-total_cost(c)) as nat)},
+    decreases c.len(),
+{
+    if c.len()>0 && budget>=c[0] {
+        threshold(c.skip(1),(budget-c[0]) as nat);
+    }
+}
+
+pub closed spec fn recorded(b:Seq<u8>,target:Expected,c:Seq<usize>)->bool {
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    &&& crate::text::source(target)
+    &&& target.bodies@.len()+3==nt && nt+nh<=usize::MAX
+    &&& exists |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+        && s.defs@.len()==0 && s.proj@.len()==0
+        && #[trigger] charges(s,0,nt,(nt+nh) as usize,c)
+}
+
+proof fn charge_stream(s:Scan,i:usize,nt:usize,total:usize,charge:usize)
+    requires checks(s,i,nt,total,charge), 3<=nt<=total, i<=total,
+    ensures proof_bytes(s).len()>=5,
+        exists |c:Seq<usize>| #[trigger] charges(s,i,nt,total,c)
+            && c.len()==total-i && total_cost(c)==charge,
+        ({
+            let defs=if i<3 {nt-3} else if i<nt {nt-i} else {0int};
+            let theorems=if i<nt {total-nt} else {total-i};
+            let commands=stream_commands(proof_bytes(s));
+            &&& defs+theorems<=commands
+            &&& commands+2*defs+65*theorems<=charge
+        }),
+    decreases total-i,
+{
+    if i<total {
+        let (t,n,u,used,rest)=choose |t:Scan,n:usize,u:Block,used:usize,rest:usize|
+            #[trigger] row(s,t,i,nt,total,n,u,used,charge-rest) && checks(t,(i+1) as usize,nt,total,rest);
+        charge_stream(t,(i+1) as usize,nt,total,rest);
+        charge_row(s,t,i,nt,total,n,u,used,charge-rest);
+        let tail=choose |c:Seq<usize>| #[trigger] charges(t,(i+1) as usize,nt,total,c)
+            && c.len()==total-(i+1) && total_cost(c)==rest;
+        assert(rest<=charge);
+        prepend_charge(s,t,i,nt,total,n,u,used,(charge-rest) as usize,tail);
+        assert(total_cost(seq![(charge-rest) as usize]+tail)==charge);
+    } else {
+        assert(charges(s,i,nt,total,Seq::empty()));
+        assert(total_cost(Seq::empty())==charge);
+    }
+}
+
+pub proof fn account(b:Seq<u8>,target:Expected,left:usize)
+    requires settled(b,target,left),
+    ensures left<=64*b.len(),
+        exists |c:Seq<usize>| #[trigger] recorded(b,target,c)
+            && c.len()==target.names@.len()+target.rows@.len()
+            && total_cost(c)+left==64*b.len() && debit(c,64*b.len())==Some(left as nat),
+        target.bodies@.len()+target.rows@.len()<=proof_commands(b),
+        proof_commands(b)+2*target.bodies@.len()+65*target.rows@.len()+left<=64*b.len(),
+{
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    let charge=(64*b.len()-left) as usize;
+    let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+        && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,(nt+nh) as usize,charge);
+    assert(target.names.len()==nt && target.rows.len()==nh);
+    assert(64*b.len()<=usize::MAX);
+    charge_stream(s,0,nt,(nt+nh) as usize,charge);
+    let c=choose |c:Seq<usize>| #[trigger] charges(s,0,nt,(nt+nh) as usize,c)
+        && c.len()==nt+nh && total_cost(c)==charge;
+    assert(recorded(b,target,c));
+    threshold(c,64*b.len());
+}
+
 proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>,fuel:usize)
     requires checks(s,i,nt,total,fuel),crate::text::source(s.target),
         nt<=i<=total,nt==s.target.names@.len(),
@@ -557,25 +730,38 @@ proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition
 pub proof fn sound(b:Seq<u8>,target:Expected)
     requires accepted(b,target),
     ensures expanded(target),
+        exists |left:usize| #[trigger] settled(b,target,left),
+        target.bodies@.len()+target.rows@.len()<=proof_commands(b),
+        proof_commands(b)+2*target.bodies@.len()+65*target.rows@.len()<=64*b.len(),
         3*target.bodies@.len() + 66*target.rows@.len() <= 64*b.len(),
         48<=b.len()<=33554432,
 {
     let nt=target.names@.len() as usize;
     let nh=target.rows@.len() as usize;
     assert(target.names.len()==nt && target.rows.len()==nh);
+    let left=choose |left:usize| #[trigger] settled(b,target,left);
+    account(b,target,left);
+    let charge=(64*b.len()-left) as usize;
     let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
-        && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,(nt+nh) as usize,(64*b.len()) as usize);
+        && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,(nt+nh) as usize,charge);
     assert(64*b.len() <= usize::MAX);
-    expand_definitions(s,0,nt,(nt+nh) as usize,Seq::empty(),(64*b.len()) as usize);
+    expand_definitions(s,0,nt,(nt+nh) as usize,Seq::empty(),charge);
 }
 
 proof fn link(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize,fuel:usize,rest:usize)
-    requires row(s,t,i,nt,total,n,u,used,fuel-rest),
-    ensures checks(t,(i+1) as usize,nt,total,rest) ==> checks(s,i,nt,total,fuel),
+    requires row(s,t,i,nt,total,n,u,used,fuel-rest), rest<=fuel,
+    ensures forall |left:usize| #[trigger] remainder(t,(i+1) as usize,nt,total,rest,left)
+        ==> remainder(s,i,nt,total,fuel,left),
 {
-    if checks(t,(i+1) as usize,nt,total,rest) {
+    assert forall |left:usize| #[trigger] remainder(t,(i+1) as usize,nt,total,rest,left)
+        implies remainder(s,i,nt,total,fuel,left) by {
+        let charge=(fuel-left) as usize;
+        let tail=(rest-left) as usize;
+        assert(charge-tail==fuel-rest);
+        assert(row(s,t,i,nt,total,n,u,used,charge-tail));
+        assert(checks(t,(i+1) as usize,nt,total,tail));
         assert(exists |next:Scan,k:usize,v:Block,j:usize,r:usize|
-            #[trigger] row(s,next,i,nt,total,k,v,j,fuel-r) && checks(next,(i+1) as usize,nt,total,r));
+            #[trigger] row(s,next,i,nt,total,k,v,j,charge-r) && checks(next,(i+1) as usize,nt,total,r));
     }
 }
 }
@@ -584,7 +770,8 @@ impl<'a, 't> Scan<'a, 't> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
             r.is_ok() ==> i<total &&
-              (checks(*final(self),(i+1) as usize,nt,total,*final(fuel)) ==> checks(*old(self),i,nt,total,*old(fuel))),
+              (forall |left:usize| #[trigger] remainder(*final(self),(i+1) as usize,nt,total,*final(fuel),left)
+                ==> remainder(*old(self),i,nt,total,*old(fuel),left)),
     ))]
     fn next(
         &mut self,
@@ -701,6 +888,8 @@ impl<'a, 't> Scan<'a, 't> {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> accepted(bytes@,target) && expanded(target)
         && 48<=bytes.len() && target.bodies@.len()+3==target.names@.len()
+        && target.bodies@.len()+target.rows@.len()<=proof_commands(bytes@)
+        && proof_commands(bytes@)+2*target.bodies@.len()+65*target.rows@.len()<=64*bytes.len()
         && 3*target.bodies@.len() + 66*target.rows@.len() <= 64*bytes.len()
         && crate::text::fixed(target)
         && crate::text::unique_names(target.names@)
@@ -732,7 +921,9 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
     proof! {start_scan(bytes@,target,scan,nt,nh,total);}
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=total, checks(scan,i,nt,total,fuel) ==> accepted(bytes@,target),
+        invariant i<=total,
+            forall |left:usize| #[trigger] remainder(scan,i,nt,total,fuel,left)
+                ==> settled(bytes@,target,left),
         decreases total-i,
     ))]
     while i < total {
@@ -741,6 +932,11 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
     }
     scan.finish(nt)?;
     #[cfg(verus_keep_ghost)]
-    proof! {sound(bytes@,target);}
+    proof! {
+        assert(remainder(scan,i,nt,total,fuel,fuel));
+        assert(settled(bytes@,target,fuel));
+        assert(accepted(bytes@,target));
+        sound(bytes@,target);
+    }
     Ok(())
 }

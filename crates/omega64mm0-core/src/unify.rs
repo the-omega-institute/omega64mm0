@@ -88,6 +88,16 @@ pub open spec fn commands(b: Seq<u8>, used: int) -> int
     }
 }
 
+pub(crate) proof fn nonnegative(b:Seq<u8>,used:int)
+    ensures commands(b,used)>=0,
+    decreases used,
+{
+    if used>0 && b.len()>0 {
+        let n=1+width(b[0]);
+        if used>n {nonnegative(b.skip(n),used-n);}
+    }
+}
+
 // A declarative relation on the input prefix. A reference names a particular
 // allocation, not merely a term with an equal value.
 pub open spec fn accepts(a: Seq<App>, b: Seq<u8>, heap: Seq<usize>,

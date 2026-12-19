@@ -131,6 +131,7 @@ pub open spec fn bound(st:State,input:Seq<u8>,decl:Seq<u8>,defs:Seq<Cursor>,thm:
     let reduction=reduction_cost(st,oldp,thm,e);
     let matching=crate::unify::commands(decl,used as int);
     &&& 0<matching && matching+reduction<spent
+    &&& reduction >= if thm {64int} else {1int}
     &&& paid(input,thm,defs,st,e,spent-matching-reduction)
     &&& checked(input,thm,defs,st,e)
     &&& finished(st,thm,e)
@@ -262,6 +263,40 @@ pub open spec fn checked(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize) ->
 pub open spec fn paid(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize,spent:int) -> bool {
     exists |start:State| initial(start,if thm {0int} else {arity(defs.len() as usize)})
         && #[trigger] executes(start,b,thm,defs,z,e,spent)
+}
+
+// Only proof tags occur in the supplied body. An unfold can also spend
+// commands from a different byte stream, the saved definition.
+proof fn proof_tags(s:State,b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,spent:int)
+    requires executes(s,b,thm,d,z,e,spent),
+    ensures 1<=crate::unify::commands(b,b.len() as int)<=spent,
+    decreases b.len(),
+{
+    let n=1+crate::reader::width(b[0]);
+    let tail=b.skip(n);
+    if b[0]%64==0 {
+        assert(tail.len()==0);
+    } else {
+        let t=choose |t:State| #[trigger] transition(s,t,b,tail,thm,d,None)
+            && executes(t,tail,thm,d,z,e,spent-price(s,b,d));
+        proof_tags(t,tail,thm,d,z,e,spent-price(s,b,d));
+        if b[0]%64==0x1b && s.stack@.len()>=2 {
+            if let Need(x,_)=s.stack@.drop_last().last() {
+                let u=d[s.arena@[x as int].id as int].0@;
+                crate::unify::nonnegative(u,u.len() as int);
+            }
+        }
+        assert(price(s,b,d)>=1);
+    }
+}
+
+pub(crate) proof fn paid_tags(b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,spent:int)
+    requires paid(b,thm,d,z,e,spent),
+    ensures 1<=crate::unify::commands(b,b.len() as int)<=spent,
+{
+    let s=choose |s:State| initial(s,if thm {0int} else {arity(d.len() as usize)})
+        && #[trigger] executes(s,b,thm,d,z,e,spent);
+    proof_tags(s,b,thm,d,z,e,spent);
 }
 
 // Includes arguments never chosen by a projection.

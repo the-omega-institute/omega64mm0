@@ -785,11 +785,25 @@ is the sum through k inclusive. At or above it, reduction reports
 reports `Limit` with no steps left. These statements concern the
 board reduction after proof execution and unification.
 
-Thus a file with D definitions and T theorems must satisfy
-`3*D + 66*T <= 64*proof_bytes`. The public checker uses D >= 126
-from the fixed prefix. This necessary condition alone cannot establish
-acceptance. It bounds work charged to the counter. Parsing, allocation,
-I/O and elapsed time have separate costs.
+For an accepted file let P count the proof commands in the declaration
+bodies, D the definitions and T the theorems. The public
+[`proof_commands`](../crates/omega64mm0-core/src/file.rs) starts after
+the two sort records. It skips the declaration headers and the five
+trailing zero bytes. It counts each body terminator. Then
+`D + T <= P` and `P + 2*D + 65*T <= 64*proof_bytes`. This includes
+at least one unification command per declaration and a lower bound on
+reduction. It implies the original `3*D + 66*T <= 64*proof_bytes`.
+The public checker uses D >= 126 from the fixed prefix.
+
+For the same MM0 and MMB, `file::sound` gives a final balance and
+`file::account` gives an ordered sequence of charges including the
+three initial zeroes. Each entry comes from a checked declaration.
+Their sum plus that balance equals the initial allowance. For this
+sequence, `file::threshold` proves that successive debits finish exactly
+when the starting budget covers their sum. This theorem concerns the
+recorded debits of a successful check. It gives no converse for running
+the entire verifier on arbitrary bytes or with a different resource
+policy. Parsing, allocation, I/O and elapsed time have separate costs.
 
 Failure to obtain a successful judgment leaves the claim unproved.
 These limits do not establish
