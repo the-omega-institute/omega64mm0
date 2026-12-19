@@ -125,9 +125,13 @@ pub open spec fn reduction_cost(st:State,p:Seq<usize>,thm:bool,e:usize)->int {
 }
 
 pub open spec fn bound(st:State,input:Seq<u8>,decl:Seq<u8>,defs:Seq<Cursor>,thm:bool,
-    params:Seq<usize>,oldp:Seq<usize>,newp:Seq<usize>,e:usize,used:usize)->bool {
+    params:Seq<usize>,oldp:Seq<usize>,newp:Seq<usize>,e:usize,used:usize,spent:int)->bool {
     let id=defs.len() as int;
     let a=st.arena@;
+    let reduction=reduction_cost(st,oldp,thm,e);
+    let matching=crate::unify::commands(decl,used as int);
+    &&& 0<matching && matching+reduction<spent
+    &&& paid(input,thm,defs,st,e,spent-matching-reduction)
     &&& checked(input,thm,defs,st,e)
     &&& finished(st,thm,e)
     &&& 0<used<=decl.len()
@@ -158,7 +162,7 @@ impl State {
             r.is_ok() ==> *final(fuel) + (if thm {66int} else {3int}) <= *old(fuel),
             r.is_ok() ==> fresh(*old(self)) && *final(fuel)<*old(fuel)
                 && bound(*final(self),input.0@,decl.0@,defs@,thm,params@,
-                     old(projections)@,final(projections)@,r.unwrap().0,r.unwrap().1),
+                     old(projections)@,final(projections)@,r.unwrap().0,r.unwrap().1,*old(fuel)-*final(fuel)),
     ))]
     pub fn bind(
         &mut self,
@@ -218,23 +222,46 @@ impl State {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+// Unfold (0x1b) matches the saved definition before replacing the goal.
+// The definition comes from the left side of the pending conversion.
+pub open spec fn extra(s:State,op:usize,defs:Seq<Cursor>)->int {
+    if op==0x1b && s.stack@.len()>=2 {
+        match s.stack@.drop_last().last() {
+            Need(x,_) => {
+                let id=s.arena@[x as int].id;
+                let d=defs[id as int].0@;
+                crate::unify::commands(d,d.len() as int)
+            },
+            _=>0,
+        }
+    } else {0}
+}
+
+pub open spec fn price(s:State,b:Seq<u8>,defs:Seq<Cursor>)->int {
+    1+extra(s,(b[0]%64) as usize,defs)
+}
+
 // The suffix is determined by the actual command bytes. Every nonterminal
 // step has to establish the starting state of its successor.
-pub open spec fn executes(s:State,b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize) -> bool
+pub open spec fn executes(s:State,b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize,spent:int) -> bool
     decreases b.len(),
 {
     if !crate::reader::canonical(b) {false}
-    else if b[0]%64==0 {transition(s,z,b,seq![],thm,defs,Some(e))}
+    else if b[0]%64==0 {spent==1 && transition(s,z,b,seq![],thm,defs,Some(e))}
     else {
         let tail=b.skip(1+crate::reader::width(b[0]));
         exists |next:State| #[trigger] transition(s,next,b,tail,thm,defs,None)
-            && executes(next,tail,thm,defs,z,e)
+            && executes(next,tail,thm,defs,z,e,spent-price(s,b,defs))
     }
 }
 
 pub open spec fn checked(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize) -> bool {
+    exists |spent:int| #[trigger] paid(b,thm,defs,z,e,spent)
+}
+
+pub open spec fn paid(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize,spent:int) -> bool {
     exists |start:State| initial(start,if thm {0int} else {arity(defs.len() as usize)})
-        && #[trigger] executes(start,b,thm,defs,z,e)
+        && #[trigger] executes(start,b,thm,defs,z,e,spent)
 }
 
 // Includes arguments never chosen by a projection.
@@ -283,20 +310,20 @@ proof fn application_shape(s:State,t:State,n:usize,prior:usize,save:bool,vars:in
     }
 }
 
-proof fn execution_shape(s:State,b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,v:int)
-    requires formed(s.arena@,d.len() as int,v),executes(s,b,thm,d,z,e),d.len()<=usize::MAX,
+proof fn execution_shape(s:State,b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,v:int,spent:int)
+    requires formed(s.arena@,d.len() as int,v),executes(s,b,thm,d,z,e,spent),d.len()<=usize::MAX,
     ensures formed(z.arena@,d.len() as int,v),
     decreases b.len(),
 {
     if b[0]%64!=0 {
         let tail=b.skip(1+crate::reader::width(b[0]));
         let t=choose |t:State| #[trigger] transition(s,t,b,tail,thm,d,None)
-            && executes(t,tail,thm,d,z,e);
+            && executes(t,tail,thm,d,z,e,spent-price(s,b,d));
         let op=b[0]%64;
         if op==0x10 || op==0x11 {
             application_shape(s,t,crate::reader::operand(b) as usize,d.len() as usize,op==0x11,v);
         }
-        execution_shape(t,tail,thm,d,z,e,v);
+        execution_shape(t,tail,thm,d,z,e,v,spent-price(s,b,d));
     }
 }
 
@@ -305,21 +332,22 @@ pub(crate) proof fn checked_shape(b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usi
     ensures formed(z.arena@,d.len() as int,if thm {0int} else {arity(d.len() as usize)}),
 {
     let v=if thm {0int} else {arity(d.len() as usize)};
-    let s=choose |s:State| initial(s,v) && #[trigger] executes(s,b,thm,d,z,e);
+    let spent=choose |spent:int| #[trigger] paid(b,thm,d,z,e,spent);
+    let s=choose |s:State| initial(s,v) && #[trigger] executes(s,b,thm,d,z,e,spent);
     assert(initial(s,v));
-    execution_shape(s,b,thm,d,z,e,v);
+    execution_shape(s,b,thm,d,z,e,v,spent);
 }
 
 proof fn prepend(s:State,next:State,b:Seq<u8>,rest:Seq<u8>,thm:bool,defs:Seq<Cursor>)
     requires transition(s,next,b,rest,thm,defs,None),
-    ensures forall |z:State,e:usize| #[trigger] executes(next,rest,thm,defs,z,e)
-        ==> executes(s,b,thm,defs,z,e),
+    ensures forall |z:State,e:usize,c:int| #[trigger] executes(next,rest,thm,defs,z,e,c)
+        ==> executes(s,b,thm,defs,z,e,c+price(s,b,defs)),
 {
     assert(b[0]%64!=0);
-    assert forall |z:State,e:usize| #[trigger] executes(next,rest,thm,defs,z,e)
-        implies executes(s,b,thm,defs,z,e) by {
+    assert forall |z:State,e:usize,c:int| #[trigger] executes(next,rest,thm,defs,z,e,c)
+        implies executes(s,b,thm,defs,z,e,c+price(s,b,defs)) by {
         assert(exists |t:State| #[trigger] transition(s,t,b,rest,thm,defs,None)
-            && executes(t,rest,thm,defs,z,e));
+            && executes(t,rest,thm,defs,z,e,c));
     }
 }
 }
@@ -329,6 +357,7 @@ impl State {
         ensures *final(fuel)<=*old(fuel),
             r.is_ok() ==> fresh(*old(self)) && *final(fuel)<*old(fuel)
                 && checked(input.0@,thm,defs@,*final(self),r.unwrap())
+                && paid(input.0@,thm,defs@,*final(self),r.unwrap(),*old(fuel)-*final(fuel))
                 && finished(*final(self),thm,r.unwrap()),
     ))]
     pub fn execute(
@@ -343,12 +372,14 @@ impl State {
         let mut p = input;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant *fuel<=*old(fuel), fresh(*old(self)),
-                forall |z:State,e:usize| #[trigger] executes(*self,p.0@,thm,defs@,z,e)
-                    ==> checked(input.0@,thm,defs@,z,e),
+                forall |z:State,e:usize,c:int| #[trigger] executes(*self,p.0@,thm,defs@,z,e,c)
+                    ==> paid(input.0@,thm,defs@,z,e,c+*old(fuel)-*fuel),
             decreases *fuel,
         ))]
         loop {
             if let Some(e) = self.step(&mut p, defs, thm, fuel, work)? {
+                #[cfg(verus_keep_ghost)]
+                proof! { assert(paid(input.0@,thm,defs@,*self,e,*old(fuel)-*fuel)); }
                 return Ok(e);
             }
         }
@@ -402,12 +433,13 @@ impl State {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
+            r.is_ok() ==> *final(fuel)+price(*old(self),old(p).0@,defs@)==*old(fuel),
             r.is_ok() ==> *final(fuel)<*old(fuel) &&
                 transition(*old(self),*final(self),old(p).0@,final(p).0@,thm,defs@,r.unwrap()),
             r.is_ok() ==> match r.unwrap() {
-                None=>forall |z:State,e:usize| #[trigger] executes(*final(self),final(p).0@,thm,defs@,z,e)
-                    ==> executes(*old(self),old(p).0@,thm,defs@,z,e),
-                Some(e)=>executes(*old(self),old(p).0@,thm,defs@,*final(self),e)
+                None=>forall |z:State,e:usize,c:int| #[trigger] executes(*final(self),final(p).0@,thm,defs@,z,e,c)
+                    ==> executes(*old(self),old(p).0@,thm,defs@,z,e,c+*old(fuel)-*final(fuel)),
+                Some(e)=>executes(*old(self),old(p).0@,thm,defs@,*final(self),e,*old(fuel)-*final(fuel))
             },
     ))]
     pub fn step(
@@ -436,7 +468,7 @@ impl State {
             proof! {
                 assert(ext_equal(p.0@,seq![]));
                 assert(transition(*old(self),*self,old(p).0@,seq![],thm,defs@,Some(e)));
-                assert(executes(*old(self),old(p).0@,thm,defs@,*self,e));
+                assert(executes(*old(self),old(p).0@,thm,defs@,*self,e,1));
             }
             return Ok(Some(e));
         }
@@ -604,6 +636,7 @@ impl State {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
+            r.is_ok() ==> *final(fuel)+extra(*old(self),op,defs@)==*old(fuel),
             r.is_ok() ==> changed(*old(self),*final(self),op,n,thm,defs@),
     ))]
     fn change(

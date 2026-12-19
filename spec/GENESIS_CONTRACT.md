@@ -763,8 +763,15 @@ the proof work counter to 64 times the proof length in bytes.
 
 For each accepted declaration, the next declaration starts with the
 remaining counter. The first three primitives use no proof commands.
-Every other declaration spends at least one step executing the proof
-and one unifying it. Reduction charges exactly one step per visited
+For each other successful declaration, the counter decreases by the
+sum of the proof commands, the unification commands for every unfolded
+definition, the unification commands in the consumed declaration prefix,
+and the reduction cost. Command counts include the terminator. Operands
+share their command's step, independent of their byte width. For example,
+unfolding a definition consisting of a parameter reference and an end
+command costs three steps including the unfold itself.
+
+Reduction charges exactly one step per visited
 node including the leaf. Each definition follows one path. Each theorem
 follows 64 paths, charging shared nodes on each visit. For example, 64
 paths of length two consume exactly 128 reduction steps. A budget of

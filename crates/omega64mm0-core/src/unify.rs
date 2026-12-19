@@ -76,6 +76,18 @@ struct Ends {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+// Count command tags in the consumed prefix, including the terminator.
+// A multi-byte operand belongs to the same command as its tag.
+pub open spec fn commands(b: Seq<u8>, used: int) -> int
+    decreases used,
+{
+    if used<=0 || b.len()==0 {0} else {
+        let n=1+width(b[0]);
+        if used<n {0} else if used==n {1}
+        else {1+commands(b.skip(n),used-n)}
+    }
+}
+
 // A declarative relation on the input prefix. A reference names a particular
 // allocation, not merely a term with an equal value.
 pub open spec fn accepts(a: Seq<App>, b: Seq<u8>, heap: Seq<usize>,
@@ -173,7 +185,8 @@ pub(crate) fn prepend(
     ensures r.is_ok() ==> {
         let b=old(input).0@;
         let n=b.len()-final(input).0@.len();
-        &&& n>0
+        &&& n==1+width(b[0]) && b.len()>0 && n>0
+        &&& final(input).0@==b.skip(n)
         &&& match r.unwrap() {
             None => pending(arena@,b,old(work)@,s,n),
             Some(t) => t.heap <= t.first <= final(work).len()
@@ -257,6 +270,7 @@ fn step(arena: &[App], input: &mut Cursor, work: &mut [usize], s: Ends) -> Check
 // with exactly the supplied parameters and one pending allocation.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures *final(fuel) <= *old(fuel),
+        r.is_ok() ==> *final(fuel)+commands(input.0@,r.unwrap() as int)==*old(fuel),
         r.is_ok() ==> 0 < r.unwrap() <= input.0@.len()
             && *final(fuel) < *old(fuel)
             && accepts(arena@,input.0@,params@,seq![root],hyp,r.unwrap() as int),
@@ -300,6 +314,9 @@ pub fn unify(
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant s.heap<=s.first<=work.len(),
             u.0.len()<=input.0.len(), *fuel<=*old(fuel),
+            forall |k:int| 0<k<=u.0.len() ==>
+                *old(fuel)+ (#[trigger] commands(u.0@,k)) ==
+                *fuel+commands(input.0@,k+input.0.len()-u.0.len()),
             forall |k:int| #[trigger] pending(arena@,u.0@,work@,s,k)
                 ==> accepts(arena@,input.0@,params@,seq![root],hyp,k+input.0.len()-u.0.len()),
         decreases *fuel,
@@ -309,9 +326,26 @@ pub fn unify(
             return Err(LIMIT);
         }
         *fuel -= 1;
+        #[cfg(verus_keep_ghost)]
+        let previous = u;
         match step(arena, &mut u, work, s)? {
-            None => return Ok(input.0.len() - u.0.len()),
+            None => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    assert(commands(previous.0@,previous.0.len()-u.0.len())==1);
+                }
+                return Ok(input.0.len() - u.0.len());
+            }
             Some(t) => s = t,
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall |k:int| 0<k<=u.0.len() implies
+                *old(fuel)+ (#[trigger] commands(u.0@,k)) ==
+                *fuel+commands(input.0@,k+input.0.len()-u.0.len()) by {
+                let n=previous.0.len()-u.0.len();
+                assert(commands(previous.0@,n+k)==1+commands(u.0@,k));
+            }
         }
     }
 }

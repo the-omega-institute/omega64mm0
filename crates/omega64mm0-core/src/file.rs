@@ -298,9 +298,8 @@ spec fn body(s:Scan)->Seq<u8> {
 spec fn evidence(s:Scan,i:usize,thm:bool,n:usize,u:Block,used:usize,out:Seq<usize>,spent:int)->bool {
     exists |st:State,e:usize,params:Seq<usize>|
         params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,thm,
-            params,slots(s.proj@,thm),out,e,used)
+            params,slots(s.proj@,thm),out,e,used,spent)
             && crate::text::corresponds(s.target,i,thm,st,e,n)
-            && 2 + machine::reduction_cost(st,slots(s.proj@,thm),thm,e) <= spent
 }
 
 spec fn row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize,spent:int)->bool {
@@ -493,9 +492,8 @@ proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>,f
         assert(evidence(s,i,true,n,u,used,t.proj@,fuel-rest));
         let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
             params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,true,
-                params,slots(s.proj@,true),t.proj@,e,used)
-                && crate::text::corresponds(s.target,i,true,st,e,n)
-                && 2 + machine::reduction_cost(st,slots(s.proj@,true),true,e) <= fuel-rest;
+                params,slots(s.proj@,true),t.proj@,e,used,fuel-rest)
+                && crate::text::corresponds(s.target,i,true,st,e,n);
         machine::checked_shape(body(s),true,s.defs@,st,e);
         crate::text::result_spelling(s.target,i,true,st,e,n);
         crate::text::premise_shape(s.target,i,st,e);
@@ -533,9 +531,8 @@ proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition
         assert(evidence(s,i,false,n,u,used,t.proj@,fuel-rest));
         let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
             params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,false,
-                params,slots(s.proj@,false),t.proj@,e,used)
-                && crate::text::corresponds(s.target,i,false,st,e,n)
-                && 2 + machine::reduction_cost(st,slots(s.proj@,false),false,e) <= fuel-rest;
+                params,slots(s.proj@,false),t.proj@,e,used,fuel-rest)
+                && crate::text::corresponds(s.target,i,false,st,e,n);
         machine::checked_shape(body(s),false,s.defs@,st,e);
         crate::text::result_spelling(s.target,i,false,st,e,n);
         let b=Definition{arena:st.arena@,root:e,vars:n};
@@ -652,7 +649,7 @@ impl<'a, 't> Scan<'a, 't> {
                 let p=s.proj@;
                 assert(stmt.0@==body(s));
                 assert(machine::bound(st,body(s),u.body.0@,s.defs@,thm,params@,
-                    slots(p,thm),self.proj@,e,len));
+                    slots(p,thm),self.proj@,e,len,*old(fuel)-*fuel));
                 assert(evidence(s,i,thm,n,u,len,self.proj@,*old(fuel)-*fuel));
             }
             len

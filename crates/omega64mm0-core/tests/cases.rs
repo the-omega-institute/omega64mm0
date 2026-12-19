@@ -362,20 +362,25 @@ fn congruence_checks_child_zero_first() {
 
 #[test]
 fn unfolding_requires_the_whole_definition() {
-    let check = |body: &[u8]| {
+    let check = |body: &[u8], rhs, mut fuel| {
         let mut st = State::default();
         for t in [0, 1, 3] {
             st.apply(t, 4).unwrap();
         }
-        st.stack = vec![Need(2, 0), Expr(0)];
+        st.stack = vec![Need(2, 0), Expr(rhs)];
         let mut defs = [Cursor(&[]); 4];
         defs[3] = Cursor(body);
-        st.step(&mut Cursor(&[0x1b]), &defs, true, &mut 4, &mut [0; 8])?;
-        Ok::<_, &'static str>(st.stack)
+        st.step(&mut Cursor(&[0x1b]), &defs, true, &mut fuel, &mut [0; 8])?;
+        Ok::<_, &'static str>((st.stack, fuel))
     };
-    assert_eq!(check(&[0x32, 0]), Ok(vec![Need(0, 0)]));
-    assert_eq!(check(&[0x32, 0, 0]), Err(MATCH));
-    assert_eq!(check(&[0x72, 1, 0]), Err(MATCH));
+    // One unfold, one reference and one terminator, even with a separate operand.
+    for (body, rhs) in [(&[0x32, 0][..], 0), (&[0x72, 1, 0][..], 1)] {
+        assert_eq!(check(body, rhs, 2), Err(LIMIT));
+        assert_eq!(check(body, rhs, 3), Ok((vec![Need(rhs, 0)], 0)));
+        assert_eq!(check(body, rhs, 4), Ok((vec![Need(rhs, 0)], 1)));
+    }
+    assert_eq!(check(&[0x32, 0, 0], 0, 4), Err(MATCH));
+    assert_eq!(check(&[0x72, 1, 0], 0, 4), Err(MATCH));
 }
 
 #[test]
