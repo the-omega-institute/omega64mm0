@@ -440,6 +440,72 @@ branch, exact slot occupancy and both labels to one checked layout.
 A conversion alone does not check the order of visits. Production
 adoption and valid input compilation remain open.
 
+## Signed dot and Hamilton products
+
+Replay the [36 declarations](../tests/hamilton.mm0) and their
+[proofs](../tests/hamilton.mm1) as for inline using `hamilton`.
+The first 15 rows request signed components. Two ordinary additions
+provide distinct word references of value zero for the last row.
+
+```text
+dot 6 7 0
+dot 2 21 0
+dot 0x8000800080008000 0x8000800080008000 0
+mulq 1 1 0
+spin 1 1 0
+mulq 0x100000000 0x10000 3
+mulq 0x10000 0x100000000 3
+spin 0x100000000 0x10000 3
+mulq 0x1000000000000 0x800000000000 1
+spin 0x800000000000 0x1000000000000 1
+mulq 0x7fff8000ffff0001 0x80007fff0001ffff 2
+spin 0x7fff8000ffff0001 0x80007fff0001ffff 2
+dot 0x7fff8000ffff0001 0x80007fff0001ffff 0
+mulq 0x8000800080008000 0x8000800080008000 0
+spin 0x8000800080008000 0x8000800080008000 0
+plus 0 0 0
+plus 0 0 0
+mulq $15 $16 $15
+```
+
+Read the four signed 16-bit lanes from most significant to least
+significant. Use k = 0 with left conjugation for `dot`, the requested
+k with left conjugation for `spin`, and the requested k without
+conjugation for `mulq`. The receiver checks k < 4 and the original
+three slots, including the literal zero in the unused dot slot.
+
+For i = 0 through 3, pair lane i on the left with lane j = i XOR k
+on the right. Number the 132 word operations from zero. The same
+addition and subtraction entries as for division cover the entire row.
+
+1. Start a fresh partial product at zero. For bit b from 15 down
+   to 0, word 33i + 2(15-b) doubles the partial product. The next
+   word subtracts at bit 15 and adds at all other bits. Its right
+   input is the sign-extended left lane if bit b of the right lane
+   is set, or zero otherwise. This gives the signed weight of the
+   top bit even when the right lane is -32768.
+2. Word 33i + 32 adds or subtracts the product at word 33i + 31
+   from the preceding accumulator, initially zero. Subtract when
+   both indices are nonzero and either equal or one of (2,1),
+   (3,2), (1,3). Toggle that choice for a conjugated nonzero i.
+3. The witness exposes the 64 sum bits of word 131. The sound
+   board holds exactly the used arithmetic slots. Reconstruct every
+   carry and borrow from the table, with a fresh zero at each word.
+
+For example, the first two rows both produce 42. Their final
+additions agree, but doubling and adding 6 along the bits of 7
+visits different entries from doubling and adding 2 along the bits
+of 21. Other pairs can share all entries. Check both original names
+and all connections even when the table and result coincide.
+
+The [erased proof](../crates/omega64mm0-core/src/columns/division/hamilton.rs)
+`hamilton::from_pair` uses the same verified target, MMB, fixed
+reference and canonical layout with the wired boards. It derives
+every word result, the exact signed component in [-2^32,2^32],
+its 64-bit residue and its signed decoding. At k = 0 with conjugation
+the result is the dot product. Production wiring, compilation for all
+valid inputs and resource bounds remain separate obligations.
+
 ## Multiplication column candidate
 
 [Product definitions](product.mm0) extend the fixed prefix for the
