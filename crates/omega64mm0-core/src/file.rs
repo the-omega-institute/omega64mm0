@@ -768,7 +768,9 @@ proof fn link(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:us
 
 impl<'a, 't> Scan<'a, 't> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+        requires old(self).defs.len()<=nt,old(self).proj.len()<=nt,
         ensures *final(fuel)<=*old(fuel),
+            final(self).defs.len()<=nt,final(self).proj.len()<=nt,
             r.is_ok() ==> i<total &&
               (forall |left:usize| #[trigger] remainder(*final(self),(i+1) as usize,nt,total,*final(fuel),left)
                 ==> remainder(*old(self),i,nt,total,*old(fuel),left)),
@@ -910,6 +912,11 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
     }
     let defs = Vec::new();
     let mut order = target.check_source()?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(order.len()==nt+nh);
+        assert(target.source.0.len()<=16777216 ==> nt+nh<=798908);
+    }
     // Reuse the checked permutation's allocation for the fresh projection table.
     order.clear();
     if nt > usize::MAX - nh {
@@ -927,7 +934,8 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
     proof! {start_scan(bytes@,target,scan,nt,nh,total);}
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=total,
+        invariant i<=total,scan.defs.len()<=nt,scan.proj.len()<=nt,
+            fuel<=64*bytes.len(),
             forall |left:usize| #[trigger] remainder(scan,i,nt,total,fuel,left)
                 ==> settled(bytes@,target,left),
         decreases total-i,

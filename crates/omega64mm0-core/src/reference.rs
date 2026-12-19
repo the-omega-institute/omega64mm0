@@ -297,6 +297,20 @@ fn tables(t: Expected) -> Check<()> {
     {
         return Err(MISMATCH);
     }
+    // The table reader runs before check_source. A referenced name must
+    // already fit in the fixed prefix, even for externally supplied views.
+    let mut id = 3usize;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant 3<=id<=129<=t.names.len(),
+            forall |j:int| 3<=j<id ==> (#[trigger] t.names@[j]).0@.len()<=crate::GENESIS@.len(),
+        decreases 129-id,
+    ))]
+    while id < 129 {
+        if t.names[id].0.len() > crate::GENESIS.len() {
+            return Err(MISMATCH);
+        }
+        id += 1;
+    }
     logic_tables(t)?;
     routing_tables(t)?;
     let mut k = 0;

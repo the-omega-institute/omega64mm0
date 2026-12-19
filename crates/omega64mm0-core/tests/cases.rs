@@ -1004,6 +1004,34 @@ fn genesis_reference_checks_each_body_and_its_source() {
         hyp: Cursor(premise.as_bytes()),
     };
     assert_eq!(check(t, &proof), Ok(()));
+    // User labels are bounded by their actual source, not by the fixed
+    // prefix. A borrowed label or formula with no matching bytes must fail.
+    let long = "a".repeat(target.len() + 5);
+    let labels = [Cursor(long.as_bytes())];
+    let renamed = target.replacen("example:", &format!("{long}:"), 1);
+    let extended = Expected {
+        source: Cursor(renamed.as_bytes()),
+        labels: &labels,
+        ..t
+    };
+    assert_eq!(check(extended, &proof), Ok(()));
+    assert_eq!(verify_strict(GENESIS, renamed.as_bytes(), &proof), Ok(1));
+    assert_eq!(extended.check_source().unwrap().len(), names.len() + 1);
+    assert_eq!(check(Expected { labels: &labels, ..t }, &proof), Err(MATCH));
+    assert_eq!(check(Expected { rows: &labels, ..t }, &proof), Err(MATCH));
+    let repeated = [labels[0]; 16];
+    let wrong = Expected {
+        labels: &repeated,
+        rows: &repeated,
+        ..t
+    };
+    assert_eq!(wrong.check_source(), Err(MATCH));
+    let mut fixed = names.clone();
+    fixed[3] = labels[0];
+    assert_eq!(
+        check(Expected { names: &fixed, ..t }, &proof),
+        Err("ARITHMETIC_TABLE_MISMATCH")
+    );
     // The proof has no theorem names. A consistent rename in both the
     // target and its views must still pass the strict pairing policy.
     for name in ["abc_witness", "abc_sound", "_witness", "_sound", "__"] {

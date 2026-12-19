@@ -1474,12 +1474,13 @@ proof fn add_line(t:Expected,i:int,b:Seq<u8>,label:Seq<u8>,rest:Seq<u8>)
 ))]
 fn expression(b: &mut Cursor, x: Cursor) -> Check<()> {
     let n = x.0.len();
-    if n == 0 {
+    // At most the outer "( " and " )" can be absent on the wire.
+    if n == 0 || (n > 4 && n - 4 > b.0.len()) {
         return Err(MATCH);
     }
     let mut j = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant 0<n==x.0.len(),j<=n,
+        invariant 0<n==x.0.len(),j<=n,n<=b.0.len()+4,
             forall |i:int| 0<=i<j ==> 32<=#[trigger] x.0@[i]<=126 && x.0@[i]!=36 && x.0@[i]!=59,
         decreases n-j,
     ))]
@@ -1750,7 +1751,11 @@ impl Expected<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> source(*self) && unique_names(self.names@) && fixed(*self)
-            && unique_names(self.labels@),
+            && unique_names(self.labels@)
+            && self.names.len()==3+self.bodies.len() && self.rows.len()==self.labels.len()
+            && r.unwrap().len()==self.names.len()+self.labels.len()
+            && payload(*self,0)+21*r.unwrap().len()+195*self.rows.len()<=self.source.0.len()+63
+            && (self.source.0.len()<=16777216 ==> r.unwrap().len()<=798908),
     ))]
     pub fn check_source(&self) -> Check<Vec<usize>> {
         let n = self.bodies.len();
@@ -1773,6 +1778,39 @@ impl Expected<'_> {
         }
         let mut b = self.source;
         check_primitives(self.names)?;
+        check_premise(self.hyp)?;
+        check_header(&mut b)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let len=preamble().len() as int;
+            assert(ext_equal(self.source.0@.take(len),preamble()));
+            assert(ext_equal(self.source.0@.skip(len),b.0@));
+        }
+        let mut i = 0;
+        #[cfg_attr(verus_keep_ghost, verus_spec(
+            invariant i<=total,total==self.bodies@.len()+self.rows@.len(),
+                self.names@.len()==self.bodies@.len()+3,self.names@.len()<=usize::MAX,
+                lines(*self,i as int,b.0@) ==>
+                    lines(*self,0,self.source.0@.skip(preamble().len() as int)),
+            decreases total-i,
+        ))]
+        while i < total {
+            self.check_line(&mut b, i)?;
+            i += 1;
+        }
+        if !b.0.is_empty() {
+            return Err(MATCH);
+        }
+        // External layouts can reuse the same slice in many positions.
+        // Bind every occurrence to source bytes before rescanning or sorting.
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(lines(*self,i as int,b.0@));
+            premise_text(64);
+            assert(ext_equal(interior(self.hyp.0@),literal_board(64)));
+            line_bytes(*self,0,self.source.0@.skip(preamble().len() as int));
+            assert(payload(*self,0)+21*self.bodies.len()+216*self.rows.len()<=self.source.0.len());
+        }
         let ids = declarations(*self)?;
         let mut k = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -1794,28 +1832,6 @@ impl Expected<'_> {
             check_identifier(self.names[j].0)?;
             j += 1;
         }
-        check_premise(self.hyp)?;
-        check_header(&mut b)?;
-        #[cfg(verus_keep_ghost)]
-        proof! {
-            let len=preamble().len() as int;
-            assert(ext_equal(self.source.0@.take(len),preamble()));
-            assert(ext_equal(self.source.0@.skip(len),b.0@));
-        }
-        let mut i = 0;
-        #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant i<=total,total==self.bodies@.len()+self.rows@.len(),
-                self.names@.len()==self.bodies@.len()+3,self.names@.len()<=usize::MAX,
-                lines(*self,i as int,b.0@) ==> source(*self),
-            decreases total-i,
-        ))]
-        while i < total {
-            self.check_line(&mut b, i)?;
-            i += 1;
-        }
-        if !b.0.is_empty() {
-            return Err(MATCH);
-        }
         Ok(ids)
     }
 }
@@ -1823,7 +1839,7 @@ impl Expected<'_> {
 // A bottom-up merge constructs a candidate order. Only check_order below
 // establishes uniqueness, including collisions between defs and theorems.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> unique_names(names@),
+    ensures r.is_ok() ==> unique_names(names@) && r.unwrap().len()==names.len(),
 ))]
 fn order(names: &[Cursor]) -> Check<Vec<usize>> {
     let mut ids = Vec::new();
@@ -1887,8 +1903,12 @@ fn order(names: &[Cursor]) -> Check<Vec<usize>> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires t.names.len()==t.bodies.len()+3,t.rows.len()==t.labels.len(),
+        lines(t,0,t.source.0@.skip(preamble().len() as int)),
+        payload(t,0)+21*t.bodies.len()+216*t.rows.len()<=t.source.0.len(),
     ensures r.is_ok() ==> unique_names(t.names@ + t.labels@)
-        && unique_names(t.names@) && unique_names(t.labels@),
+        && unique_names(t.names@) && unique_names(t.labels@)
+        && r.unwrap().len()==t.names.len()+t.labels.len(),
 ))]
 fn declarations(t: Expected) -> Check<Vec<usize>> {
     let mut names = Vec::new();
