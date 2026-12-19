@@ -451,7 +451,7 @@ spec fn field(t:Expected,i:int,label:Seq<u8>)->bool {
     else {0<=j<t.labels@.len() && label==t.labels@[j].0@+seq![58u8,32u8]}
 }
 
-spec fn interior(x:Seq<u8>)->Seq<u8> {
+pub open spec fn interior(x:Seq<u8>)->Seq<u8> {
     if x.len()>=5 && x[0]==40 {x.subrange(2,x.len()-2)} else {x}
 }
 spec fn start(t:Expected,i:int)->Seq<u8> {
@@ -1227,6 +1227,70 @@ pub open spec fn statement(name:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>)->Seq<u8> {
         +body+seq![32u8,36u8,59u8,10u8]
 }
 
+// The wire spelling omits the outer parentheses used in Expected.
+pub open spec fn literal_board(k:int)->Seq<u8>
+    decreases k,
+{
+    if k<=0 {seq![98u8,111u8,97u8,114u8,100u8]}
+    else {literal_board(k-1)+seq![32u8,111u8,107u8]}
+}
+
+proof fn premise_text(k:int)
+    requires 0<=k,
+    ensures premise(k)==seq![40u8,32u8]+literal_board(k),literal_board(k).len()==5+3*k,
+    decreases k,
+{
+    if k==0 {
+        assert(ext_equal(BOARD@,literal_board(0)));
+    } else {
+        premise_text(k-1);
+        assert(ext_equal(OK@,seq![111u8,107u8]));
+        assert(ext_equal(premise(k),seq![40u8,32u8]+literal_board(k)));
+    }
+}
+
+pub open spec fn theorems(t:Expected,k:int)->Seq<u8>
+    decreases t.rows@.len()-k,
+{
+    if k<0 || k>=t.rows@.len() {seq![]}
+    else {
+        statement(t.labels@[k].0@,literal_board(64),interior(t.rows@[k].0@))+theorems(t,k+1)
+    }
+}
+
+proof fn all_statements(t:Expected,k:int,b:Seq<u8>)
+    requires canonical_text(t),t.bodies@.len()==126,0<=k<=t.rows@.len(),remaining(t,k,b),
+        interior(t.hyp.0@)==literal_board(64),
+    ensures b==theorems(t,k),
+    decreases t.rows@.len()-k,
+{
+    if k==t.rows@.len() {
+        assert(b.len()==0);
+        assert(ext_equal(b,seq![]));
+    } else {
+        let i=126+k;
+        assert(lines(t,i,b));
+        let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
+        all_statements(t,k+1,r);
+        let s=statement(t.labels@[k].0@,literal_board(64),interior(t.rows@[k].0@));
+        assert(ext_equal(b,s+r));
+    }
+}
+
+// For the unextended profile, the statements exhaust the actual target.
+pub proof fn fixed_theorems(t:Expected)
+    requires canonical_text(t),t.bodies@.len()==126,
+    ensures t.source.0@==GENESIS@+theorems(t,0),
+        t.hyp.0@==seq![40u8,32u8]+literal_board(64)+seq![32u8,41u8],
+        t.labels@.len()==t.rows@.len(),t.rows@.len()>0,
+{
+    premise_text(64);
+    assert(ext_equal(interior(t.hyp.0@),literal_board(64)));
+    begin_rows(t);
+    all_statements(t,0,t.source.0@.skip(GENESIS@.len() as int));
+    assert(ext_equal(t.source.0@,GENESIS@+theorems(t,0)));
+}
+
 proof fn split_dollar(x:Seq<u8>,y:Seq<u8>,u:Seq<u8>,v:Seq<u8>)
     requires free(x,36),free(y,36),x+(seq![32u8,36u8]+u)==y+(seq![32u8,36u8]+v),
     ensures x==y,u==v,
@@ -1244,7 +1308,7 @@ proof fn read_content(x:Seq<u8>,y:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>,r:Seq<u8>,res
     requires free(x,36),free(y,36),free(hyp,36),free(body,36),
         x+(seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]+(y+(seq![32u8,36u8,59u8,10u8]+r)))
         ==hyp+(seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8]+(body+(seq![32u8,36u8,59u8,10u8]+rest))),
-    ensures y==body,r==rest,
+    ensures x==hyp,y==body,r==rest,
 {
     let sep=seq![32u8,62u8,32u8,36u8,32u8];
     let e=seq![59u8,10u8];
@@ -1272,6 +1336,7 @@ pub proof fn read_statement(t:Expected,k:int,name:Seq<u8>,hyp:Seq<u8>,body:Seq<u
         forall |i:int| 0<=i<body.len() ==> #[trigger] body[i]!=36,
         exists |j:int| 0<=j<body.len() && #[trigger] body[j]==32,
     ensures t.bodies@.len()==126,t.labels@[k].0@==name,
+        hyp==literal_board(64),t.hyp.0@==seq![40u8,32u8]+hyp+seq![32u8,41u8],
         t.rows@[k].0@==seq![40u8,32u8]+body+seq![32u8,41u8],
         remaining(t,k+1,rest),
 {
@@ -1294,6 +1359,8 @@ pub proof fn read_statement(t:Expected,k:int,name:Seq<u8>,hyp:Seq<u8>,body:Seq<u
     assert(ext_equal(tail(t,i,r).skip(3),x+(sep+(y+(e+r)))));
     assert(ext_equal(a.skip(3),hyp+(sep+(body+(e+rest)))));
     read_content(x,y,hyp,body,r,rest);
+    premise_text(64);
+    assert(ext_equal(interior(t.hyp.0@),literal_board(64)));
     assert(spaced(body));
 }
 

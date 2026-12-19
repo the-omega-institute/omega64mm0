@@ -88,11 +88,30 @@ suffix after definition 126 from a canonical layout. Starting at row zero,
 exclude a colon, its premise and conclusion must exclude dollar signs and
 the conclusion must contain a space. The receiver also supplies the row
 bound and the exact statement bytes followed by the remaining suffix.
-This proves the actual label, the restored parenthesized conclusion and
-the suffix for the next row. At row zero it rules out additional definitions
+This proves the actual label, the exact premise `literal_board(64)`,
+the restored parenthesized conclusion and the suffix for the next row. At row zero it rules out additional definitions
 by the first byte. The checker still permits extensions in other targets.
 The receiver must discharge these byte conditions for its own serialization
 and relate each restored conclusion to `request`.
+
+For any canonical layout with exactly 126 definitions, `fixed_theorems`
+reconstructs the whole target as `GENESIS + theorems(t,0)`. Each statement
+uses its actual label, the same board with 64 literal `ok` arguments and
+the interior of its own conclusion. The suffix after the last statement
+is empty. The proof takes no caller-supplied offsets. An extended target
+requires a separate account of its extra declarations.
+
+The [paired receiver](https://github.com/the-omega-institute/omega64mmX/blob/878fb2536e8669f21664f03f5ada138f4654167d/checks/rows/receive.rs)
+selects this unextended profile. It checks the reference and the proof
+against the same target. Its success contract binds the independent UTF-8
+source, witness and sound labels, original operands, intermediate wiring
+and generated Rust bytes. For two accepted graphs with identical target
+bytes, `same_target` derives identical ordered operations, raw slots,
+values and observations. Comments and numeral spellings can differ.
+[The integration checks](https://github.com/the-omega-institute/omega64mmX/issues/42#issuecomment-7860856211)
+used the same genesis bytes. Successful reception is conditional on
+the supplied files. Generation for every valid graph, execution outside
+the verified model and adoption of a release require separate evidence.
 
 `from_text` recovers the definitions and the wired columns from these
 spellings and the checked expansions. It proves the equations and uniqueness
@@ -167,8 +186,10 @@ Changing the last reference to `$1` leaves every value and the compiled
 proof bytes unchanged. The receiver must still reject it for this source.
 The [proof and counterexamples](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7854074093)
 establish the word equality under the wiring conditions. The
-[production receiver](https://github.com/the-omega-institute/omega64mmX/issues/42#issuecomment-7854079372)
-still rejects the original first sound board at byte 27,644.
+[single-operation receiver](https://github.com/the-omega-institute/omega64mmX/issues/42#issuecomment-7854079372)
+rejected the original first sound board at byte 27,644. The paired
+receiver uses the [inline multiplication wiring](https://github.com/the-omega-institute/omega64mmX/blob/878fb2536e8669f21664f03f5ada138f4654167d/checks/rows/product.rs)
+for this profile.
 
 The [erased Verus proof](../crates/omega64mm0-core/src/columns/inline_product.rs)
 `from_pair` uses the success contract of `verify_strict`, the same-build
@@ -285,8 +306,9 @@ the divisor exactly on divisible inputs.
 The receiver must still bind the request to the original operation, row,
 operands and references. It must establish the wiring and exact coverage
 of used slots, including the two guard paths for positive division.
-A conversion alone does not check this binding. This candidate has no
-production binding. Valid input coverage by the compiler is separate.
+A conversion alone does not check this binding. The paired receiver
+checks the [division wiring](https://github.com/the-omega-institute/omega64mmX/blob/878fb2536e8669f21664f03f5ada138f4654167d/checks/rows/division.rs).
+Valid input coverage by the compiler is separate.
 Use the six-conversion replay above with `division` in place of
 `inline` for the 24 conversions.
 
@@ -328,8 +350,9 @@ After the first step the operands are strictly ordered. For k further
 steps their lower bounds are F(k+2) and F(k+1), starting with F(1) =
 F(2) = 1. A tail of 92 steps would require at least F(94) =
 19740274219868223167 in a 64-bit word. This gives an upper bound of
-92 steps including the first. The fourth example attains it. Production
-binding and all-input generation remain open.
+92 steps including the first. The fourth example attains it. The paired
+receiver checks the [sequence of divisions](https://github.com/the-omega-institute/omega64mmX/blob/878fb2536e8669f21664f03f5ada138f4654167d/checks/rows/clock.rs).
+This count does not bound the compiler work per division.
 
 ## Chinese remainders with checked addition and subtraction
 
@@ -562,7 +585,8 @@ The final flag of every update is zero. The witness therefore gives
 the exact cardinality. In particular, eyes 1 and eyes 2 both return 29,
 but require different union slots. Two identical plane results still
 need distinct source references. Neither a table nor a result identifies
-that reference. Production binding and total compilation remain open.
+that reference. The paired receiver checks the [counting wires](https://github.com/the-omega-institute/omega64mmX/blob/878fb2536e8669f21664f03f5ada138f4654167d/checks/rows/counts.rs).
+Compilation over all valid inputs remains open.
 
 ## Multiplication column candidate
 
@@ -660,7 +684,7 @@ original source and raw references, all 2,080 positions, the connections
 above and every result bit. The existing receiver expects theorem lines
 immediately after genesis. The [mixed 4,096-row replay](https://github.com/the-omega-institute/omega64mm0/issues/24#issuecomment-7852683390)
 reproduces its rejection at byte 25,993, the first byte of the suffix.
-The current [statement recovery proof](../crates/omega64mm0-core/src/text.rs#L1268)
+The [statement recovery proof](../crates/omega64mm0-core/src/text.rs)
 assumes the statement starts at that offset and derives 126 definitions.
 For this candidate the receiver must first bind the entire product suffix
 in order. It must recover the first statement after 190 definitions at
