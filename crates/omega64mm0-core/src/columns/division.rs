@@ -739,6 +739,14 @@ pub open spec fn ticks(a:u64,b:u64)->nat
     if b==0 {0} else {1+ticks(b,(a%b) as u64)}
 }
 
+pub open spec fn guard_step(y:u64,g:Seq<int>,j:int)->bool {
+    (g[j+1]==1) <==> (g[j]==1 || digit(y as int,j)==1)
+}
+
+pub open spec fn guard_steps(c:Clock,k:int)->bool {
+    forall |j:int| 0<=j<64 ==> #[trigger] guard_step(c.rounds[k].y,c.guards[k],j)
+}
+
 pub open spec fn transition(c:Clock,k:int)->bool {
     let w=c.rounds[k];
     &&& trials(w)
@@ -746,6 +754,7 @@ pub open spec fn transition(c:Clock,k:int)->bool {
     &&& w.r[0]==(w.n as int)%(w.y as int)
     &&& w.n==(w.q as int)*(w.y as int)+w.r[0]
     &&& (w.r[0]==0)==(k+1==c.rounds.len())
+    &&& guard_steps(c,k) && valid_word(c.counts[k]) && c.counts[k].left==k
     &&& c.counts[k].value==k+1 && c.counts[k].flags[64]==0
 }
 
@@ -753,6 +762,7 @@ proof fn clock_divide(c:Clock,s:Seq<int>,k:int)
     requires clock_links(c,s),shape(s),0<=k<c.rounds.len(),
         forall |j:int| 0<=j<20 ==> #[trigger] correct(s,j),
     ensures trials(c.rounds[k]),c.rounds[k].y>0,c.rounds[k].r[0]<c.rounds[k].y,
+        guard_steps(c,k),
         c.rounds[k].r[0]==(c.rounds[k].n as int)%(c.rounds[k].y as int),
         c.rounds[k].n==(c.rounds[k].q as int)*(c.rounds[k].y as int)+c.rounds[k].r[0],
         valid_word(c.counts[k]),
@@ -760,6 +770,12 @@ proof fn clock_divide(c:Clock,s:Seq<int>,k:int)
     let w=c.rounds[k];
     assert(clock_step(c,s,k));
     nonzero(w.y,c.guards[k],s);
+    let g=c.guards[k];
+    assert forall |j:int| 0<=j<64 implies #[trigger] guard_step(w.y,g,j) by {
+        let id=guard_id(w.y,g,j);
+        assert(0<=g[j]<2 && 0<=g[j+1]<2);
+        assert(correct(s,id) && s[id]==g[j+1]);
+    }
     assert forall |i:int| 0<=i<64 implies #[trigger] valid_word(w.sub[i]) by {
         assert(step(w,i));
         checked_word(w.sub[i],s);

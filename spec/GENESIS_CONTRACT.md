@@ -357,6 +357,12 @@ the supplied sequence is the requested clock.
 For this wiring, `division::from_clock` proves that every non-final
 remainder is positive, the last remainder is zero and each count equals
 the number of divisions so far. The result is the Euclidean step count.
+For each round k starting at zero, the checked counter starts at k and
+satisfies the addition equation in each column. The divisor guard starts
+at zero and takes the union of its current bit and each divisor bit, low
+to high. Both facts follow from the selected entries in the shared board.
+The receiver can therefore recover which increment and guard slots this
+input requires without trusting a supplied counter or guard flag.
 After the first step the operands are strictly ordered. For k further
 steps their lower bounds are F(k+2) and F(k+1), starting with F(1) =
 F(2) = 1. A tail of 92 steps would require at least F(94) =
