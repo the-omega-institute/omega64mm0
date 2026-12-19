@@ -99,6 +99,7 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),pair(u,row,s,p,t),
     ensures n==u.rows@.len(),t==tally(p.op,p.x,size(p.op)),t<=size(p.op),
+        p==build(p.op,p.x),s==table(p),bodies(u,row,p.op,p.x),
         p.op==4 || p.op==6 || (p.op==17 && p.x<64),
         forall |k:int| 0<=k<size(p.op) ==> result(#[trigger] p.words[k])
             && p.words[k].flags[64]==0
@@ -120,5 +121,190 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
     prefix(p,s,m);
     assert(wire(p,s,m-1));
     close_witness(v,d,u,2*row,last(p),t);
+    let b=build(p.op,p.x);
+    assert forall |k:int| 0<=k<m implies #[trigger] p.words[k]==b.words[k] by {
+        recover_word(p,s,k);
+    }
+    assert(ext_equal(p.words,b.words));
+    assert forall |id:int| 0<=id<20 implies #[trigger] s[id]==table(p)[id] by {
+        precise(p,s,id);
+    }
+    assert(ext_equal(s,table(p)));
+}
+
+pub open spec fn domain(op:u64,x:u64)->bool {
+    op==4 || op==6 || (op==17 && x<64)
+}
+
+pub open spec fn amount(op:u64,x:u64,k:int)->int {
+    if op==6 {construct::entry(union_id(x,k))}
+    else {digit(x as int,if op==4 {k} else {k+3})}
+}
+
+pub open spec fn balance(op:u64,x:u64,k:int)->int {
+    tally(op,x,k)+(if op==6 {30-k} else {0int})
+}
+
+pub open spec fn build(op:u64,x:u64)->Path {
+    Path{op,x,words:Seq::new(size(op) as nat,|k:int|
+        canonical(balance(op,x,k) as u64,amount(op,x,k) as u64,op==6))}
+}
+
+pub open spec fn touched(p:Path,id:int)->bool {
+    exists |k:int| 0<=k<size(p.op) && (visits(#[trigger] p.words[k],id)
+        || (p.op==6 && union_id(p.x,k)==id))
+}
+
+pub open spec fn table(p:Path)->Seq<int> {
+    Seq::new(20,|id:int|if touched(p,id) {construct::entry(id)} else {-1int})
+}
+
+proof fn change(op:u64,x:u64,k:int)
+    requires domain(op,x),0<=k<size(op),
+    ensures 0<=amount(op,x,k)<=1,
+        balance(op,x,k+1)==balance(op,x,k)+signed(op==6,amount(op,x,k)),
+        0<=tally(op,x,k+1)<=k+1,
+    decreases k,
+{
+    if k>0 {change(op,x,k-1);}
+    if op==6 {
+        assert(high(x as int,2*k+1)==high(x as int,2*k)/2);
+        assert((union_id(x,k)==16)==(high(x as int,2*k)%4==0));
+    }
+}
+
+proof fn build_word(op:u64,x:u64,k:int)
+    requires domain(op,x),0<=k<size(op),
+    ensures ({
+        let w=build(op,x).words[k];
+        &&& w.left==balance(op,x,k) && w.right==amount(op,x,k)
+        &&& w.value==balance(op,x,k+1) && w.flags[64]==0
+        &&& result(w) && links(w) && valid_word(w)
+    }),
+{
+    change(op,x,k);
+    if k>0 {change(op,x,k-1);}
+    let w=build(op,x).words[k];
+    all_inputs(w.left,w.right,w.sub);
+    assert(w==canonical(w.left,w.right,w.sub));
+    assert(0<=balance(op,x,k+1)<=64);
+    assert(w.flags[64]==0 || w.flags[64]==1);
+    assert forall |j:int| 0<=j<64 implies #[trigger] equation(w,j) by {
+        assert(encoded(w,j));
+        column_identity(digit(w.left as int,j),digit(w.right as int,j),w.flags[j],w.sub);
+    }
+}
+
+proof fn wire_input(op:u64,x:u64,k:int)
+    requires domain(op,x),0<=k<size(op),
+    ensures wire(build(op,x),table(build(op,x)),k),
+{
+    let p=build(op,x);
+    let s=table(p);
+    let w=p.words[k];
+    build_word(op,x,k);
+    if k>0 {build_word(op,x,k-1);}
+    if op==6 {
+        assert(16<=union_id(x,k)<20);
+        assert(touched(p,union_id(x,k)));
+    }
+    all_inputs(w.left,w.right,w.sub);
+    assert forall |j:int| 0<=j<64 implies s[#[trigger] index(w,j)]==outputs(w,j) by {
+        assert(encoded(w,j));
+        assert(visits(w,index(w,j)));
+        assert(touched(p,index(w,j)));
+    }
+}
+
+pub proof fn construct_path(op:u64,x:u64)
+    requires domain(op,x),
+    ensures ({
+        let p=build(op,x);
+        &&& wiring(p,table(p)) && shape(table(p))
+        &&& p.words[size(op)-1].value==tally(op,x,size(op))
+        &&& forall |k:int| 0<=k<size(op) ==> result(#[trigger] p.words[k])
+            && p.words[k].flags[64]==0 && p.words[k].value==balance(op,x,k+1)
+    }),
+{
+    let p=build(op,x);
+    let s=table(p);
+    assert forall |k:int| 0<=k<size(op) implies #[trigger] wire(p,s,k) by {
+        wire_input(op,x,k);
+    }
+    assert forall |k:int| 0<=k<size(op) implies result(#[trigger] p.words[k])
+        && p.words[k].flags[64]==0 && p.words[k].value==balance(op,x,k+1) by {
+        build_word(op,x,k);
+    }
+    build_word(op,x,size(op)-1);
+    assert forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 implies touched(p,j) by {}
+}
+
+proof fn recover_word(p:Path,s:Seq<int>,k:int)
+    requires wiring(p,s),shape(s),0<=k<size(p.op),
+        forall |id:int| 0<=id<20 ==> #[trigger] correct(s,id),
+        forall |j:int| 0<=j<size(p.op) ==> result(#[trigger] p.words[j]),
+    ensures p.words[k]==build(p.op,p.x).words[k],
+{
+    let w=p.words[k];
+    assert(wire(p,s,k));
+    if k>0 {prefix(p,s,k);}
+    prefix(p,s,k+1);
+    if p.op==6 {
+        assert(s[union_id(p.x,k)]==w.right);
+        zero_pair(p.x,k,s);
+        assert(correct(s,union_id(p.x,k)));
+    }
+    checked_word(w,s);
+    build_word(p.op,p.x,k);
+    construct::same_word(w,build(p.op,p.x).words[k]);
+}
+
+proof fn precise(p:Path,s:Seq<int>,id:int)
+    requires wiring(p,s),shape(s),0<=id<20,correct(s,id),
+    ensures s[id]==table(p)[id],
+{
+    if touched(p,id) {
+        let k=choose |k:int| 0<=k<size(p.op) && (visits(#[trigger] p.words[k],id)
+            || (p.op==6 && union_id(p.x,k)==id));
+        assert(wire(p,s,k));
+        if visits(p.words[k],id) {
+            let w=p.words[k];
+            let j=choose |j:int| 0<=j<64 && #[trigger] index(w,j)==id;
+            assert(s[index(w,j)]==outputs(w,j));
+            assert(w.flags[j+1]>=0);
+        }
+        assert(s[id]>=0);
+        if id<16 {construct::entry_correct(id);}
+    }
+}
+
+pub open spec fn bodies(t:Expected,i:int,op:u64,x:u64)->bool {
+    let p=build(op,x);
+    let z=tally(op,x,size(op)) as u64;
+    &&& domain(op,x) && 0<=i && 2*i+1<t.rows@.len()
+    &&& t.rows@[2*i].0@==call_text(t,2,bits(t,last(p),z,0))
+    &&& t.rows@[2*i+1].0@==call_text(t,2,entries(t,table(p),0))
+}
+
+pub proof fn characterize(t:Expected,m:Seq<u8>,n:usize,i:int,op:u64,x:u64)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,n),crate::text::canonical_text(t),
+    ensures bodies(t,i,op,x) <==> (exists |p:Path,s:Seq<int>,z:u64|
+        p.op==op && p.x==x && #[trigger] pair(t,i,s,p,z)),
+        bodies(t,i,op,x) ==> ({
+            let b=build(op,x);
+            pair(t,i,table(b),b,tally(op,x,size(op)) as u64)
+        }),
+{
+    if bodies(t,i,op,x) {
+        construct_path(op,x);
+        let b=build(op,x);
+        assert(pair(t,i,table(b),b,tally(op,x,size(op)) as u64));
+    }
+    if exists |p:Path,s:Seq<int>,z:u64| p.op==op && p.x==x && #[trigger] pair(t,i,s,p,z) {
+        let (p,s,z)=choose |p:Path,s:Seq<int>,z:u64|
+            p.op==op && p.x==x && #[trigger] pair(t,i,s,p,z);
+        from_pair(t.source.0@,m,n,t,i,s,p,z);
+    }
 }
 }
