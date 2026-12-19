@@ -1353,6 +1353,23 @@ proof fn read_content(x:Seq<u8>,y:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>,r:Seq<u8>,res
     assert(ext_equal((e+rest).skip(2),rest));
 }
 
+// Separate the eight-byte keyword from the label before inspecting the layout.
+proof fn statement_label(name:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>,rest:Seq<u8>)
+    ensures ({
+        let b=statement(name,hyp,body)+rest;
+        let sep=seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8];
+        let e=seq![32u8,36u8,59u8,10u8];
+        &&& b[0]==116
+        &&& b.skip(8)==name+(seq![58u8]+(seq![32u8,36u8,32u8]+(hyp+(sep+(body+(e+rest))))))
+    }),
+{
+    let b=statement(name,hyp,body)+rest;
+    let sep=seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8];
+    let e=seq![32u8,36u8,59u8,10u8];
+    let a=seq![32u8,36u8,32u8]+(hyp+(sep+(body+(e+rest))));
+    assert(ext_equal(b.skip(8),name+(seq![58u8]+a)));
+}
+
 // A definition at this offset would start with 'd'. The initial 't'
 // therefore also excludes extra definitions before the very first row.
 pub proof fn read_statement(t:Expected,k:int,name:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>,rest:Seq<u8>)
@@ -1372,14 +1389,13 @@ pub proof fn read_statement(t:Expected,k:int,name:Seq<u8>,hyp:Seq<u8>,body:Seq<u
     assert(lines(t,i,b));
     let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
     split_line(t,i,b,l,r);
-    assert(b[0]==116);
+    statement_label(name,hyp,body,rest);
     assert(t.bodies@.len()==126);
     let x=interior(t.hyp.0@);
     let y=interior(t.rows@[k].0@);
     let sep=seq![32u8,36u8,32u8,62u8,32u8,36u8,32u8];
     let e=seq![32u8,36u8,59u8,10u8];
     let a=seq![32u8,36u8,32u8]+(hyp+(sep+(body+(e+rest))));
-    assert(ext_equal(b.skip(8),name+(seq![58u8]+a)));
     split(key_at(t,i),name,58,tail(t,i,r),a);
     body_delimiter(t.hyp.0@);
     body_delimiter(t.rows@[k].0@);
