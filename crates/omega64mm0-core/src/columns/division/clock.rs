@@ -1,36 +1,12 @@
 //! Construction and uniqueness of both MM0 bodies for resolved clock inputs.
 //! Labels and the choice of proof stream belong to the caller.
 use super::*;
-use vstd::arithmetic::div_mod::{lemma_div_denominator,lemma_fundamental_div_mod};
+use super::construct::{restore_input,restore_steps,seen,unseen,entry,entry_correct,same_word,same_run};
 
 verus! {
 
 // A slot's value is fixed by any visit. Prove that the operands
 // determine every visit before comparing the two tables.
-proof fn same_flags(a:Word,b:Word,j:int)
-    requires links(a),links(b),valid_word(a),valid_word(b),0<=j<=64,
-        a.sub==b.sub,a.left==b.left,a.right==b.right,
-    ensures a.flags[j]==b.flags[j],
-    decreases j,
-{
-    if j>0 {
-        same_flags(a,b,j-1);
-        assert(equation(a,j-1));
-        assert(equation(b,j-1));
-    }
-}
-
-proof fn same_word(a:Word,b:Word)
-    requires links(a),links(b),valid_word(a),valid_word(b),
-        a.sub==b.sub,a.left==b.left,a.right==b.right,a.value==b.value,
-    ensures a==b,
-{
-    assert forall |j:int| 0<=j<=64 implies #[trigger] a.flags[j]==b.flags[j] by {
-        same_flags(a,b,j);
-    }
-    assert(ext_equal(a.flags,b.flags));
-}
-
 proof fn same_guard(a:Clock,b:Clock,k:int,j:int,s:Seq<int>,r:Seq<int>)
     requires transition(a,k),transition(b,k),0<=j<=64,
         a.rounds[k].y==b.rounds[k].y,
@@ -43,27 +19,6 @@ proof fn same_guard(a:Clock,b:Clock,k:int,j:int,s:Seq<int>,r:Seq<int>)
         assert(guard_step(a.rounds[k].y,a.guards[k],j-1));
         assert(guard_step(b.rounds[k].y,b.guards[k],j-1));
     }
-}
-
-proof fn same_run(a:Run,b:Run)
-    requires trials(a),trials(b),a.n==b.n,a.y==b.y,
-        a.r[64]==0,b.r[64]==0,
-        a.n==(a.q as int)*(a.y as int)+a.r[0],b.n==(b.q as int)*(b.y as int)+b.r[0],
-        a.r[0]<a.y,b.r[0]<b.y,
-    ensures a==b,
-{
-    lemma_fundamental_div_mod_converse(a.n as int,a.y as int,a.q as int,a.r[0] as int);
-    lemma_fundamental_div_mod_converse(b.n as int,b.y as int,b.q as int,b.r[0] as int);
-    assert forall |i:int| 0<=i<64 implies #[trigger] a.sub[i]==b.sub[i] by {
-        assert(trial(a,i));
-        assert(trial(b,i));
-        same_word(a.sub[i],b.sub[i]);
-    }
-    assert forall |i:int| 0<=i<=64 implies #[trigger] a.r[i]==b.r[i] by {
-        if i<64 {assert(trial(a,i));assert(trial(b,i));}
-    }
-    assert(ext_equal(a.sub,b.sub));
-    assert(ext_equal(a.r,b.r));
 }
 
 spec fn chain(c:Clock,s:Seq<int>)->bool {
@@ -172,78 +127,6 @@ pub proof fn identical(t:Expected,m:Seq<u8>,n:usize,i:int,s:Seq<int>,a:Clock,z:u
     same_bits(t,u,counter(a),z,0);
 }
 
-proof fn div_high(x:u64,y:u64,i:int)
-    requires y>0,0<=i<=64,
-    ensures high((x/y) as int,i)==high(x as int,i)/(y as int),
-    decreases i,
-{
-    if i>0 {
-        div_high(x,y,i-1);
-        bounded_prefix(x,i-1);
-        let p=high(x as int,i-1);
-        lemma_div_denominator(p,y as int,2);
-        lemma_div_denominator(p,2,y as int);
-    }
-}
-
-// Bring down one bit. The trial word is bounded by the input prefix
-// even when twice the divisor needs 65 bits.
-proof fn trial_bit(p:int,d:int)
-    requires 0<=p,d>0,
-    ensures ({
-        let a=p%(2*d);
-        &&& 0<=a<=p
-        &&& a==2*((p/2)%d)+p%2
-        &&& (p/d)%2==if a<d {0int} else {1int}
-        &&& p%d==if a<d {a} else {a-d}
-    }),
-{
-    let q=p/(2*d);
-    let a=p%(2*d);
-    lemma_div_denominator(p,2,d);
-    lemma_fundamental_div_mod(p,2*d);
-    lemma_fundamental_div_mod(p/2,d);
-    assert(0<=q);
-    assert(0<=(2*d)*q && (2*d)*q==2*(d*q)) by(nonlinear_arith)
-        requires d>0,q>=0;
-    if a<d {
-        assert(p==d*(2*q)+a) by(nonlinear_arith) requires p==(2*d)*q+a;
-        lemma_fundamental_div_mod_converse(p,d,2*q,a);
-    } else {
-        assert(p==d*(2*q+1)+(a-d)) by(nonlinear_arith) requires p==(2*d)*q+a;
-        lemma_fundamental_div_mod_converse(p,d,2*q+1,a-d);
-    }
-}
-
-pub open spec fn restore_input(x:u64,y:u64)->Run {
-    let d=y as int;
-    Run{n:x,y,q:if y==0 {0u64} else {(x/y) as u64},
-        r:Seq::new(65,|i:int| if y==0 {0u64} else {(high(x as int,i)%d) as u64}),
-        sub:Seq::new(64,|i:int|canonical(
-            if y==0 {0u64} else {(high(x as int,i)%(2*d)) as u64},y,true))}
-}
-
-proof fn restore_steps(x:u64,y:u64)
-    requires y>0,
-    ensures run(restore_input(x,y)),restore_input(x,y).r[0]==x%y,
-{
-    let w=restore_input(x,y);
-    bound(x,64);
-    lemma_fundamental_div_mod_converse(0,y as int,0,0);
-    assert(w.r[64]==0);
-    assert forall |i:int| 0<=i<64 implies #[trigger] step(w,i) by {
-        let p=high(x as int,i);
-        let a=p%(2*(y as int));
-        bounded_prefix(x,i);
-        div_high(x,y,i);
-        trial_bit(p,y as int);
-        assert(w.r[i+1]==(p/2)%(y as int));
-        assert(w.sub[i]==canonical(a as u64,y,true));
-        all_inputs(a as u64,y,true);
-        assert(w.sub[i].flags[64]==0 || w.sub[i].flags[64]==1);
-    }
-}
-
 pub open spec fn state(x:u64,y:u64,k:int)->(u64,u64)
     decreases k,
 {
@@ -271,23 +154,6 @@ proof fn remaining(x:u64,y:u64,k:int)
     assert((b==0)==(ticks(a,b)==0));
 }
 
-pub open spec fn seen(y:u64,j:int)->bool
-    decreases j,
-{
-    j>0 && (seen(y,j-1) || digit(y as int,j-1)==1)
-}
-
-proof fn unseen(y:u64,j:int)
-    requires 0<=j<=64,!seen(y,j),
-    ensures (high(y as int,j)==0)==(y==0),
-    decreases j,
-{
-    if j>0 {
-        unseen(y,j-1);
-        assert(digit(y as int,j-1)==0);
-    }
-}
-
 pub open spec fn build_clock(x:u64,y:u64)->Clock {
     let n=ticks(x,y);
     Clock{x,y,
@@ -298,11 +164,6 @@ pub open spec fn build_clock(x:u64,y:u64)->Clock {
         counts:Seq::new(n,|k:int|canonical(k as u64,1,false)),
         guards:Seq::new(n,|k:int|Seq::new(65,|j:int|
             if seen(state(x,y,k).1,j) {1int} else {0int}))}
-}
-
-pub open spec fn entry(id:int)->int {
-    if id<16 {2*sum_wire(id%8)+flag_wire(id%8,id>=8)}
-    else if id==16 {0} else {1}
 }
 
 pub open spec fn table(c:Clock)->Seq<int> {
@@ -395,15 +256,6 @@ proof fn connect(x:u64,y:u64)
     wiring(x,y,c.rounds.len()-1);
     assert forall |id:int| 0<=id<20 && #[trigger] s[id]>=0 implies exists |k:int|
         0<=k<c.rounds.len() && #[trigger] clock_visit(c,k,id) by {}
-}
-
-proof fn entry_correct(id:int)
-    requires 0<=id<16,
-    ensures id/4%2+signed(id>=8,id/2%2+id%2)
-        ==entry(id)/2+signed(id>=8,2*(entry(id)%2)),
-{
-    column_identity(id/4%2,id/2%2,id%2,id>=8);
-    assert(4*(id/4%2)+2*(id/2%2)+id%2==id%8);
 }
 
 // The constructor takes no expected answer, proof, or wiring.

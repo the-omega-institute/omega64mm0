@@ -1,7 +1,7 @@
 //! Two checked boards for a restoring division. The receiver supplies the
 //! original request and wiring. The quotient and bounds are conclusions.
 use super::*;
-
+pub mod construct;
 pub mod lanes;
 pub mod clock;
 pub mod hamilton;

@@ -314,6 +314,18 @@ shift overflow, the quotient and remainder bounds, and equality of all
 64 witness bits with the selected result. The positive remainder equals
 the divisor exactly on divisible inputs.
 
+For all four operations, [construct](../crates/omega64mm0-core/src/columns/division/construct.rs)
+builds a complete table from x, y and the choice of quotient or remainder
+and ordinary or positive division. It requires y > 0 and, for positive
+division, x > 0. The proof combines the same trial words as the clock
+with the exact guard and adjustment words used by this operation.
+On a checked canonical target under the fixed reference, `recover` proves
+that every active word, guard, trial, slot and result matches this
+construction. A quotient ignores the final adjustment word. Ordinary
+division ignores the pre-decrement and the guard on x. The `characterize`
+theorem gives both directions between existence of wiring and the input
+conditions, row bounds and two constructed conclusion bodies.
+
 The receiver must still bind the request to the original operation, row,
 operands and references. It must establish the wiring and exact coverage
 of used slots, including the two guard paths for positive division.
