@@ -207,6 +207,37 @@ fn normal_forms_are_independent_of_conversion_premises() {
 }
 
 #[test]
+fn first_bad_bit_precedes_a_cheaper_later_failure() {
+    use conversion::{close_board, ReductionError::*};
+    let mut bits = vec![0; 64];
+    bits[21] = 2; // Reaches bad through a projection.
+    bits[42] = 1; // Direct bad leaf.
+    let arena = [
+        App {
+            id: 0,
+            args: vec![],
+        },
+        App {
+            id: 1,
+            args: vec![],
+        },
+        App {
+            id: 3,
+            args: vec![0, 1],
+        },
+        App { id: 2, args: bits },
+    ];
+    for (budget, error) in [(22, Limit), (23, BadBit(21)), (64, BadBit(21))] {
+        let mut fuel = budget;
+        assert_eq!(
+            close_board(&arena, &[VAR, VAR, VAR, 1], 3, &mut fuel),
+            Err(error)
+        );
+        assert_eq!(fuel, budget.saturating_sub(23));
+    }
+}
+
+#[test]
 fn declaration_order_and_ground_normalization() {
     use conversion::{close_board, declare, reduce};
     use ReductionError::*;
