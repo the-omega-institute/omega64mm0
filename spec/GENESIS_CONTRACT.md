@@ -506,6 +506,64 @@ its 64-bit residue and its signed decoding. At k = 0 with conjugation
 the result is the dot product. Production wiring, compilation for all
 valid inputs and resource bounds remain separate obligations.
 
+## Counting source digits
+
+Replay the [42 declarations](../tests/counts.mm0) and their
+[proofs](../tests/counts.mm1) as for inline using `counts`.
+The input includes two distinct board references with equal values.
+
+```text
+count 2 0 0
+count 0x8000000000000000 0 0
+eyes 1 0 0
+eyes 2 0 0
+shell 16 0 0
+shell 32 0 0
+count 0 0 0
+count 0xffffffffffffffff 0 0
+eyes 0xf000000000000000 0 0
+eyes 0xffffffffffffffff 0 0
+eyes 0x0c00000000000000 0 0
+shell 0 0 0
+shell 42 0 0
+shell 63 0 0
+plane 63 1 0
+plane 63 1 0
+count $14 0 0
+shadow 8 0 0
+eyes $17 0 0
+cell 2 7 0
+shell $19 0 0
+```
+
+Use the same 20 sound slots as division. Every row has its own table.
+For each operation visit the following digits in increasing index order.
+
+| Request | Initial word | Number of visits | Update at visit k, starting at zero |
+|---|---|---|---|
+| count | 0 | 64 | Add input bit k |
+| eyes | 30 | 30 | Subtract the union of input bits 2k and 2k+1 |
+| shell | 0 | 3 | Require x < 64 and add input bit k+3 |
+
+For eyes wire the two bits in that order to the union slot at
+16 + 2*bit(2k) + bit(2k+1). Feed the bit read from that slot to the
+subtraction. The four high bits are never read. Each update consumes
+all 64 arithmetic columns starting with flag zero. Carry the resulting
+word into the next update. Require every used slot and exclude any
+other occupied slot. The witness checks all sum bits of the last update
+using its input flags, including the borrows for eyes.
+
+The [proof](../crates/omega64mm0-core/src/columns/division/counts.rs)
+assumes the same checked target, fixed reference and canonical layout
+as division, with the original opcode, input and wiring supplied by the
+receiver. After n visits, count and shell equal the number of set bits
+visited. Eyes equals 30 minus n plus the number of zero pairs visited.
+The final flag of every update is zero. The witness therefore gives
+the exact cardinality. In particular, eyes 1 and eyes 2 both return 29,
+but require different union slots. Two identical plane results still
+need distinct source references. Neither a table nor a result identifies
+that reference. Production binding and total compilation remain open.
+
 ## Multiplication column candidate
 
 [Product definitions](product.mm0) extend the fixed prefix for the

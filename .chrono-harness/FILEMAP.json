@@ -1013,6 +1013,35 @@
       }
     },
     {
+      "path": "crates/omega64mm0-core/src/columns/division/counts.rs",
+      "owner": "omega-core",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:omega-certificate"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:rust-proof-policy-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:omega-core"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/omega64mm0-core/src/lib.rs",
+            "operation": "verify.omega-core"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/omega64mm0-core/src/columns/inline_product.rs",
       "owner": "omega-core",
       "surface": "product",

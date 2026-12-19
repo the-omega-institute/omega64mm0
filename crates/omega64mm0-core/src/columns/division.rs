@@ -4,6 +4,7 @@ use super::*;
 
 pub mod lanes;
 pub mod hamilton;
+pub mod counts;
 use crate::text::{clean_names, spells, read_application, read_leaf};
 use crate::machine::formed;
 use vstd::arithmetic::div_mod::lemma_fundamental_div_mod_converse;
