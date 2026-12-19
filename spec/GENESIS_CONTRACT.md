@@ -770,6 +770,14 @@ follows 64 paths, charging shared nodes on each visit. For example, 64
 paths of length two consume exactly 128 reduction steps. A budget of
 127 runs out on the final column.
 
+For a board whose 64 earlier children all normalize to ok, reduction
+succeeds exactly when the incoming counter covers the sum of the 64
+path lengths. For a board with a first bad column k, the threshold
+is the sum through k inclusive. At or above it, reduction reports
+`BadBit(k)` regardless of later columns. Below either threshold it
+reports `Limit` with no steps left. These statements concern the
+board reduction after proof execution and unification.
+
 Thus a file with D definitions and T theorems must satisfy
 `3*D + 66*T <= 64*proof_bytes`. The public checker uses D >= 126
 from the fixed prefix. This necessary condition alone cannot establish

@@ -78,6 +78,31 @@ pub open spec fn board_cost(a: Seq<App>, defs: Seq<usize>, root: int, n: int) ->
     }
 }
 
+proof fn path_positive(a: Seq<App>, defs: Seq<usize>, i: int)
+    requires 0<=i<a.len(),
+    ensures path_cost(a,defs,i)>=1,
+    decreases i,
+{
+    let id = a[i].id;
+    let xs = a[i].args@;
+    if 2<id<defs.len() && defs[id as int]<xs.len() {
+        let j = xs[defs[id as int] as int] as int;
+        if j<i { path_positive(a,defs,j); }
+    }
+}
+
+proof fn prefix_cost(a: Seq<App>, defs: Seq<usize>, root: int, n: int, end: int)
+    requires 0<=root<a.len(), 0<=n<=end<=a[root].args@.len(),
+        forall |k:int| 0<=k<end ==> (#[trigger] a[root].args@[k])<root,
+    ensures board_cost(a,defs,root,n) + end-n <= board_cost(a,defs,root,end),
+    decreases end,
+{
+    if n<end {
+        prefix_cost(a,defs,root,n,end-1);
+        path_positive(a,defs,a[root].args@[end-1] as int);
+    }
+}
+
 // Evaluate a definition in an arbitrary environment of bit values.
 // This definition substitutes actuals at leaves, unlike normal which
 // returns a formal parameter index and never receives the environment.
@@ -126,12 +151,35 @@ pub open spec fn all_ok(a: Seq<App>, defs: Seq<usize>, root: int, n: int) -> boo
         && normal(a,defs,0,a[root].args@[k] as int)==Some(0usize)
         && instantiate(a,defs,Seq::empty(),a[root].args@[k] as int)==Some(true)
 }
+
+pub open spec fn first_bad(a: Seq<App>, defs: Seq<usize>, root: int, k: int) -> bool {
+    &&& 0<=k<64
+    &&& all_ok(a,defs,root,k)
+    &&& a[root].args@[k]<root
+    &&& normal(a,defs,0,a[root].args@[k] as int)==Some(1usize)
+}
+
+proof fn bad_prefix(a: Seq<App>, defs: Seq<usize>, root: int, k: int, bad: int)
+    requires first_bad(a,defs,root,bad), all_ok(a,defs,root,k), 0<=k<=64,
+    ensures k<=bad,
+        a[root].args@[k]<root,
+        normal(a,defs,0,a[root].args@[k] as int)==Some(if k==bad {1usize} else {0usize}),
+        board_cost(a,defs,root,k+1)<=board_cost(a,defs,root,bad+1),
+{
+    if bad<k {
+        assert(normal(a,defs,0,a[root].args@[bad] as int)==Some(0usize));
+    }
+    prefix_cost(a,defs,root,k+1,bad+1);
+}
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         *final(fuel) <= *old(fuel),
         !matches!(r, Err(ReductionError::BadBit(_))),
+        normal(arena@,defs@,vars,root as int).is_some() ==>
+            if path_cost(arena@,defs@,root as int) <= *old(fuel) { r.is_ok() }
+            else { matches!(r, Err(ReductionError::Limit)) },
         matches!(r, Err(ReductionError::Limit)) ==> *final(fuel)==0,
         r.is_ok() ==> *final(fuel) + path_cost(arena@,defs@,root as int) == *old(fuel)
             && *final(fuel) < *old(fuel),
@@ -158,6 +206,8 @@ pub fn reduce(
             return Err(ReductionError::Invalid);
         }
         if *fuel == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! { path_positive(arena@,defs@,i as int); }
             return Err(ReductionError::Limit);
         }
         *fuel -= 1;
@@ -240,14 +290,20 @@ pub fn declare(
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         *final(fuel) <= *old(fuel),
+        forall |j:int| #[trigger] first_bad(arena@,defs@,root as int,j) ==>
+            if board_cost(arena@,defs@,root as int,j+1) <= *old(fuel) {
+                r == Err::<(),ReductionError>(ReductionError::BadBit(j as usize))
+            } else { matches!(r, Err(ReductionError::Limit)) },
+        all_ok(arena@,defs@,root as int,64) ==>
+            if board_cost(arena@,defs@,root as int,64) <= *old(fuel) { r.is_ok() }
+            else { matches!(r, Err(ReductionError::Limit)) },
         r.is_ok() ==> all_ok(arena@,defs@,root as int,64)
             && *final(fuel) + board_cost(arena@,defs@,root as int,64)==*old(fuel)
             && *final(fuel) + 64 <= *old(fuel),
         matches!(r, Err(ReductionError::Limit)) ==> *final(fuel)==0,
         match r {
-            Err(ReductionError::BadBit(k)) => k<64 && all_ok(arena@,defs@,root as int,k as int)
-                && *final(fuel) + board_cost(arena@,defs@,root as int,k+1)==*old(fuel)
-                && normal(arena@,defs@,0,arena@[root as int].args@[k as int] as int)==Some(1usize),
+            Err(ReductionError::BadBit(k)) => first_bad(arena@,defs@,root as int,k as int)
+                && *final(fuel) + board_cost(arena@,defs@,root as int,k+1)==*old(fuel),
             _ => true,
         },
 ))]
@@ -268,11 +324,23 @@ pub fn close_board(
     ))]
     while k < 64 {
         let bit = arena[root].args[k];
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall |j:int| #[trigger] first_bad(arena@,defs@,root as int,j) implies
+                k<=j && bit<root &&
+                normal(arena@,defs@,0,bit as int)==Some(if k==j {1usize} else {0usize}) &&
+                board_cost(arena@,defs@,root as int,k+1)<=board_cost(arena@,defs@,root as int,j+1)
+            by { bad_prefix(arena@,defs@,root as int,k as int,j); }
+        }
         if bit >= root {
             return Err(ReductionError::Invalid);
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            if all_ok(arena@,defs@,root as int,64) {
+                prefix_cost(arena@,defs@,root as int,k+1,64);
+                assert(normal(arena@,defs@,0,bit as int)==Some(0usize));
+            }
             assert(board_cost(arena@,defs@,root as int,k+1)
                 == board_cost(arena@,defs@,root as int,k as int)+path_cost(arena@,defs@,bit as int));
         }

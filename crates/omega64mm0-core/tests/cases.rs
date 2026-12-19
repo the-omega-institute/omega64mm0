@@ -265,9 +265,13 @@ fn declaration_order_and_ground_normalization() {
     }
     for k in 0..64 {
         a[3].args[k] = 1;
-        let mut available = 128;
-        assert_eq!(close_board(&a, &defs, 3, &mut available), Err(BadBit(k)));
-        assert_eq!(available, 128 - (2 * k + 1));
+        let cost = 2 * k + 1;
+        for mut available in [cost - 1, cost, 128] {
+            let budget = available;
+            let expected = if budget < cost { Limit } else { BadBit(k) };
+            assert_eq!(close_board(&a, &defs, 3, &mut available), Err(expected));
+            assert_eq!(available, budget.saturating_sub(cost));
+        }
         a[3].args[k] = 2;
     }
     for child in [2, 3, usize::MAX] {
