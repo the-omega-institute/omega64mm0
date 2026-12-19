@@ -284,6 +284,17 @@ preserves the integer identity. After 64 steps return Q or R. For
 For example 64 and 8 give (8,0) or (7,8). Checking a wrapping product
 alone would allow the false quotient 2^63 on 0 divided by 2.
 
+For bit i let P = floor(N / 2^i), including that bit. The previous
+quotient Q' satisfies P = Q'*(2*y) + A. Hence A = P mod (2*y) and
+the restored remainder is P mod y. The proof of `trial` in
+[division.rs](../crates/omega64mm0-core/src/columns/division.rs)
+derives both identities and the subtraction equations at all 64 steps
+from the checked entries. They apply to each division in `from_clock`
+and to the adjusted N in `from_pair`. For i > 0 and y >= 2^63, P fits
+in 63 bits. Both P mod (2*y) and P mod (2^64-1) then equal P.
+For i = 0, N = 2^64-1 and y = 2^63, the first residue equals N and
+the second equals zero. The compiler must handle that step separately.
+
 The sound board uses slots 0..7 for `add` and 8..15 for `sub`, indexed
 within each group by 4*a+2*b+c. Only argument 2*d+e is `ok`. Slots
 16..19 hold `union` at offset 2*a+b, with `ok` at the selected bit.

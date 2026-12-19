@@ -104,13 +104,57 @@ proof fn restore_all(w:Run,i:int)
     }
 }
 
+// A proper prefix fits in 63 bits. When doubling y would overflow,
+// using MAX as the modulus on these shorter prefixes is exact.
+pub open spec fn trial(w:Run,i:int)->bool {
+    let p=high(w.n as int,i);
+    let d=w.y as int;
+    let t=w.sub[i];
+    &&& step(w,i) && valid_word(t) && result(t)
+    &&& t.left==p%(2*d) && w.r[i]==p%d
+    &&& t.left<=p && t.left<2*d
+    &&& i>0 && d>=9223372036854775808 ==> t.left==p%18446744073709551615int
+}
+
+pub open spec fn trials(w:Run)->bool {
+    &&& w.y>0 && w.sub.len()==64 && w.r.len()==65
+    &&& forall |i:int| 0<=i<64 ==> #[trigger] trial(w,i)
+}
+
+proof fn prefix_trials(w:Run)
+    requires run(w),forall |j:int| 0<=j<64 ==> #[trigger] valid_word(w.sub[j]),
+    ensures trials(w),
+{
+    assert forall |i:int| 0<=i<64 implies #[trigger] trial(w,i) by {
+        assert(step(w,i));
+        exact_word(w.sub[i]);
+        restore_all(w,i+1);
+        restore(w,i);
+        let p=high(w.n as int,i);
+        let d=w.y as int;
+        let q=high(w.q as int,i+1);
+        let t=w.sub[i].left as int;
+        lemma_fundamental_div_mod_converse(p,d,high(w.q as int,i),w.r[i] as int);
+        assert(p==2*(q*d)+t);
+        assert(p==q*(2*d)+t) by(nonlinear_arith) requires p==2*(q*d)+t;
+        lemma_fundamental_div_mod_converse(p,2*d,q,t);
+        if i>0 && d>=9223372036854775808 {
+            bounded_prefix(w.n,i-1);
+            assert(p==high(w.n as int,i-1)/2);
+            lemma_fundamental_div_mod_converse(p,2*d,0,p);
+            lemma_fundamental_div_mod_converse(p,18446744073709551615int,0,p);
+        }
+    }
+}
+
 pub proof fn ordinary(w:Run)
     requires run(w),forall |j:int| 0<=j<64 ==> #[trigger] valid_word(w.sub[j]),
-    ensures w.n==(w.q as int)*(w.y as int)+w.r[0],w.r[0]<w.y,
+    ensures trials(w),w.n==(w.q as int)*(w.y as int)+w.r[0],w.r[0]<w.y,
         w.q==(w.n as int)/(w.y as int),w.r[0]==(w.n as int)%(w.y as int),
         forall |j:int| 0<=j<64 ==> (#[trigger] w.sub[j]).left==2*w.r[j+1]+digit(w.n as int,j),
 {
     restore_all(w,0);
+    prefix_trials(w);
     lemma_fundamental_div_mod_converse(w.n as int,w.y as int,w.q as int,w.r[0] as int);
 }
 
@@ -395,6 +439,7 @@ pub open spec fn connected(v:Request,s:Seq<int>)->bool {
 
 pub open spec fn outcome(v:Request)->bool {
     let w=v.work;
+    &&& trials(w)
     &&& w.y>0 && (v.positive ==> v.x>0 && w.n==v.x-1 && v.before.flags[64]==0)
     &&& (!v.positive ==> w.n==v.x)
     &&& w.n==(w.q as int)*(w.y as int)+w.r[0] && w.r[0]<w.y
@@ -696,6 +741,7 @@ pub open spec fn ticks(a:u64,b:u64)->nat
 
 pub open spec fn transition(c:Clock,k:int)->bool {
     let w=c.rounds[k];
+    &&& trials(w)
     &&& w.y>0 && w.r[0]<w.y
     &&& w.r[0]==(w.n as int)%(w.y as int)
     &&& w.n==(w.q as int)*(w.y as int)+w.r[0]
@@ -706,7 +752,7 @@ pub open spec fn transition(c:Clock,k:int)->bool {
 proof fn clock_divide(c:Clock,s:Seq<int>,k:int)
     requires clock_links(c,s),shape(s),0<=k<c.rounds.len(),
         forall |j:int| 0<=j<20 ==> #[trigger] correct(s,j),
-    ensures c.rounds[k].y>0,c.rounds[k].r[0]<c.rounds[k].y,
+    ensures trials(c.rounds[k]),c.rounds[k].y>0,c.rounds[k].r[0]<c.rounds[k].y,
         c.rounds[k].r[0]==(c.rounds[k].n as int)%(c.rounds[k].y as int),
         c.rounds[k].n==(c.rounds[k].q as int)*(c.rounds[k].y as int)+c.rounds[k].r[0],
         valid_word(c.counts[k]),
