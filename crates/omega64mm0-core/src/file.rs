@@ -556,7 +556,7 @@ proof fn prepend_charge(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Blo
         total_cost(seq![amount]+tail)==amount+total_cost(tail),
 {
     let c=seq![amount]+tail;
-    assert(c.skip(1)=~=tail);
+    assert(ext_equal(c.skip(1),tail));
     assert(row(s,t,i,nt,total,n,u,used,c[0] as int));
     assert(charges(t,(i+1) as usize,nt,total,c.skip(1)));
     assert(exists |next:Scan,k:usize,v:Block,j:usize|
