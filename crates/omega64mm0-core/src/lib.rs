@@ -28,7 +28,7 @@ const PROOF_LIMIT: usize = 33554432;
 // The views below are candidates. check_source reconstructs all bytes, including
 // delimiters, declarations, signatures and each occurrence of the premise.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> final(src).0.len()<old(src).0.len(),
+    ensures r.is_ok() ==> final(src).0.len()+r.unwrap().len()+1==old(src).0.len(),
 ))]
 fn until<'a>(src: &mut Cursor<'a>, delimiter: u8) -> Check<&'a [u8]> {
     let mut i = 0;
@@ -44,7 +44,8 @@ fn until<'a>(src: &mut Cursor<'a>, delimiter: u8) -> Check<&'a [u8]> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> final(line).0.len()<old(line).0.len(),
+    ensures r.is_ok() ==> r.unwrap().len()>0 && final(line).0.len()+5<=old(line).0.len()
+        && final(line).0.len()+r.unwrap().len()<=old(line).0.len(),
 ))]
 fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
     until(line, b'$')?;
@@ -67,7 +68,9 @@ fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
     }
     let mut j = 1;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant 1<=j<expr.len(),decreases expr.len()-j,
+        invariant 1<=j<expr.len(),
+            data.len()==j-1+(if atom {0int} else {2}),
+        decreases expr.len()-j,
     ))]
     while j < expr.len() - 1 {
         data.push(expr[j]);
@@ -98,6 +101,19 @@ fn views(buffers: &[Vec<u8>]) -> Vec<Cursor<'_>> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+// Logical payload bytes only. The allocator may reserve additional capacity.
+spec fn stored(xs:Seq<Vec<u8>>)->nat
+    decreases xs.len(),
+{
+    if xs.len()==0 {0} else {stored(xs.drop_last())+xs.last()@.len()}
+}
+
+proof fn stored_push(xs:Seq<Vec<u8>>,x:Vec<u8>)
+    ensures stored(xs.push(x))==stored(xs)+x.len(),
+{
+    assert(ext_equal(xs.push(x).drop_last(),xs));
+}
+
 pub open spec fn suffix(name:Seq<u8>,ending:Seq<u8>)->Option<Seq<u8>> {
     let n=name.len()-ending.len();
     if n>=0 && name.skip(n)==ending {Some(name.take(n))} else {None}
@@ -164,7 +180,9 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
     text::eat(&mut prefix, GENESIS)?;
     let mut src = Cursor(target);
     let mut i = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(invariant 0<=i<=5,decreases 5-i))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 0<=i<=5,src.0.len()+i<=target.len(),decreases 5-i,
+    ))]
     while i < 5 {
         until(&mut src, b'\n')?;
         i += 1;
@@ -182,6 +200,10 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
     proof! {reveal_with_fuel(pairing,2);}
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant pairing(labels@)==Some(stem(pending)),
+            names.len()==definitions.len()+3, labels.len()==conclusions.len(),
+            stored(definitions@)+stored(conclusions@)+premise.len()
+                +6*definitions.len()+10*conclusions.len()+src.0.len()<=target.len(),
+            11*definitions.len()+20*conclusions.len()+src.0.len()<=target.len(),
         decreases src.0.len(),
     ))]
     while !src.0.is_empty() {
@@ -189,7 +211,10 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
         let kind = until(&mut line, b' ')?;
         if kind == b"def".as_slice() && labels.is_empty() {
             names.push(Cursor(until(&mut line, b' ')?));
-            definitions.push(formula(&mut line)?);
+            let body = formula(&mut line)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {stored_push(definitions@,body);}
+            definitions.push(body);
         } else if kind == b"theorem".as_slice() {
             let name = until(&mut line, b':')?;
             pending = next_label(pending, name)?;
@@ -200,7 +225,10 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
             if conclusions.is_empty() {
                 premise = h;
             }
-            conclusions.push(formula(&mut line)?);
+            let result = formula(&mut line)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {stored_push(conclusions@,result);}
+            conclusions.push(result);
         } else {
             return Err(MATCH);
         }

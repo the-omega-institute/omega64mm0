@@ -1304,6 +1304,56 @@ proof fn all_statements(t:Expected,k:int,b:Seq<u8>)
     }
 }
 
+// Count the names and restored expressions of all declarations after the
+// primitives. Each theorem spells the common premise again on the wire.
+pub open spec fn payload(t:Expected,i:int)->nat
+    recommends 0<=i,t.names@.len()==t.bodies@.len()+3,t.labels@.len()==t.rows@.len(),
+    decreases t.bodies@.len()+t.rows@.len()-i,
+{
+    if i<0 || i>=t.bodies@.len()+t.rows@.len() {0}
+    else {
+        let j=i-t.bodies@.len();
+        let size=if j<0 {t.names@[i+3].0@.len()+t.bodies@[i].0@.len()}
+            else {t.labels@[j].0@.len()+t.rows@[j].0@.len()};
+        size+payload(t,i+1)
+    }
+}
+
+proof fn line_bytes(t:Expected,i:int,b:Seq<u8>)
+    requires 0<=i<=t.bodies@.len()+t.rows@.len(),lines(t,i,b),
+        t.names@.len()==t.bodies@.len()+3,t.labels@.len()==t.rows@.len(),
+        interior(t.hyp.0@).len()==197,
+    ensures payload(t,i)+21*(t.bodies@.len()+t.rows@.len()-i)
+        +195*(if i<t.bodies@.len() {t.rows@.len() as int}
+            else {t.bodies@.len()+t.rows@.len()-i})<=b.len(),
+    decreases t.bodies@.len()+t.rows@.len()-i,
+{
+    if i<t.bodies@.len()+t.rows@.len() {
+        let (label,rest)=choose |l:Seq<u8>,r:Seq<u8>|
+            #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
+        line_bytes(t,i+1,rest);
+        let x=body_at(t,i);
+        assert(x.len()<=interior(x).len()+4);
+        if i<t.bodies@.len() {
+            assert(label.len()>=14);
+            assert(b.len()>=rest.len()+key_at(t,i).len()+x.len()+21);
+        } else {
+            assert(b.len()>=rest.len()+key_at(t,i).len()+x.len()+216);
+        }
+    }
+}
+
+pub proof fn source_bytes(t:Expected)
+    requires source(t),
+    ensures t.names@.len()==t.bodies@.len()+3,t.labels@.len()==t.rows@.len(),
+        t.hyp.0@.len()==201,
+        payload(t,0)+21*t.bodies@.len()+216*t.rows@.len()<=t.source.0@.len(),
+{
+    premise_text(64);
+    assert(ext_equal(interior(t.hyp.0@),literal_board(64)));
+    line_bytes(t,0,t.source.0@.skip(preamble().len() as int));
+}
+
 // For the unextended profile, the statements exhaust the actual target.
 pub proof fn fixed_theorems(t:Expected)
     requires canonical_text(t),t.bodies@.len()==126,
