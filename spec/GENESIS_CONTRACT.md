@@ -371,6 +371,21 @@ F(2) = 1. A tail of 92 steps would require at least F(94) =
 receiver checks the [sequence of divisions](https://github.com/the-omega-institute/omega64mmX/blob/878fb2536e8669f21664f03f5ada138f4654167d/checks/rows/clock.rs).
 This count does not bound the compiler work per division.
 
+For two independently checked targets, [clock::identical](../crates/omega64mm0-core/src/columns/division/clock.rs)
+compares any two clock rows with the same resolved operands. Each needs
+its own canonical text, checked proof and complete clock wiring against
+the fixed reference. The result, division history, guards, increments,
+all 20 sound slots and both conclusion bodies then agree exactly. A visit
+forces its slot value. A slot with no visit must be absent in both tables.
+Only names from the fixed prefix occur in these bodies, so the targets
+can have different extensions and row positions.
+
+Equal step counts alone do not suffice. The first two examples both take
+one step but use different subtraction entries. Conversely, the same
+operands can come from different references. Check those against the
+original graph and labels separately. The theorem does not identify
+the two proof streams or establish that a compiler emits either one.
+
 ## Chinese remainders with checked addition and subtraction
 
 Replay [these statements](../tests/crt.mm0) and [the proof script](../tests/crt.mm1)

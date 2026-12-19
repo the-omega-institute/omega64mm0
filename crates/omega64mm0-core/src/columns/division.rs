@@ -3,6 +3,7 @@
 use super::*;
 
 pub mod lanes;
+pub mod clock;
 pub mod hamilton;
 pub mod counts;
 use crate::text::{clean_names, spells, read_application, read_leaf};
@@ -287,7 +288,7 @@ proof fn scan(t:Expected,d:Seq<Definition>,mmb:Seq<u8>,a:Seq<App>,xs:Seq<usize>,
 }
 
 proof fn same_entries(t:Expected,u:Expected,s:Seq<int>,j:int)
-    requires same_names(t,u),t.names@.len()>=129,shape(s),0<=j<=64,
+    requires prefix_names(t,u),shape(s),0<=j<=64,
     ensures entries(t,s,j)==entries(u,s,j),
     decreases 64-j,
 {
@@ -331,7 +332,6 @@ proof fn from_sound(t:Expected,d:Seq<Definition>,mmb:Seq<u8>,u:Expected,k:int,s:
     assert(ext_equal(xs+seq![VAR]+seq![],xs+seq![VAR]));
     scan(t,d,mmb,a,xs,s,0);
 }
-
 
 pub open spec fn index(t:Word,i:int)->int {
     inputs(t,i)+(if t.sub {8int} else {0int})
@@ -530,7 +530,7 @@ pub open spec fn bits(t:Expected,v:Request,z:u64,k:int)->Seq<u8>
 }
 
 proof fn same_bits(t:Expected,u:Expected,v:Request,z:u64,k:int)
-    requires same_names(t,u),t.names@.len()>=129,derived(v),0<=k<=64,
+    requires prefix_names(t,u),derived(v),0<=k<=64,
     ensures bits(t,v,z,k)==bits(u,v,z,k),
     decreases 64-k,
 {

@@ -936,8 +936,15 @@ spec fn same_names(t:Expected,u:Expected)->bool {
     &&& forall |i:int| 0<=i<t.names@.len() ==> (#[trigger] t.names@[i]).0@==u.names@[i].0@
 }
 
+// The tables only refer to symbols in genesis. Additional declarations
+// need not agree when comparing two independently checked files.
+spec fn prefix_names(t:Expected,u:Expected)->bool {
+    &&& t.names@.len()>=129 && u.names@.len()>=129
+    &&& forall |i:int| 0<=i<129 ==> (#[trigger] t.names@[i]).0@==u.names@[i].0@
+}
+
 proof fn same_args(t:Expected,u:Expected,r:Word,i:int,k:int,b:Seq<u8>)
-    requires same_names(t,u),t.names@.len()>=129,0<=k<=4,
+    requires prefix_names(t,u),0<=k<=4,
     ensures args_text(t,r,i,k,b)==args_text(u,r,i,k,b),
     decreases 4-k,
 {
