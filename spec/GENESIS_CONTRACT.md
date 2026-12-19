@@ -200,6 +200,20 @@ from the selected branch. Carry cancellation over the 2,080 connected
 positions gives the low 64 product bits. The independently read witness
 word equals that result.
 
+For arbitrary u64 factors, `inline_product::construct_path` starts
+at zero and uses the successive multiplier bits to select zero or
+the multiplicand for each addition. It assembles the output from
+the 64 emitted low bits. The product equality follows from the
+connected columns. No proposed answer is required.
+
+On the same canonical checked layout and reference, `characterize`
+equates matching both conclusion bodies with existence of a wired
+pair for those factors. `from_pair` recovers all carries, every
+active subtotal bit and index, and all 16 table slots, including
+the four forced omissions. Stage k reads only bits below 64-k of
+its subtotal. Changing subtotal 64 preserves every connection,
+so full equality of the stored subtotals does not follow.
+
 The receiver must establish `pair` from the original request and the
 target. This includes both board encodings, the initial zeros, all
 intermediate links and exact slot coverage. The theorem does not bind

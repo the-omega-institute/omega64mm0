@@ -461,11 +461,369 @@ pub open spec fn pair(u:Expected,row:int,s:Seq<int>,w:Wiring,z:u64)->bool {
     &&& u.rows@[2*row].0@==call_text(u,2,bits(u,w,z,0))
 }
 
+
+pub open spec fn prior(x:u64,y:u64,k:int)->u64
+    decreases k,
+{
+    if k<=0 {0u64} else {
+        let v=if digit(y as int,k-1)==0 {0u64} else {x};
+        (canonical(prior(x,y,k-1),v,false).value/2) as u64
+    }
+}
+
+pub open spec fn stage_word(x:u64,y:u64,k:int)->Word {
+    canonical(prior(x,y,k),if digit(y as int,k)==0 {0u64} else {x},false)
+}
+
+pub open spec fn assembled(x:u64,y:u64,k:int)->int
+    decreases 64-k,
+{
+    if k>=64 {0int} else {
+        digit(stage_word(x,y,k).value as int,0)+2*assembled(x,y,k+1)
+    }
+}
+
+pub open spec fn build(x:u64,y:u64)->Wiring {
+    Wiring{x,y,value:assembled(x,y,0) as u64,
+        subtotal:Seq::new(65,|k:int|prior(x,y,k)),
+        carry:Seq::new(64,|k:int|stage_word(x,y,k).flags.take(65-k))}
+}
+
+pub open spec fn visited(w:Wiring,j:int)->bool {
+    exists |k:int,i:int| 0<=k<64 && 0<=i<64-k && #[trigger] index(w,k,i)==j
+}
+
+pub open spec fn response(j:int)->int {
+    let h=4*(j/2%2)+2*(if j/4==3 {1int} else {0int})+j%2;
+    2*sum_wire(h)+flag_wire(h,false)
+}
+
+pub open spec fn table(w:Wiring)->Seq<int> {
+    Seq::new(16,|j:int|if visited(w,j) {response(j)} else {-1int})
+}
+
+proof fn range(x:u64,y:u64,k:int)
+    requires 0<=k<=64,
+    ensures 0<=assembled(x,y,k)<radix(64-k),
+    decreases 64-k,
+{
+    if k<64 {range(x,y,k+1);}
+}
+
+proof fn split_bit(t:int,b:int,n:int)
+    requires 0<=b<2,t==b+2*n,
+    ensures t/2==n,t%2==b,
+{}
+
+proof fn assembled_bit(x:u64,y:u64,k:int)
+    requires 0<=k<64,
+    ensures high(build(x,y).value as int,k)==assembled(x,y,k),
+        digit(build(x,y).value as int,k)==digit(stage_word(x,y,k).value as int,0),
+    decreases k,
+{
+    if k==0 {range(x,y,0);radix64();}
+    else {
+        assembled_bit(x,y,k-1);
+        split_bit(assembled(x,y,k-1),digit(stage_word(x,y,k-1).value as int,0),assembled(x,y,k));
+    }
+    split_bit(assembled(x,y,k),digit(stage_word(x,y,k).value as int,0),assembled(x,y,k+1));
+}
+
+proof fn shift(v:u64,i:int)
+    requires 0<i<64,
+    ensures high(v as int,i)==high((v/2) as int,i-1),
+    decreases i,
+{
+    if i==1 {reveal_with_fuel(high,2);}
+    else {shift(v,i-1);}
+}
+
+proof fn single_cell(a:Word,x:u64,v:int,i:int,j:int)
+    requires 0<=i<64,0<=v<2,
+        a==canonical(a.left,if v==0 {0u64} else {x},false),
+        j==8*digit(x as int,i)+4*v+2*digit(a.left as int,i)+a.flags[i],
+    ensures 0<=j<16,0<=response(j)<4,
+        response(j)%2==a.flags[i+1],response(j)/2==digit(a.value as int,i),
+{
+    all_inputs(a.left,a.right,false);
+    assert(a==canonical(a.left,a.right,false));
+    assert(encoded(a,i));
+    assert(0<=a.flags[i]<2);
+    assert(j/4==2*digit(x as int,i)+v && j/2%2==digit(a.left as int,i) && j%2==a.flags[i]);
+    if v==0 {zero_high(i);}
+    assert(selected(j)==digit(a.right as int,i));
+    assert(response(j)==2*sum_wire(inputs(a,i))+flag_wire(inputs(a,i),false));
+}
+
+proof fn slot_at(x:u64,y:u64,k:int,i:int)
+    requires 0<=k<64,0<=i<64-k,
+    ensures ({
+        let w=build(x,y);
+        let j=index(w,k,i);
+        &&& 0<=j<16 && 0<=table(w)[j]<4
+        &&& table(w)[j]%2==w.carry[k][i+1]
+        &&& table(w)[j]/2==digit(stage_word(x,y,k).value as int,i)
+    }),
+{
+    let w=build(x,y);
+    let a=stage_word(x,y,k);
+    let v=digit(y as int,k);
+    let j=index(w,k,i);
+    assert(w.carry[k][i]==a.flags[i] && w.carry[k][i+1]==a.flags[i+1]);
+    single_cell(a,x,v,i,j);
+    assert(visited(w,j));
+}
+
+proof fn input_column(x:u64,y:u64,k:int,i:int)
+    requires 0<=k<64,0<=i<64-k,
+    ensures connection(build(x,y),table(build(x,y)),k,i),
+{
+    let w=build(x,y);
+    let a=stage_word(x,y,k);
+    slot_at(x,y,k,i);
+    if i==0 {assembled_bit(x,y,k);}
+    else {
+        assert(prior(x,y,k+1)==a.value/2);
+        shift(a.value,i);
+    }
+}
+
+proof fn zero_high(i:int)
+    requires 0<=i<=64,
+    ensures high(0,i)==0,
+    decreases i,
+{
+    if i>0 {zero_high(i-1);}
+}
+
+proof fn response_equation(j:int)
+    requires 0<=j<16,
+    ensures 0<=response(j)<4,
+        j/2%2+selected(j)+j%2==response(j)/2+2*(response(j)%2),
+{
+    column_identity(j/2%2,selected(j),j%2,false);
+}
+
+proof fn make_board(x:u64,y:u64)
+    ensures ({
+        let w=build(x,y);
+        let s=table(w);
+        &&& connected(w,s) && shape(s)
+        &&& forall |j:int| 0<=j<16 ==> #[trigger] correct(s,j)
+    }),
+{
+    let w=build(x,y);
+    let s=table(w);
+    assert forall |j:int| 0<=j<16 implies #[trigger] correct(s,j) && -1<=s[j]<4 by {
+        response_equation(j);
+    }
+    assert forall |j:int| 0<=j<16 && #[trigger] s[j]>=0 implies visited(w,j) by {}
+    assert forall |k:int| 0<=k<64 implies (#[trigger] w.carry[k]).len()==65-k
+        && w.carry[k][0]==0 by {
+        let a=stage_word(x,y,k);
+        all_inputs(a.left,a.right,false);
+        assert(a==canonical(a.left,a.right,false));
+    }
+    assert forall |k:int,i:int| 0<=k<64 && 0<=i<64-k implies #[trigger] connection(w,s,k,i) by {
+        input_column(x,y,k,i);
+    }
+}
+
+pub proof fn construct_path(x:u64,y:u64)
+    ensures ({
+        let w=build(x,y);
+        &&& connected(w,table(w)) && shape(table(w))
+        &&& w.value==(x as int)*(y as int)%18446744073709551616int
+    }),
+{
+    make_board(x,y);
+    let w=build(x,y);
+    product(table(w),w);
+}
+
+
+spec fn valid(w:Wiring,s:Seq<int>)->bool {
+    &&& connected(w,s) && shape(s)
+    &&& forall |j:int| 0<=j<16 ==> #[trigger] correct(s,j)
+}
+
+proof fn uniquely_selected(s:Seq<int>,j:int)
+    requires shape(s),0<=j<16,correct(s,j),s[j]>=0,
+    ensures s[j]==response(j),
+{
+    response_equation(j);
+}
+
+proof fn no_carry(w:Wiring,s:Seq<int>,k:int,i:int)
+    requires valid(w,s),0<=k<64,0<=i<=64-k,digit(w.y as int,k)==0,
+    ensures w.carry[k][i]==0,
+    decreases i,
+{
+    if i>0 {
+        no_carry(w,s,k,i-1);
+        assert(connection(w,s,k,i-1));
+        let j=index(w,k,i-1);
+        assert(correct(s,j) && selected(j)==0 && j%2==0);
+    } else {assert(w.carry[k][0]==0);}
+}
+
+proof fn unused(w:Wiring,s:Seq<int>,j:int)
+    requires valid(w,s),j==1 || j==3 || j==9 || j==11,
+    ensures s[j]== -1,
+{
+    if s[j]>=0 {
+        let (k,i)=choose |k:int,i:int| 0<=k<64 && 0<=i<64-k && #[trigger] index(w,k,i)==j;
+        if i>0 {assert(connection(w,s,k,i-1));} else {assert(w.carry[k][0]==0);}
+        assert(0<=w.carry[k][i]<2);
+        assert(digit(w.y as int,k)==0);
+        no_carry(w,s,k,i);
+    }
+}
+
+// Only columns below 64-k of subtotal[k] are read. Higher bits are
+// deliberately unspecified, including the entire final subtotal.
+pub open spec fn active(w:Wiring,b:Wiring)->bool {
+    &&& w.x==b.x && w.y==b.y && w.value==b.value && w.carry==b.carry
+    &&& w.subtotal.len()==65 && b.subtotal.len()==65
+    &&& forall |k:int,i:int| 0<=k<64 && 0<=i<64-k ==>
+        #[trigger] digit(w.subtotal[k] as int,i)==digit(b.subtotal[k] as int,i)
+            && index(w,k,i)==index(b,k,i)
+}
+
+proof fn equal_cell(w:Wiring,s:Seq<int>,b:Wiring,t:Seq<int>,k:int,i:int)
+    requires valid(w,s),valid(b,t),w.x==b.x,w.y==b.y,0<=k<64,0<=i<64-k,
+        digit(w.subtotal[k] as int,i)==digit(b.subtotal[k] as int,i),
+        w.carry[k][i]==b.carry[k][i],
+    ensures index(w,k,i)==index(b,k,i),w.carry[k][i+1]==b.carry[k][i+1],
+        i>0 ==> digit(w.subtotal[k+1] as int,i-1)==digit(b.subtotal[k+1] as int,i-1),
+{
+    assert(connection(w,s,k,i) && connection(b,t,k,i));
+    uniquely_selected(s,index(w,k,i));
+    uniquely_selected(t,index(b,k,i));
+}
+
+proof fn same_carry(w:Wiring,s:Seq<int>,b:Wiring,t:Seq<int>,k:int,i:int)
+    requires valid(w,s),valid(b,t),w.x==b.x,w.y==b.y,0<=k<64,0<=i<=64-k,
+        forall |j:int| 0<=j<64-k ==> #[trigger] digit(w.subtotal[k] as int,j)==digit(b.subtotal[k] as int,j),
+    ensures w.carry[k][i]==b.carry[k][i],
+    decreases i,
+{
+    if i>0 {
+        same_carry(w,s,b,t,k,i-1);
+        equal_cell(w,s,b,t,k,i-1);
+    }
+}
+
+proof fn same_stage(w:Wiring,s:Seq<int>,b:Wiring,t:Seq<int>,k:int)
+    requires valid(w,s),valid(b,t),w.x==b.x,w.y==b.y,0<=k<64,
+    ensures w.carry[k]==b.carry[k],
+        forall |j:int| 0<=j<64-k ==> #[trigger] digit(w.subtotal[k] as int,j)==digit(b.subtotal[k] as int,j),
+    decreases k,
+{
+    if k>0 {
+        same_stage(w,s,b,t,k-1);
+        assert forall |j:int| 0<=j<64-k implies
+            #[trigger] digit(w.subtotal[k] as int,j)==digit(b.subtotal[k] as int,j) by {
+            equal_cell(w,s,b,t,k-1,j+1);
+        }
+    }
+    assert forall |i:int| 0<=i<=64-k implies #[trigger] w.carry[k][i]==b.carry[k][i] by {
+        same_carry(w,s,b,t,k,i);
+    }
+    assert(ext_equal(w.carry[k],b.carry[k]));
+}
+
+proof fn exact_slot(w:Wiring,s:Seq<int>,b:Wiring,j:int)
+    requires valid(w,s),active(w,b),0<=j<16,
+    ensures s[j]==table(b)[j],
+{
+    if s[j]>=0 {
+        let (k,i)=choose |k:int,i:int| 0<=k<64 && 0<=i<64-k && #[trigger] index(w,k,i)==j;
+        assert(index(b,k,i)==j);
+        assert(visited(b,j));
+        uniquely_selected(s,j);
+    } else if visited(b,j) {
+        let (k,i)=choose |k:int,i:int| 0<=k<64 && 0<=i<64-k && #[trigger] index(b,k,i)==j;
+        assert(connection(w,s,k,i));
+        assert(index(w,k,i)==j);
+    }
+}
+
+proof fn recover(w:Wiring,s:Seq<int>)
+    requires valid(w,s),
+    ensures active(w,build(w.x,w.y)),s==table(build(w.x,w.y)),
+        s[1]== -1 && s[3]== -1 && s[9]== -1 && s[11]== -1,
+{
+    let b=build(w.x,w.y);
+    let t=table(b);
+    make_board(w.x,w.y);
+    product(s,w);
+    product(t,b);
+    assert forall |k:int| 0<=k<64 implies #[trigger] w.carry[k]==b.carry[k] by {
+        same_stage(w,s,b,t,k);
+    }
+    assert(ext_equal(w.carry,b.carry));
+    assert forall |k:int,i:int| 0<=k<64 && 0<=i<64-k implies
+        #[trigger] digit(w.subtotal[k] as int,i)==digit(b.subtotal[k] as int,i)
+            && index(w,k,i)==index(b,k,i) by {
+        same_stage(w,s,b,t,k);
+    }
+    assert forall |j:int| 0<=j<16 implies #[trigger] s[j]==t[j] by {exact_slot(w,s,b,j);}
+    assert(ext_equal(s,t));
+    unused(w,s,1);
+    unused(w,s,3);
+    unused(w,s,9);
+    unused(w,s,11);
+}
+
+
+proof fn witness_text(t:Expected,w:Wiring,b:Wiring,z:u64,k:int)
+    requires active(w,b),0<=k<=64,
+    ensures bits(t,w,z,k)==bits(t,b,z,k),
+    decreases 64-k,
+{
+    if k<64 {
+        witness_text(t,w,b,z,k+1);
+        assert(digit(w.subtotal[k] as int,0)==digit(b.subtotal[k] as int,0));
+        assert(summand(w,k)==summand(b,k));
+    }
+}
+
+pub open spec fn bodies(t:Expected,i:int,x:u64,y:u64)->bool {
+    let w=build(x,y);
+    &&& 0<=i && 2*i+1<t.rows@.len()
+    &&& t.rows@[2*i].0@==call_text(t,2,bits(t,w,w.value,0))
+    &&& t.rows@[2*i+1].0@==call_text(t,2,entries(t,table(w),0))
+}
+
+pub proof fn characterize(t:Expected,m:Seq<u8>,n:usize,i:int,x:u64,y:u64)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,n),crate::text::canonical_text(t),
+    ensures bodies(t,i,x,y) <==> (exists |w:Wiring,s:Seq<int>,r:u64|
+        w.x==x && w.y==y && #[trigger] pair(t,i,s,w,r)),
+        bodies(t,i,x,y) ==> ({
+            let w=build(x,y);
+            pair(t,i,table(w),w,w.value)
+        }),
+{
+    if bodies(t,i,x,y) {
+        construct_path(x,y);
+        let w=build(x,y);
+        assert(pair(t,i,table(w),w,w.value));
+    }
+    if exists |w:Wiring,s:Seq<int>,r:u64| w.x==x && w.y==y && #[trigger] pair(t,i,s,w,r) {
+        let (w,s,r)=choose |w:Wiring,s:Seq<int>,r:u64| w.x==x && w.y==y && #[trigger] pair(t,i,s,w,r);
+        from_pair(t.source.0@,m,n,t,i,s,w,r);
+    }
+}
+
 pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<int>,w:Wiring,z:u64)
     requires crate::checked(target,mmb,n),u.source.0@==target,
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),pair(u,row,s,w,z),
     ensures n==u.rows@.len(),z==w.value,z==((w.x as int)*(w.y as int))%18446744073709551616int,
+        active(w,build(w.x,w.y)),s==table(build(w.x,w.y)),bodies(u,row,w.x,w.y),
+        s[1]== -1 && s[3]== -1 && s[9]== -1 && s[11]== -1,
 {
     let k=2*row;
     let t=choose |t:Expected| t.source.0@==target && t.rows@.len()==n
@@ -496,6 +854,8 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
     read_application(a,t.names@,0,e,seq![],2,bits(t,w,z,0));
     assert(ext_equal(xs+seq![VAR]+seq![],xs+seq![VAR]));
     witness_scan(t,d,a,xs,s,w,z,0);
+    recover(w,s);
+    witness_text(u,w,build(w.x,w.y),z,0);
 }
 
 }
