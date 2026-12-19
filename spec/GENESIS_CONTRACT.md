@@ -371,6 +371,19 @@ F(2) = 1. A tail of 92 steps would require at least F(94) =
 receiver checks the [sequence of divisions](https://github.com/the-omega-institute/omega64mmX/blob/878fb2536e8669f21664f03f5ada138f4654167d/checks/rows/clock.rs).
 This count does not bound the compiler work per division.
 
+For every pair of 64-bit inputs with positive divisor, `clock::construct`
+builds the complete wiring, including the exact 20 slots, from the inputs
+alone. For a prefix P of the dividend and divisor D, the trial word
+P mod (2D) equals twice the previous remainder plus the next bit. It fits
+in 64 bits because it is at most P, even when 2D needs 65 bits.
+
+On a checked canonical target with the fixed reference established,
+`clock::characterize` gives a test for the existence of clock wiring.
+It exists exactly when the divisor is positive, both rows exist and
+their conclusion bytes match the constructed final increment and table.
+The test is a specification. It gives no guarantee of MMB generation,
+source selection or compiler resource use.
+
 For two independently checked targets, [clock::identical](../crates/omega64mm0-core/src/columns/division/clock.rs)
 compares any two clock rows with the same resolved operands. Each needs
 its own canonical text, checked proof and complete clock wiring against
