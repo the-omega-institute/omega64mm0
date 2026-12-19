@@ -31,6 +31,14 @@ pub open spec fn fresh(s: State) -> bool {
     s.arena@.len()==0 && s.stack@.len()==0 && s.heap@.len()==0 && s.hyp.is_none()
 }
 
+pub open spec fn slots(s: State) -> nat {
+    s.arena@.len() + s.stack@.len() + s.heap@.len()
+}
+
+pub open spec fn bounded_args(s: State) -> bool {
+    forall |i:int| 0<=i<s.arena@.len() ==> (#[trigger] s.arena@[i]).args@.len()<=64
+}
+
 pub open spec fn initial(s: State, n: int) -> bool {
     &&& s.arena@.len()==n && s.heap@.len()==n
     &&& s.stack@.len()==0 && s.hyp.is_none()
@@ -54,7 +62,9 @@ pub open spec fn applied(s: State, t: State, term: usize, prior: usize, save: bo
 
 impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> fresh(*old(self)) &&
+        ensures r.is_err() ==> *final(self)==*old(self),
+            r.is_ok() ==> slots(*final(self))<=128 && bounded_args(*final(self)),
+            r.is_ok() ==> fresh(*old(self)) &&
             initial(*final(self),if thm {0int} else {arity(prior)}),
     ))]
     pub fn begin(&mut self, prior: usize, thm: bool) -> Check<()> {
@@ -72,7 +82,7 @@ impl State {
         };
         let mut v = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant v<=n, initial(*self,v as int),
+            invariant v<=n<=64, initial(*self,v as int),
             decreases n-v,
         ))]
         while v < n {
@@ -157,6 +167,8 @@ impl State {
     // Use the same final allocation for declaration unification and reduction.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
+            fresh(*old(self)) ==> slots(*final(self))<=CAP+63 && bounded_args(*final(self)),
+            r.is_ok() ==> slots(*final(self))<=CAP,
             r.is_err() ==> final(projections)@==old(projections)@,
             r.is_ok() ==> *final(fuel) + 2
                 + reduction_cost(*final(self),old(projections)@,thm,r.unwrap().0) <= *old(fuel),
@@ -394,6 +406,8 @@ impl State {
                 && checked(input.0@,thm,defs@,*final(self),r.unwrap())
                 && paid(input.0@,thm,defs@,*final(self),r.unwrap(),*old(fuel)-*final(fuel))
                 && finished(*final(self),thm,r.unwrap()),
+            fresh(*old(self)) ==> slots(*final(self))<=CAP+63 && bounded_args(*final(self)),
+            r.is_ok() ==> slots(*final(self))<=CAP,
     ))]
     pub fn execute(
         &mut self,
@@ -404,9 +418,12 @@ impl State {
         work: &mut [usize],
     ) -> Check<usize> {
         self.begin(defs.len(), thm)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {crate::unify::slot_limit();}
         let mut p = input;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant *fuel<=*old(fuel), fresh(*old(self)),
+                slots(*self)<=CAP+63, bounded_args(*self),
                 forall |z:State,e:usize,c:int| #[trigger] executes(*self,p.0@,thm,defs@,z,e,c)
                     ==> paid(input.0@,thm,defs@,z,e,c+*old(fuel)-*fuel),
             decreases *fuel,
@@ -468,6 +485,9 @@ impl State {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
+            slots(*old(self))<=CAP+63 ==> slots(*final(self))<=CAP+63,
+            bounded_args(*old(self)) ==> bounded_args(*final(self)),
+            r.is_ok() && r.unwrap().is_some() ==> slots(*final(self))<=CAP,
             r.is_ok() ==> *final(fuel)+price(*old(self),old(p).0@,defs@)==*old(fuel),
             r.is_ok() ==> *final(fuel)<*old(fuel) &&
                 transition(*old(self),*final(self),old(p).0@,final(p).0@,thm,defs@,r.unwrap()),
@@ -518,6 +538,17 @@ impl State {
                 args.push(0);
             }
             self.application(n, defs.len(), args, op == 0x11)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if bounded_args(*old(self)) {
+                    assert forall |i:int| 0<=i<self.arena@.len()
+                        implies (#[trigger] self.arena@[i]).args@.len()<=64 by {
+                        if i<old(self).arena@.len() {
+                            assert(self.arena@[i]==old(self).arena@[i]);
+                        }
+                    }
+                }
+            }
         } else {
             self.change(op, n, thm, defs, fuel, work)?;
         }
@@ -606,6 +637,7 @@ impl State {
         ensures r.is_ok() ==> old(self).stack@.len()>0
             && final(self).stack@==old(self).stack@.drop_last()
             && r.unwrap()==old(self).stack@.last(),
+            slots(*final(self))<=slots(*old(self)),
             final(self).arena@==old(self).arena@,final(self).heap@==old(self).heap@,
             final(self).hyp==old(self).hyp,
     ))]
@@ -625,6 +657,7 @@ impl State {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> paired(old(self).arena@,x,y,old(self).stack@,final(self).stack@),
+            slots(*final(self))<=slots(*old(self))+64,
             final(self).arena@==old(self).arena@,final(self).heap@==old(self).heap@,
             final(self).hyp==old(self).hyp,
     ))]
@@ -671,6 +704,8 @@ impl State {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
+            slots(*final(self))<=slots(*old(self))+63,
+            final(self).arena@==old(self).arena@,
             r.is_ok() ==> *final(fuel)+extra(*old(self),op,defs@)==*old(fuel),
             r.is_ok() ==> changed(*old(self),*final(self),op,n,thm,defs@),
     ))]

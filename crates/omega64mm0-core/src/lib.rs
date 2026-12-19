@@ -70,6 +70,8 @@ fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant 1<=j<expr.len(),
             data.len()==j-1+(if atom {0int} else {2}),
+            expr.len()+line.0.len()+2<=old(line).0.len(),
+            data.len()<=expr.len(),
         decreases expr.len()-j,
     ))]
     while j < expr.len() - 1 {
@@ -80,6 +82,8 @@ fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
         data.push(b' ');
         data.push(b')');
     }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(data.len()+line.0.len()<=old(line).0.len());}
     Ok(data)
 }
 
@@ -211,6 +215,11 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
         let kind = until(&mut line, b' ')?;
         if kind == b"def".as_slice() && labels.is_empty() {
             names.push(Cursor(until(&mut line, b' ')?));
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(stored(definitions@)+stored(conclusions@)+premise.len()
+                    +line.0.len()+src.0.len()+6*(definitions.len()+1)<=target.len());
+            }
             let body = formula(&mut line)?;
             #[cfg(verus_keep_ghost)]
             proof! {stored_push(definitions@,body);}
@@ -220,8 +229,18 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
             pending = next_label(pending, name)?;
             push_label(&mut labels, name);
             #[cfg(verus_keep_ghost)]
-            proof! {assert(pairing(labels@)==Some(stem(pending)));}
+            proof! {
+                assert(pairing(labels@)==Some(stem(pending)));
+                assert(stored(definitions@)+stored(conclusions@)+premise.len()
+                    +line.0.len()+src.0.len()+6*definitions.len()+10*labels.len()<=target.len());
+            }
             let h = formula(&mut line)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                // Reserve the entire unparsed tail while both premises can be live.
+                assert(stored(definitions@)+stored(conclusions@)+premise.len()+h.len()
+                    +line.0.len()+src.0.len()+6*definitions.len()+10*labels.len()<=target.len());
+            }
             if conclusions.is_empty() {
                 premise = h;
             }

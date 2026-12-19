@@ -13,6 +13,10 @@ type Check<T> = Result<T, &'static str>;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+pub proof fn slot_limit()
+    ensures CAP==262144,
+{}
+
 pub open spec fn ordered(a: Seq<App>, stack: Seq<Entry>, base: int, args: Seq<usize>, n: int) -> bool {
     forall |j:int| 0<=j<n ==> {
         let e = #[trigger] args[j];

@@ -1838,13 +1838,15 @@ fn order(names: &[Cursor]) -> Check<Vec<usize>> {
     }
     let mut width = 1usize;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant width>0, n==names.len(), decreases n-width,
+        invariant width>0, n==names.len(),ids.len()==n,next.len()<=n,
+        decreases n-width,
     ))]
     while width < n {
         let mut start = 0;
         next.clear();
         #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant start<=n, width>0, n==names.len(), decreases n-start,
+            invariant start<=n, width>0, n==names.len(),ids.len()==n,next.len()==start,
+            decreases n-start,
         ))]
         while start < n {
             let mid = start + core::cmp::min(width, n - start);
@@ -1852,7 +1854,8 @@ fn order(names: &[Cursor]) -> Check<Vec<usize>> {
             let mut i = start;
             let mut j = mid;
             #[cfg_attr(verus_keep_ghost, verus_spec(
-                invariant i<=mid<=j<=end, decreases (mid-i)+(end-j),
+                invariant i<=mid<=j<=end<=n,ids.len()==n,next.len()+mid==i+j,
+                decreases (mid-i)+(end-j),
             ))]
             while i < mid || j < end {
                 let take_left = if i == mid {

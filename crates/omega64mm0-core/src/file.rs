@@ -902,6 +902,12 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
         return Err(crate::unify::MATCH);
     }
     let file = open(bytes, nt, nh)?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        // Both directory slices and the sort commands precede the proof.
+        assert(52+8*(nt+nh)<=bytes.len());
+        assert(nt+nh<=4194297);
+    }
     let defs = Vec::new();
     let mut order = target.check_source()?;
     // Reuse the checked permutation's allocation for the fresh projection table.

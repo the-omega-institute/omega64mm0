@@ -374,6 +374,36 @@ fn one_hypothesis_and_a_conversion() {
 }
 
 #[test]
+fn congruence_can_cross_the_entry_limit_by_63_slots() {
+    use omega64mm0_core::unify::CAP;
+    // Three applications, two saved entries and two stack entries precede
+    // congruence. Saving another copy of the proof costs exactly one slot.
+    for spare in [63, 62, 0] {
+        let mut code = vec![0x11];
+        code.extend([0x12; 63]);
+        code.extend([0x50, 2, 0x16]);
+        code.extend([0x12; 64]);
+        code.extend([0x50, 2, 0x52, 1]);
+        code.resize(code.len() + CAP - 7 - spare, 0x1f);
+        code.extend([0x17, 0x1a]);
+        code.extend([0x18; 64]);
+        code.push(0);
+        let mut st = State::default();
+        let mut fuel = code.len();
+        let result = st.execute(Cursor(&code), &[Cursor(&[]); 3], true, &mut fuel, &mut []);
+        if spare == 63 {
+            assert_eq!(result, Ok(2));
+            assert_eq!(fuel, 3); // three commands each have a one-byte operand
+        } else {
+            assert_eq!(result, Err(LIMIT));
+            assert_eq!(st.arena.len() + st.heap.len() + st.stack.len(), CAP + 63 - spare);
+            assert_eq!(st.stack.len(), 65);
+            assert_eq!(fuel, 68); // 64 reflexivities and end remain unread
+        }
+    }
+}
+
+#[test]
 fn congruence_checks_child_zero_first() {
     let mut st = State::default();
     for t in [0, 1, 3, 1, 0, 3] {
