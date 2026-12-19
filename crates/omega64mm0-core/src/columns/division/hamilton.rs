@@ -184,12 +184,193 @@ proof fn decode(t:u64,z:int)
     else {lemma_fundamental_div_mod_converse(z,m,-1,z+m);}
 }
 
+
+pub open spec fn next(x:u64,y:u64,k:u64,c:bool,h:int,prev:u64,acc:u64)->Word {
+    let i=(h/33) as u64;
+    let j=h%33;
+    if j==32 {
+        let p=Path{x,y,k,conjugate:c,words:seq![]};
+        canonical(acc,prev,negative(p,i))
+    } else if j%2==0 {
+        let v=if j==0 {0u64} else {prev};
+        canonical(v,v,false)
+    } else {
+        let bit=digit(raw(y,i^k),15-j/2);
+        let v=if bit==0 {0int} else {lane(x,i)%18446744073709551616int};
+        canonical(prev,v as u64,j==1)
+    }
+}
+
+// The preceding product word and preceding accumulator are always
+// earlier in the stream. At a component boundary start a fresh product.
+pub open spec fn word(x:u64,y:u64,k:u64,c:bool,h:int)->Word
+    decreases h,
+{
+    let prev=if h>0 {word(x,y,k,c,h-1).value} else {0u64};
+    let acc=if h>=33 && h%33==32 {word(x,y,k,c,h-33).value} else {0u64};
+    next(x,y,k,c,h,prev,acc)
+}
+
+pub open spec fn build(x:u64,y:u64,k:u64,c:bool)->Path {
+    Path{x,y,k,conjugate:c,words:Seq::new(132,|h:int|word(x,y,k,c,h))}
+}
+
+spec fn follows(p:Path,h:int)->bool {
+    let prev=if h>0 {p.words[h-1].value} else {0u64};
+    let acc=if h>=33 && h%33==32 {p.words[h-33].value} else {0u64};
+    p.words[h]==next(p.x,p.y,p.k,p.conjugate,h,prev,acc)
+}
+
+proof fn built(p:Path,h:int)
+    requires p==build(p.x,p.y,p.k,p.conjugate),0<=h<132,
+    ensures follows(p,h),p.words[h]==canonical(p.words[h].left,p.words[h].right,p.words[h].sub),
+{
+    assert(p.words[h]==word(p.x,p.y,p.k,p.conjugate,h));
+    if h>0 {assert(p.words[h-1]==word(p.x,p.y,p.k,p.conjugate,h-1));}
+    if h>=33 {assert(p.words[h-33]==word(p.x,p.y,p.k,p.conjugate,h-33));}
+}
+
+proof fn build_round(p:Path,i:int,k:int)
+    requires p==build(p.x,p.y,p.k,p.conjugate),0<=i<4,0<=k<16,
+    ensures round(p,i,k),
+{
+    let at=33*i+2*(15-k);
+    built(p,at);
+    built(p,at+1);
+    assert(at/33==i && (at+1)/33==i && (at+1)%33/2==15-k);
+}
+
+proof fn build_sum(p:Path,i:int)
+    requires p==build(p.x,p.y,p.k,p.conjugate),0<=i<4,
+    ensures accumulate(p,i),
+{
+    built(p,33*i+32);
+}
+
+proof fn decoded_path(p:Path,s:Seq<int>)
+    requires wiring(p,s),certified(p),
+    ensures p.words[131].value as i64 as int==component(p),
+        p.words[131].value==component(p)%18446744073709551616int,
+        -4294967296<=component(p)<=4294967296,
+        p.k==0 && p.conjugate ==> component(p)==dot(p.x,p.y),
+{
+    add_term(p,s,0,0);
+    add_term(p,s,1,term(p,0));
+    add_term(p,s,2,term(p,0)+term(p,1));
+    add_term(p,s,3,term(p,0)+term(p,1)+term(p,2));
+    if p.k==0 && p.conjugate {
+        let k=p.k;
+        assert((0u64^k)==0 && (1u64^k)==1 && (2u64^k)==2 && (3u64^k)==3)
+            by(bit_vector) requires k==0;
+    }
+    decode(p.words[131].value,component(p));
+}
+
+pub proof fn construct_path(x:u64,y:u64,k:u64,c:bool)
+    requires k<4,
+    ensures ({
+        let p=build(x,y,k,c);
+        let s=construct::word_table(p.words);
+        &&& wiring(p,s) && shape(s)
+        &&& p.words[131].value as i64 as int==component(p)
+        &&& p.words[131].value==component(p)%18446744073709551616int
+        &&& k==0 && c ==> component(p)==dot(x,y)
+        &&& forall |h:int| 0<=h<132 ==> result(#[trigger] p.words[h])
+    }),
+{
+    let p=build(x,y,k,c);
+    assert forall |h:int| 0<=h<132 implies #[trigger] p.words[h]==
+        canonical(p.words[h].left,p.words[h].right,p.words[h].sub) by {built(p,h);}
+    construct::fill(p.words);
+    assert forall |i:int,j:int| 0<=i<4 && 0<=j<16 implies #[trigger] round(p,i,j) by {
+        build_round(p,i,j);
+    }
+    assert forall |i:int| 0<=i<4 implies #[trigger] accumulate(p,i) by {build_sum(p,i);}
+    decoded_path(p,construct::word_table(p.words));
+}
+
+proof fn forced(p:Path,s:Seq<int>,h:int)
+    requires wiring(p,s),0<=h<132,
+        p.words[h]==canonical(p.words[h].left,p.words[h].right,p.words[h].sub),
+    ensures follows(p,h),
+{
+    let i=h/33;
+    let j=h%33;
+    assert(h==33*i+j);
+    if j==32 {
+        assert(accumulate(p,i));
+    } else {
+        let k=15-j/2;
+        assert(round(p,i,k));
+        if j%2==0 {assert(h==33*i+2*(15-k));}
+        else {assert(h==33*i+2*(15-k)+1);}
+    }
+}
+
+proof fn same_prefix(p:Path,n:int)
+    requires 0<=n<=132,forall |h:int| 0<=h<132 ==> #[trigger] follows(p,h),
+    ensures forall |h:int| 0<=h<n ==> #[trigger] p.words[h]==word(p.x,p.y,p.k,p.conjugate,h),
+    decreases n,
+{
+    if n>0 {
+        let h=n-1;
+        same_prefix(p,h);
+        assert(follows(p,h));
+        if h>0 {assert(p.words[h-1]==word(p.x,p.y,p.k,p.conjugate,h-1));}
+        if h>=33 {assert(p.words[h-33]==word(p.x,p.y,p.k,p.conjugate,h-33));}
+        assert(p.words[h]==word(p.x,p.y,p.k,p.conjugate,h));
+    }
+}
+
+proof fn recover(p:Path,s:Seq<int>)
+    requires shape(s),wiring(p,s),certified(p),
+        forall |id:int| 0<=id<20 ==> #[trigger] correct(s,id),
+    ensures p==build(p.x,p.y,p.k,p.conjugate),s==construct::word_table(p.words),
+{
+    construct::recover_words(p.words,s);
+    assert forall |h:int| 0<=h<132 implies #[trigger] follows(p,h) by {forced(p,s,h);}
+    same_prefix(p,132);
+    assert(p.words =~= build(p.x,p.y,p.k,p.conjugate).words);
+}
+
+pub open spec fn bodies(t:Expected,i:int,x:u64,y:u64,k:u64,c:bool)->bool {
+    let p=build(x,y,k,c);
+    &&& k<4 && 0<=i && 2*i+1<t.rows@.len()
+    &&& t.rows@[2*i].0@==call_text(t,2,bits(t,last(p),p.words[131].value,0))
+    &&& t.rows@[2*i+1].0@==call_text(t,2,entries(t,construct::word_table(p.words),0))
+}
+
+pub proof fn characterize(t:Expected,m:Seq<u8>,n:usize,i:int,x:u64,y:u64,k:u64,c:bool)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,n),crate::text::canonical_text(t),
+    ensures bodies(t,i,x,y,k,c) <==> (exists |p:Path,s:Seq<int>,r:u64|
+        p.x==x && p.y==y && p.k==k && p.conjugate==c && #[trigger] pair(t,i,s,p,r)),
+        bodies(t,i,x,y,k,c) ==> ({
+            let p=build(x,y,k,c);
+            pair(t,i,construct::word_table(p.words),p,p.words[131].value)
+        }),
+{
+    if bodies(t,i,x,y,k,c) {
+        construct_path(x,y,k,c);
+        let p=build(x,y,k,c);
+        assert(pair(t,i,construct::word_table(p.words),p,p.words[131].value));
+    }
+    if exists |p:Path,s:Seq<int>,r:u64|
+        p.x==x && p.y==y && p.k==k && p.conjugate==c && #[trigger] pair(t,i,s,p,r) {
+        let (p,s,r)=choose |p:Path,s:Seq<int>,r:u64|
+            p.x==x && p.y==y && p.k==k && p.conjugate==c && #[trigger] pair(t,i,s,p,r);
+        from_pair(t.source.0@,m,n,t,i,s,p,r);
+    }
+}
+
 pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<int>,
     p:Path,t:u64)
     requires crate::checked(target,mmb,n),u.source.0@==target,
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),pair(u,row,s,p,t),
     ensures n==u.rows@.len(),p.k<4,t==p.words[131].value,
+        p==build(p.x,p.y,p.k,p.conjugate),s==construct::word_table(p.words),
+        bodies(u,row,p.x,p.y,p.k,p.conjugate),
         t as i64 as int==component(p),t==component(p)%18446744073709551616int,
         -4294967296<=component(p)<=4294967296,
         p.k==0 && p.conjugate ==> component(p)==dot(p.x,p.y),
@@ -203,17 +384,9 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
         exact_word(p.words[i]);
     }
     assert(certified(p));
-    add_term(p,s,0,0);
-    add_term(p,s,1,term(p,0));
-    add_term(p,s,2,term(p,0)+term(p,1));
-    add_term(p,s,3,term(p,0)+term(p,1)+term(p,2));
-    if p.k==0 && p.conjugate {
-        let k=p.k;
-        assert((0u64^k)==0 && (1u64^k)==1 && (2u64^k)==2 && (3u64^k)==3)
-            by(bit_vector) requires k==0;
-    }
+    decoded_path(p,s);
     assert(uses(p.words[131],s));
     close_witness(v,d,u,2*row,last(p),t);
-    decode(t,component(p));
+    recover(p,s);
 }
 }

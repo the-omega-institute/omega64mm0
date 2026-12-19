@@ -451,6 +451,13 @@ one modulo its own modulus and zero modulo the others. The difference
 between any two solutions is divisible by 3, 4 and 5, hence by 60.
 The range check leaves at most one.
 
+For every residue triple in range, [`crt::construct_path`](../crates/omega64mm0-core/src/columns/division/crt.rs)
+constructs the 14 words from this formula and the three quotients.
+For a canonical layout of a checked target under the same reference,
+`crt::characterize` proves that a wired pair exists exactly for the
+valid inputs whose two conclusion bodies match this construction.
+`from_crt` also recovers every intermediate word and all 20 slots.
+
 The receiver must bind all three original slots, including references,
 to both labels and check all intermediate wires against the same board.
 Rows 5 and 7 give 55 through different source slots. The conversion
@@ -597,8 +604,18 @@ The [erased proof](../crates/omega64mm0-core/src/columns/division/hamilton.rs)
 reference and canonical layout with the wired boards. It derives
 every word result, the exact signed component in [-2^32,2^32],
 its 64-bit residue and its signed decoding. At k = 0 with conjugation
-the result is the dot product. Production wiring, compilation for all
-valid inputs and resource bounds remain separate obligations.
+the result is the dot product.
+
+For arbitrary input words, either conjugation choice and any component
+index below four, `hamilton::construct_path` builds all 132 words
+from the two inputs, component and choice. A word can read only the
+previous word and the previous accumulator. `hamilton::characterize`
+proves the corresponding equivalence for the two conclusion bodies
+and a wired pair in the same checked layout. `from_pair` recovers
+the whole path and the shared arithmetic table, including unused
+slots. A conjugated component zero and a dot product still need
+separate labels. Production wiring, compilation for all valid inputs
+and resource bounds remain separate obligations.
 
 ## Counting source digits
 

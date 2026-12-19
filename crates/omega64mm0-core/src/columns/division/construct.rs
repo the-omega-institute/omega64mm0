@@ -340,6 +340,76 @@ proof fn slot_value(s:Seq<int>,j:int)
     if j<16 {entry_correct(j);}
 }
 
+
+// CRT and Hamilton boards contain only arithmetic slots. A slot belongs
+// to the board precisely when a column of some intermediate word uses it.
+pub open spec fn word_table(w:Seq<Word>)->Seq<int> {
+    Seq::new(20,|j:int|if exists |i:int| 0<=i<w.len() && visits(#[trigger] w[i],j)
+        {entry(j)} else {-1int})
+}
+
+pub(super) proof fn fill(w:Seq<Word>)
+    requires forall |i:int| 0<=i<w.len() ==> #[trigger] w[i]==
+        canonical(w[i].left,w[i].right,w[i].sub),
+    ensures ({
+        let s=word_table(w);
+        &&& shape(s)
+        &&& forall |id:int| 0<=id<20 ==> #[trigger] correct(s,id)
+        &&& forall |id:int| 0<=id<20 && #[trigger] s[id]>=0 ==>
+            exists |i:int| 0<=i<w.len() && visits(#[trigger] w[i],id)
+        &&& forall |i:int| 0<=i<w.len() ==> uses(#[trigger] w[i],s) && result(w[i])
+    }),
+{
+    let s=word_table(w);
+    assert forall |id:int| 0<=id<20 implies #[trigger] correct(s,id) by {
+        if id<16 {entry_correct(id);}
+    }
+    assert forall |i:int| 0<=i<w.len() implies uses(#[trigger] w[i],s) && result(w[i]) by {
+        let a=w[i];
+        assert(a==canonical(a.left,a.right,a.sub));
+        all_inputs(a.left,a.right,a.sub);
+        assert forall |k:int| 0<=k<64 implies s[#[trigger] index(a,k)]==outputs(a,k) by {
+            assert(encoded(a,k));
+            assert(visits(a,index(a,k)));
+            assert(exists |h:int| 0<=h<w.len() && visits(#[trigger] w[h],index(a,k)));
+        }
+    }
+}
+
+pub(super) proof fn recover_words(w:Seq<Word>,s:Seq<int>)
+    requires shape(s),
+        forall |id:int| 0<=id<20 ==> #[trigger] correct(s,id),
+        forall |id:int| 0<=id<20 && #[trigger] s[id]>=0 ==>
+            exists |i:int| 0<=i<w.len() && visits(#[trigger] w[i],id),
+        forall |i:int| 0<=i<w.len() ==> uses(#[trigger] w[i],s) && result(w[i]),
+    ensures s==word_table(w),
+        forall |i:int| 0<=i<w.len() ==> #[trigger] w[i]==canonical(w[i].left,w[i].right,w[i].sub),
+{
+    assert forall |i:int| 0<=i<w.len() implies #[trigger] w[i]==
+        canonical(w[i].left,w[i].right,w[i].sub) by {
+        let a=w[i];
+        let b=canonical(a.left,a.right,a.sub);
+        checked_word(a,s);
+        all_inputs(a.left,a.right,a.sub);
+        assert forall |j:int| 0<=j<64 implies #[trigger] equation(b,j) by {
+            assert(encoded(b,j));
+            column_identity(digit(b.left as int,j),digit(b.right as int,j),b.flags[j],b.sub);
+        }
+        same_word(a,b);
+    }
+    assert forall |id:int| 0<=id<20 implies #[trigger] s[id]==word_table(w)[id] by {
+        if exists |i:int| 0<=i<w.len() && visits(#[trigger] w[i],id) {
+            let i=choose |i:int| 0<=i<w.len() && visits(#[trigger] w[i],id);
+            let a=w[i];
+            assert(uses(a,s));
+            let j=choose |j:int| 0<=j<64 && #[trigger] index(a,j)==id;
+            assert(s[index(a,j)]==outputs(a,j) && a.flags[j+1]>=0);
+            slot_value(s,id);
+        }
+    }
+    assert(ext_equal(s,word_table(w)));
+}
+
 proof fn exact_table(v:Request,s:Seq<int>,b:Request)
     requires active(v,b),connected(v,s),shape(s),
         forall |j:int| 0<=j<20 ==> #[trigger] correct(s,j),
