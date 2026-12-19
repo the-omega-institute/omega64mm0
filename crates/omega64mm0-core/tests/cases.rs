@@ -257,11 +257,17 @@ fn declaration_order_and_ground_normalization() {
             args: vec![2; 64],
         },
     ];
-    assert_eq!(close_board(&a, &defs, 3, &mut 128), Ok(()));
-    assert_eq!(close_board(&a, &defs, 3, &mut 127), Err(Limit));
+    for mut available in [0, 1, 64, 127, 128, 129, usize::MAX] {
+        let budget = available;
+        let result = close_board(&a, &defs, 3, &mut available);
+        assert_eq!(result, if budget < 128 { Err(Limit) } else { Ok(()) });
+        assert_eq!(available, budget.saturating_sub(128));
+    }
     for k in 0..64 {
         a[3].args[k] = 1;
-        assert_eq!(close_board(&a, &defs, 3, &mut 128), Err(BadBit(k)));
+        let mut available = 128;
+        assert_eq!(close_board(&a, &defs, 3, &mut available), Err(BadBit(k)));
+        assert_eq!(available, 128 - (2 * k + 1));
         a[3].args[k] = 2;
     }
     for child in [2, 3, usize::MAX] {

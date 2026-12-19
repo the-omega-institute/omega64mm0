@@ -53,6 +53,31 @@ pub open spec fn normal(a: Seq<App>, defs: Seq<usize>, vars: usize, i: int) -> O
     }
 }
 
+// Work on a successful reduction includes the final leaf. Branches
+// that the selected projection does not visit incur no reduction cost.
+pub open spec fn path_cost(a: Seq<App>, defs: Seq<usize>, i: int) -> int
+    decreases i,
+{
+    if i < 0 || i >= a.len() { 0 } else {
+        let id = a[i].id;
+        let xs = a[i].args@;
+        if id <= 2 || id >= defs.len() || defs[id as int] >= xs.len() {
+            1
+        } else {
+            let j = xs[defs[id as int] as int];
+            if j < i { 1 + path_cost(a,defs,j as int) } else { 1 }
+        }
+    }
+}
+
+pub open spec fn board_cost(a: Seq<App>, defs: Seq<usize>, root: int, n: int) -> int
+    decreases n,
+{
+    if n <= 0 { 0 } else {
+        board_cost(a,defs,root,n-1) + path_cost(a,defs,a[root].args@[n-1] as int)
+    }
+}
+
 // Evaluate a definition in an arbitrary environment of bit values.
 // This definition substitutes actuals at leaves, unlike normal which
 // returns a formal parameter index and never receives the environment.
@@ -107,6 +132,9 @@ pub open spec fn all_ok(a: Seq<App>, defs: Seq<usize>, root: int, n: int) -> boo
     ensures
         *final(fuel) <= *old(fuel),
         !matches!(r, Err(ReductionError::BadBit(_))),
+        matches!(r, Err(ReductionError::Limit)) ==> *final(fuel)==0,
+        r.is_ok() ==> *final(fuel) + path_cost(arena@,defs@,root as int) == *old(fuel)
+            && *final(fuel) < *old(fuel),
         r.is_ok() ==> normal(arena@,defs@,vars,root as int) == Some(r.unwrap()),
         r.is_ok() ==> (if vars==0 {r.unwrap()<2} else {r.unwrap()<vars}),
 ))]
@@ -120,6 +148,8 @@ pub fn reduce(
     let mut i = root;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant *fuel <= *old(fuel),
+            *fuel + path_cost(arena@,defs@,root as int)
+                == *old(fuel) + path_cost(arena@,defs@,i as int),
             normal(arena@,defs@,vars,root as int) == normal(arena@,defs@,vars,i as int),
         decreases i,
     ))]
@@ -161,6 +191,8 @@ pub fn reduce(
     ensures
         *final(fuel) <= *old(fuel),
         r.is_err() ==> final(defs)@ == old(defs)@,
+        r.is_ok() ==> *final(fuel) + path_cost(arena@,old(defs)@,root as int) == *old(fuel)
+            && *final(fuel) < *old(fuel),
         r.is_ok() ==> term+1==old(defs).len() && term>=3 && vars>0 &&
             old(defs)@[term as int]==VAR &&
             final(defs)@ == old(defs)@.update(term as int,final(defs)@[term as int]) &&
@@ -208,9 +240,13 @@ pub fn declare(
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         *final(fuel) <= *old(fuel),
-        r.is_ok() ==> all_ok(arena@,defs@,root as int,64),
+        r.is_ok() ==> all_ok(arena@,defs@,root as int,64)
+            && *final(fuel) + board_cost(arena@,defs@,root as int,64)==*old(fuel)
+            && *final(fuel) + 64 <= *old(fuel),
+        matches!(r, Err(ReductionError::Limit)) ==> *final(fuel)==0,
         match r {
             Err(ReductionError::BadBit(k)) => k<64 && all_ok(arena@,defs@,root as int,k as int)
+                && *final(fuel) + board_cost(arena@,defs@,root as int,k+1)==*old(fuel)
                 && normal(arena@,defs@,0,arena@[root as int].args@[k as int] as int)==Some(1usize),
             _ => true,
         },
@@ -226,13 +262,19 @@ pub fn close_board(
     }
     let mut k = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant k<=64, *fuel <= *old(fuel), all_ok(arena@,defs@,root as int,k as int),
+        invariant k<=64, *fuel + k <= *old(fuel), all_ok(arena@,defs@,root as int,k as int),
+            *fuel + board_cost(arena@,defs@,root as int,k as int)==*old(fuel),
         decreases 64-k,
     ))]
     while k < 64 {
         let bit = arena[root].args[k];
         if bit >= root {
             return Err(ReductionError::Invalid);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(board_cost(arena@,defs@,root as int,k+1)
+                == board_cost(arena@,defs@,root as int,k as int)+path_cost(arena@,defs@,bit as int));
         }
         let value = match reduce(arena, defs, 0, bit, fuel) {
             Ok(v) => v,

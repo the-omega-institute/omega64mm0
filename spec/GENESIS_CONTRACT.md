@@ -759,8 +759,25 @@ separate from the pure kernel judgment.
 
 Target bytes are limited to 16 MiB and proof bytes to 32 MiB. The checker
 allocates bounded scratch space including 262144 unification slots. It sets
-the proof work counter to 64 times the proof length. Failure to obtain a
-successful judgment leaves the claim unproved. These limits do not establish
+the proof work counter to 64 times the proof length in bytes.
+
+For each accepted declaration, the next declaration starts with the
+remaining counter. The first three primitives use no proof commands.
+Every other declaration spends at least one step executing the proof
+and one unifying it. Reduction charges exactly one step per visited
+node including the leaf. Each definition follows one path. Each theorem
+follows 64 paths, charging shared nodes on each visit. For example, 64
+paths of length two consume exactly 128 reduction steps. A budget of
+127 runs out on the final column.
+
+Thus a file with D definitions and T theorems must satisfy
+`3*D + 66*T <= 64*proof_bytes`. The public checker uses D >= 126
+from the fixed prefix. This necessary condition alone cannot establish
+acceptance. It bounds work charged to the counter. Parsing, allocation,
+I/O and elapsed time have separate costs.
+
+Failure to obtain a successful judgment leaves the claim unproved.
+These limits do not establish
 that all valid programs can be compiled or that every input fits a particular
 machine. The upper layers must establish segmentation, termination and
 the original resource budgets.

@@ -117,6 +117,13 @@ impl State {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+// Each successful bind pays for at least one command, one unification
+// step, and every visited node in the actual reduction.
+pub open spec fn reduction_cost(st:State,p:Seq<usize>,thm:bool,e:usize)->int {
+    if thm { conversion::board_cost(st.arena@,p,e as int,64) }
+    else { conversion::path_cost(st.arena@,p,e as int) }
+}
+
 pub open spec fn bound(st:State,input:Seq<u8>,decl:Seq<u8>,defs:Seq<Cursor>,thm:bool,
     params:Seq<usize>,oldp:Seq<usize>,newp:Seq<usize>,e:usize,used:usize)->bool {
     let id=defs.len() as int;
@@ -146,6 +153,9 @@ impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
             r.is_err() ==> final(projections)@==old(projections)@,
+            r.is_ok() ==> *final(fuel) + 2
+                + reduction_cost(*final(self),old(projections)@,thm,r.unwrap().0) <= *old(fuel),
+            r.is_ok() ==> *final(fuel) + (if thm {66int} else {3int}) <= *old(fuel),
             r.is_ok() ==> fresh(*old(self)) && *final(fuel)<*old(fuel)
                 && bound(*final(self),input.0@,decl.0@,defs@,thm,params@,
                      old(projections)@,final(projections)@,r.unwrap().0,r.unwrap().1),

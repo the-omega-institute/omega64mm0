@@ -145,7 +145,8 @@ fn push_label<'a>(labels: &mut Vec<Cursor<'a>>, name: &'a [u8]) {
 /// is the number of conditional theorems, not the number of program rows.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> genesis@==GENESIS@ && checked(target@,mmb@,r.unwrap())
-        && r.unwrap()>0 && target.len()<=16777216 && mmb.len()<=33554432,
+        && r.unwrap()>0 && target.len()<=16777216 && 48<=mmb.len()<=33554432
+        && 3*126 + 66*r.unwrap() <= 64*mmb.len(),
 ))]
 pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> {
     if genesis.len() != GENESIS.len() || genesis != GENESIS.as_slice() {
@@ -218,7 +219,10 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
     let mut work = alloc::vec![0usize; CAP];
     file::verify(mmb, t, &mut work)?;
     #[cfg(verus_keep_ghost)]
-    proof! { assert(checked(target@,mmb@,rows.len())); }
+    proof! {
+        assert(t.bodies@.len()>=126);
+        assert(checked(target@,mmb@,rows.len()));
+    }
     Ok(rows.len())
 }
 

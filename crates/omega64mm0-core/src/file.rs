@@ -295,14 +295,15 @@ spec fn body(s:Scan)->Seq<u8> {
     b.subrange(1+reader::width(b[0]),reader::operand(b))
 }
 
-spec fn evidence(s:Scan,i:usize,thm:bool,n:usize,u:Block,used:usize,out:Seq<usize>)->bool {
+spec fn evidence(s:Scan,i:usize,thm:bool,n:usize,u:Block,used:usize,out:Seq<usize>,spent:int)->bool {
     exists |st:State,e:usize,params:Seq<usize>|
         params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,thm,
             params,slots(s.proj@,thm),out,e,used)
             && crate::text::corresponds(s.target,i,thm,st,e,n)
+            && 2 + machine::reduction_cost(st,slots(s.proj@,thm),thm,e) <= spent
 }
 
-spec fn row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize)->bool {
+spec fn row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize,spent:int)->bool {
     let thm=i>=nt;
     let b=proof_bytes(s);
     let d=s.defs@;
@@ -320,9 +321,9 @@ spec fn row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usiz
             && t.defs@[d.len() as int].0@==u.body.0@.take(used as int)
     }
     &&& if i<3 {
-        used==0 && body(s).len()==0 && t.proj@==p.push(VAR)
+        spent==0 && used==0 && body(s).len()==0 && t.proj@==p.push(VAR)
     } else {
-        evidence(s,i,thm,n,u,used,t.proj@)
+        spent >= (if thm {66int} else {3int}) && evidence(s,i,thm,n,u,used,t.proj@,spent)
     }
 }
 
@@ -332,12 +333,12 @@ spec fn done(s:Scan,nt:usize)->bool {
     &&& s.defs@.len()==nt && s.proj@.len()==nt
     &&& proof_bytes(s).len()==5 && zeros(proof_bytes(s))
 }
-spec fn checks(s:Scan,i:usize,nt:usize,total:usize)->bool
+spec fn checks(s:Scan,i:usize,nt:usize,total:usize,fuel:usize)->bool
     decreases total-i,
 {
     if i>=total {i==total && done(s,nt)}
-    else {exists |t:Scan,n:usize,u:Block,used:usize|
-        #[trigger] row(s,t,i,nt,total,n,u,used) && checks(t,(i+1) as usize,nt,total)}
+    else {exists |t:Scan,n:usize,u:Block,used:usize,rest:usize|
+        #[trigger] row(s,t,i,nt,total,n,u,used,fuel-rest) && checks(t,(i+1) as usize,nt,total,rest)}
 }
 pub closed spec fn accepted(b:Seq<u8>,target:Expected)->bool {
     let nt=target.names@.len() as usize;
@@ -346,7 +347,7 @@ pub closed spec fn accepted(b:Seq<u8>,target:Expected)->bool {
     &&& target.bodies@.len()+3==nt
     &&& nt+nh<=usize::MAX
     &&& exists |s:Scan| s.target==target && layout(b,nt,nh,s.file) && s.defs@.len()==0 && s.proj@.len()==0
-        && #[trigger] checks(s,0,nt,(nt+nh) as usize)
+        && #[trigger] checks(s,0,nt,(nt+nh) as usize,(64*b.len()) as usize)
 }
 
 pub proof fn accepted_source(b:Seq<u8>,t:Expected)
@@ -360,14 +361,14 @@ proof fn start_scan(b:Seq<u8>,target:Expected,scan:Scan,nt:usize,nh:usize,total:
         scan.defs@.len()==0, scan.proj@.len()==0, crate::text::source(target),
         nt==target.names@.len(), nh==target.rows@.len(),
         target.bodies@.len()+3==nt, nt+nh==total,
-    ensures checks(scan,0,nt,total) ==> accepted(b,target),
+    ensures checks(scan,0,nt,total,(64*b.len()) as usize) ==> accepted(b,target),
 {
-    if checks(scan,0,nt,total) {
+    if checks(scan,0,nt,total,(64*b.len()) as usize) {
         assert(nt+nh<=usize::MAX);
         assert((target.names@.len() as usize)==nt && (target.rows@.len() as usize)==nh);
         assert((nt+nh) as usize==total);
         assert(exists |s:Scan| s.target==target && layout(b,nt,nh,s.file)
-            && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,total));
+            && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,total,(64*b.len()) as usize));
         assert(accepted(b,target));
     }
 }
@@ -478,21 +479,23 @@ proof fn board_values(a:Seq<App>,d:Seq<Definition>,p:Seq<usize>,e:usize,h:usize)
     }
 }
 
-proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>)
-    requires checks(s,i,nt,total),crate::text::source(s.target),
+proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>,fuel:usize)
+    requires checks(s,i,nt,total,fuel),crate::text::source(s.target),
         nt<=i<=total,nt==s.target.names@.len(),
         d.len()+3==nt,conversion::agrees(d,s.proj@),
-    ensures forall |k:int| i-nt<=k<total-nt ==> #[trigger] conclusion(s.target,d,k),
+    ensures 66*(total-i)<=fuel,
+        forall |k:int| i-nt<=k<total-nt ==> #[trigger] conclusion(s.target,d,k),
     decreases total-i,
 {
     if i<total {
-        let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
-            #[trigger] row(s,t,i,nt,total,n,u,used) && checks(t,(i+1) as usize,nt,total);
-        assert(evidence(s,i,true,n,u,used,t.proj@));
+        let (t,n,u,used,rest)=choose |t:Scan,n:usize,u:Block,used:usize,rest:usize|
+            #[trigger] row(s,t,i,nt,total,n,u,used,fuel-rest) && checks(t,(i+1) as usize,nt,total,rest);
+        assert(evidence(s,i,true,n,u,used,t.proj@,fuel-rest));
         let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
             params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,true,
                 params,slots(s.proj@,true),t.proj@,e,used)
-                && crate::text::corresponds(s.target,i,true,st,e,n);
+                && crate::text::corresponds(s.target,i,true,st,e,n)
+                && 2 + machine::reduction_cost(st,slots(s.proj@,true),true,e) <= fuel-rest;
         machine::checked_shape(body(s),true,s.defs@,st,e);
         crate::text::result_spelling(s.target,i,true,st,e,n);
         crate::text::premise_shape(s.target,i,st,e);
@@ -502,35 +505,37 @@ proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>)
         board_values(a,d,s.proj@,e,h);
         assert(conclusion_at(s.target,d,i-nt,a,h,e));
         assert(conclusion(s.target,d,i-nt));
-        expand_theorems(t,(i+1) as usize,nt,total,d);
+        expand_theorems(t,(i+1) as usize,nt,total,d,rest);
     }
 }
 
-proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>)
-    requires checks(s,i,nt,total),crate::text::source(s.target),
+proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>,fuel:usize)
+    requires checks(s,i,nt,total,fuel),crate::text::source(s.target),
         i<=nt,nt>=3,nt==s.target.names@.len(),
         nt==s.target.bodies@.len()+3,total==nt+s.target.rows@.len(),
         s.proj@.len()==i, d.len()==if i<3 {0int} else {i-3},
         conversion::agrees(d,s.proj@), library(s.target,d),
     ensures expanded(s.target),
+        3*(nt-(if i<3 {3int} else {i as int})) + 66*(total-nt) <= fuel,
     decreases nt-i,
 {
     if i==nt {
-        expand_theorems(s,nt,nt,total,d);
+        expand_theorems(s,nt,nt,total,d,fuel);
         reveal(expanded);
         assert(complete_library(s.target,d));
         return;
     }
-    let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
-        #[trigger] row(s,t,i,nt,total,n,u,used) && checks(t,(i+1) as usize,nt,total);
+    let (t,n,u,used,rest)=choose |t:Scan,n:usize,u:Block,used:usize,rest:usize|
+        #[trigger] row(s,t,i,nt,total,n,u,used,fuel-rest) && checks(t,(i+1) as usize,nt,total,rest);
     if i<3 {
-        expand_definitions(t,(i+1) as usize,nt,total,d);
+        expand_definitions(t,(i+1) as usize,nt,total,d,rest);
     } else {
-        assert(evidence(s,i,false,n,u,used,t.proj@));
+        assert(evidence(s,i,false,n,u,used,t.proj@,fuel-rest));
         let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
             params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,false,
                 params,slots(s.proj@,false),t.proj@,e,used)
-                && crate::text::corresponds(s.target,i,false,st,e,n);
+                && crate::text::corresponds(s.target,i,false,st,e,n)
+                && 2 + machine::reduction_cost(st,slots(s.proj@,false),false,e) <= fuel-rest;
         machine::checked_shape(body(s),false,s.defs@,st,e);
         crate::text::result_spelling(s.target,i,false,st,e,n);
         let b=Definition{arena:st.arena@,root:e,vars:n};
@@ -546,29 +551,34 @@ proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition
         conversion::extend(d,p,b,q);
         assert(st.arena.len()==b.arena.len());
         extend_library(s.target,d,b);
-        expand_definitions(t,(i+1) as usize,nt,total,d.push(b));
+        expand_definitions(t,(i+1) as usize,nt,total,d.push(b),rest);
     }
 }
 
-proof fn sound(b:Seq<u8>,target:Expected)
+// Each definition and theorem must fit the single budget of the supplied
+// file. The first three primitive declarations have no proof commands.
+pub proof fn sound(b:Seq<u8>,target:Expected)
     requires accepted(b,target),
     ensures expanded(target),
+        3*target.bodies@.len() + 66*target.rows@.len() <= 64*b.len(),
+        48<=b.len()<=33554432,
 {
     let nt=target.names@.len() as usize;
     let nh=target.rows@.len() as usize;
     assert(target.names.len()==nt && target.rows.len()==nh);
     let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
-        && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,(nt+nh) as usize);
-    expand_definitions(s,0,nt,(nt+nh) as usize,Seq::empty());
+        && s.defs@.len()==0 && s.proj@.len()==0 && #[trigger] checks(s,0,nt,(nt+nh) as usize,(64*b.len()) as usize);
+    assert(64*b.len() <= usize::MAX);
+    expand_definitions(s,0,nt,(nt+nh) as usize,Seq::empty(),(64*b.len()) as usize);
 }
 
-proof fn link(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize)
-    requires row(s,t,i,nt,total,n,u,used),
-    ensures checks(t,(i+1) as usize,nt,total) ==> checks(s,i,nt,total),
+proof fn link(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize,fuel:usize,rest:usize)
+    requires row(s,t,i,nt,total,n,u,used,fuel-rest),
+    ensures checks(t,(i+1) as usize,nt,total,rest) ==> checks(s,i,nt,total,fuel),
 {
-    if checks(t,(i+1) as usize,nt,total) {
-        assert(exists |next:Scan,k:usize,v:Block,j:usize|
-            #[trigger] row(s,next,i,nt,total,k,v,j) && checks(next,(i+1) as usize,nt,total));
+    if checks(t,(i+1) as usize,nt,total,rest) {
+        assert(exists |next:Scan,k:usize,v:Block,j:usize,r:usize|
+            #[trigger] row(s,next,i,nt,total,k,v,j,fuel-r) && checks(next,(i+1) as usize,nt,total,r));
     }
 }
 }
@@ -577,7 +587,7 @@ impl<'a, 't> Scan<'a, 't> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
             r.is_ok() ==> i<total &&
-              (checks(*final(self),(i+1) as usize,nt,total) ==> checks(*old(self),i,nt,total)),
+              (checks(*final(self),(i+1) as usize,nt,total,*final(fuel)) ==> checks(*old(self),i,nt,total,*old(fuel))),
     ))]
     fn next(
         &mut self,
@@ -643,7 +653,7 @@ impl<'a, 't> Scan<'a, 't> {
                 assert(stmt.0@==body(s));
                 assert(machine::bound(st,body(s),u.body.0@,s.defs@,thm,params@,
                     slots(p,thm),self.proj@,e,len));
-                assert(evidence(s,i,thm,n,u,len,self.proj@));
+                assert(evidence(s,i,thm,n,u,len,self.proj@,*old(fuel)-*fuel));
             }
             len
         };
@@ -665,9 +675,9 @@ impl<'a, 't> Scan<'a, 't> {
                 assert(body(*old(self)).len()==0);
                 assert(self.proj@==old(self).proj@.push(VAR));
             } else {
-                assert(evidence(*old(self),i,thm,n,u,used,self.proj@));
+                assert(evidence(*old(self),i,thm,n,u,used,self.proj@,*old(fuel)-*fuel));
             }
-            link(*old(self),*self,i,nt,total,n,u,used);
+            link(*old(self),*self,i,nt,total,n,u,used,*old(fuel),*fuel);
         }
         Ok(())
     }
@@ -693,6 +703,8 @@ impl<'a, 't> Scan<'a, 't> {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> accepted(bytes@,target) && expanded(target)
+        && 48<=bytes.len() && target.bodies@.len()+3==target.names@.len()
+        && 3*target.bodies@.len() + 66*target.rows@.len() <= 64*bytes.len()
         && crate::text::fixed(target)
         && crate::text::unique_names(target.names@)
         && crate::text::unique_names(target.labels@),
@@ -723,7 +735,7 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
     proof! {start_scan(bytes@,target,scan,nt,nh,total);}
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=total, checks(scan,i,nt,total) ==> accepted(bytes@,target),
+        invariant i<=total, checks(scan,i,nt,total,fuel) ==> accepted(bytes@,target),
         decreases total-i,
     ))]
     while i < total {
