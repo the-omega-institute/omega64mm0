@@ -513,7 +513,21 @@ It derives the input ranges, the equivalence between no accumulated
 borrow and all six sufficient lanes, and the result of every word.
 When all six lanes suffice, even a request for the hit bit requires
 every increment to fit. The proof recovers each output digit of step and the original
-four head bits. It gives no construction for an arbitrary valid source.
+four head bits.
+
+Given just the three operands and operation, `lanes::construct_path`
+builds all 27 or 39 words for every input in `lanes::domain`. The
+prefix predicate tests every earlier extraction for a borrow. All
+six input formats must pass even on a miss. Only a successful prefix
+of length six enables the twelve increment and range words.
+
+For any canonical layout of the checked target under the same
+reference, `lanes::characterize` proves that some wired pair for
+those operands and operation exists exactly when the domain holds
+and the two conclusion bodies match the construction. `from_pair`
+recovers the entire constructed path, including all seven prefix
+flags, 65 flags per word and the exact 20 table slots. This does
+not determine the original operands or reference tags from the bodies.
 
 The receiver must bind the selected calls, all intermediate wires,
 branch, exact slot occupancy and both labels to one checked layout.
