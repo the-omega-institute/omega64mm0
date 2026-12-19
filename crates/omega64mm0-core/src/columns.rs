@@ -622,6 +622,138 @@ proof fn read_table(t:Expected,d:Seq<Definition>,id:int,v:int)
     assert(leaf(b.arena,1,VAR as int));
 }
 
+// same and noPair reverse the two arguments of xor and meet.
+proof fn read_reversed(t:Expected,d:Seq<Definition>,id:int)
+    requires crate::text::clean_names(t.names@),17<=id<25,
+        t.names@.len()>=129,d.len()>=126,
+        crate::file::definition_at(t,d,id-3),crate::reference::reverse_row(t,id),
+    ensures binary(d[id-3].arena,d[id-3].root as int,crate::reference::reverse_id(id),1,0),
+{
+    crate::conversion::formal_marker();
+    let b=d[id-3];
+    let a=b.arena;
+    let args=a[b.root as int].args@;
+    let op=crate::reference::reverse_id(id);
+    let end=seq![VAR];
+    assert(ext_equal(seq![b.root]+seq![],seq![b.root]));
+    crate::text::read_application(a,t.names@,2,b.root,seq![],op,seq![116u8,32u8,102u8,32u8,41u8]);
+    assert(args.len()==2);
+    let more=seq![args[1]]+end;
+    assert(ext_equal(seq![args[0]]+more,args+seq![VAR]+seq![]));
+    assert(ext_equal(seq![116u8,32u8,102u8,32u8,41u8],crate::text::formal_text(2,1)+(seq![32u8]+seq![102u8,32u8,41u8])));
+    crate::text::read_formal(a,t.names@,2,id,args[0],more,1,seq![102u8,32u8,41u8]);
+    assert(ext_equal(seq![102u8,32u8,41u8],crate::text::formal_text(2,0)+(seq![32u8]+seq![41u8])));
+    crate::text::read_formal(a,t.names@,2,id,args[1],end,0,seq![41u8]);
+}
+
+proof fn reversed_head(d:Seq<Definition>,id:int,op:int,v:int)
+    requires 17<=id<25,d.len()>=126,5<=op<id,0<=v<2,
+        d[op-3].vars==2,head(d,op)==Some(v as usize),d[id-3].vars==2,
+        leaf(d[id-3].arena,0,VAR as int),leaf(d[id-3].arena,1,VAR as int),
+        binary(d[id-3].arena,d[id-3].root as int,op,1,0),
+    ensures head(d,id)==Some((1-v) as usize),
+{
+    let b=d[id-3];
+    let p=d.take(id-3);
+    crate::conversion::formal_marker();
+    assert(ext_equal(p.take(op-3),d.take(op-3)));
+    assert(b.arena[b.root as int].args@[v]==1-v);
+    assert(expand(p,b.arena,2,1-v)==Some((1-v) as usize));
+    assert(expand(p,b.arena,2,b.root as int)==Some((1-v) as usize));
+}
+
+// The slot is zero-based. For a combined column its low bit is the
+// outgoing flag and its high bit is the sum or difference bit.
+pub open spec fn expected_slot(id:int)->int {
+    if id<5 {id-3}
+    else if id<17 {crate::reference::logic_wire(id)}
+    else if id<21 {((id-17)/2==(id-17)%2) as int}
+    else if id<25 {(id!=24) as int}
+    else if id<89 {crate::reference::transpose_index(id-25)}
+    else if id<97 {sum_wire(id-89)}
+    else if id<113 {flag_wire((id-97)%8,id<105)}
+    else {2*sum_wire((id-113)%8)+flag_wire((id-113)%8,id>=121)}
+}
+
+proof fn routing_head(t:Expected,d:Seq<Definition>,id:int)
+    requires 17<=id<89,crate::text::source(t),crate::text::canonical_text(t),
+        crate::reference::established(crate::GENESIS@),complete_library(t,d),tables(d),
+    ensures head(d,id)==Some(expected_slot(id) as usize),
+{
+    crate::conversion::formal_marker();
+    crate::reference::selected_routing(t);
+    crate::text::names_clean(t);
+    assert(crate::file::definition_at(t,d,id-3));
+    let b=d[id-3];
+    if id<25 {
+        let op=crate::reference::reverse_id(id);
+        let v=crate::reference::logic_wire(op);
+        crate::reference::selected_logic(t,op);
+        assert(crate::file::definition_at(t,d,op-3));
+        read_table(t,d,op,v);
+        bit_head(d,op,v);
+        assert(crate::reference::reverse_row(t,id));
+        read_reversed(t,d,id);
+        reversed_head(d,id,op,v);
+        assert(1-v==expected_slot(id));
+    } else {
+        let j=id-25;
+        let slot=crate::reference::transpose_index(j);
+        assert(crate::reference::transpose_row(t,j));
+        crate::text::read_projection(b.arena,t.names@,b.root,slot as usize,id);
+        assert(expand(d.take(id-3),b.arena,64,b.root as int)==Some(slot as usize));
+    }
+}
+
+pub open spec fn fixed_library(t:Expected,d:Seq<Definition>)->bool {
+    &&& complete_library(t,d) && d.len()>=126
+    &&& forall |id:int| 3<=id<129 ==> #[trigger] head(d,id)==Some(expected_slot(id) as usize)
+        && 0<=expected_slot(id)<d[id-3].vars
+}
+
+// This checks the actual expanded definitions of a single library,
+// including those not invoked by a particular theorem.
+pub proof fn fixed_definitions(t:Expected,m:Seq<u8>,d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::file::accepted(m,t),complete_library(t,d),
+    ensures fixed_library(t,d),
+{
+    crate::file::accepted_source(m,t);
+    reveal(crate::file::expanded);
+    assert(crate::file::expanded(t));
+    crate::text::checked_layout(t);
+    let u=choose |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u)
+        && crate::reference::spelling(u);
+    same_tables(t,u);
+    tables_from_text(t,d);
+    crate::text::names_clean(t);
+    crate::conversion::formal_marker();
+    assert forall |id:int| 3<=id<129 implies
+        #[trigger] head(d,id)==Some(expected_slot(id) as usize)
+        && 0<=expected_slot(id)<d[id-3].vars by {
+        assert(crate::file::definition_at(t,d,id-3));
+        let b=d[id-3];
+        let v=expected_slot(id);
+        if id<5 {
+            assert(selector(b,id-3));
+            assert(expand(d.take(id-3),b.arena,2,id-3)==Some(v as usize));
+        } else if id<17 {
+            crate::reference::selected_logic(t,id);
+            read_table(t,d,id,v);
+            bit_head(d,id,v);
+        } else if id<89 {
+            routing_head(t,d,id);
+        } else if id<113 {
+            let k=(id-89)%8;
+            assert(column_defs(d,k,id<105));
+            assert(bit_table(b,v));
+            bit_head(d,id,v);
+        } else {
+            table_entry(d,(id-113)%8,id>=121);
+        }
+    }
+}
+
 // The three bitwise families are already in the fixed prefix. Their two
 // input bits select one definition, whose actual body selects argument 0 or 1.
 pub open spec fn logic_id(base:int,x:u64,y:u64,i:usize)->int {

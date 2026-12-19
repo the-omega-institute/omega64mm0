@@ -943,7 +943,7 @@ fn genesis_reference_checks_each_body_and_its_source() {
         hyp: Cursor(premise.as_bytes()),
     };
     assert_eq!(check(t, &proof), Ok(()));
-    for id in (5..17).chain(113..129) {
+    for id in (5..89).chain(113..129) {
         let mut renamed = names.clone();
         renamed[id] = Cursor(b"alt000");
         assert_eq!(
@@ -952,7 +952,13 @@ fn genesis_reference_checks_each_body_and_its_source() {
             "name {id}"
         );
     }
-    for i in (0..14).chain(86..126) {
+    let mut extra_digit = names.clone();
+    extra_digit[26] = Cursor(b"transpose10");
+    assert_eq!(
+        check(Expected { names: &extra_digit, ..t }, &proof),
+        Err("ARITHMETIC_TABLE_MISMATCH")
+    );
+    for i in 0..126 {
         let mut bad = bodies.clone();
         // Each replacement is another well-formed expression of the same arity.
         let body = &terms.bodies[i];
@@ -960,6 +966,9 @@ fn genesis_reference_checks_each_body_and_its_source() {
             0 | 1 => terms.bodies[1 - i].clone(),
             2..=13 | 86..=109 if body.contains(" low ") => body.replace(" low ", " high "),
             2..=13 | 86..=109 => body.replace(" high ", " low "),
+            14..=21 => body.replace(" t f ", " f t "),
+            30 => "b10".to_owned(), // transpose8 must select b1, not its longer prefix match.
+            22..=85 => terms.bodies[22 + ((i - 22 + 1) % 64)].clone(),
             110..=117 => body.replace("carry", "borrow"),
             _ => body.replace("borrow", "carry"),
         };

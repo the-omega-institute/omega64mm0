@@ -55,13 +55,13 @@ In the other direction, `from_checked` starts from the successful
 `verify_strict` postcondition. It takes two independently specified inputs.
 
 1. For a fixed version, [reference::check](../crates/omega64mm0-core/src/reference.rs)
-   checks the two selectors, 12 bitwise definitions and 40 arithmetic
-   definitions against the expected wires. It checks the 12 bitwise names
-   at slots 5 through 16. It checks all 16 combined names at slots 113 through
-   128 against the three binary digits of the inputs. The selected name
-   transfers to each canonical layout by `same_genesis`. It then reuses
-   the MM0 file checker on the same layout
-   and its proof. Verus proves that success establishes `table_sources`
+   checks the bodies of all 126 definitions. These comprise two selectors,
+   12 bitwise operations, eight reversed calls, 64 transpose selectors and
+   40 arithmetic definitions. It checks the bitwise, reversed and transpose
+   names at slots 5 through 88 and the combined arithmetic names at slots
+   113 through 128. The selected names transfer to each canonical layout
+   by `same_genesis`. It reuses the MM0 file checker on that layout and
+   its proof. Verus proves that success establishes `table_sources`
    and a canonical reference with the compiled genesis prefix.
    [The text proof](../crates/omega64mm0-core/src/text.rs) uses the checked
    offset after definition 126. Its `same_genesis` lemma proves that all
@@ -71,8 +71,8 @@ In the other direction, `from_checked` starts from the successful
    executes that check on the [actual prefix](genesis.mm0) and a separate
    meet proof. This execution is a required premise for these bytes. Verus
    does not evaluate the embedded file at proof time. A changed build must
-   re-establish the premise. The kernel does not run the reference check
-   on user requests.
+   re-establish the premise. The pure `verify_strict` entry is independent
+   of this check. A receiver can also call `reference::check` per request.
 2. For each request, the receiver supplies one canonical layout whose bytes
    equal the target, with the independently chosen sound row, operands and
    operation. `request` requires 65 binary flags with the first zero and one
@@ -145,6 +145,27 @@ source opcode, resolve earlier references and bind both arguments and the
 candidate word to that request. In particular, `meet` and `and` share
 one truth table and retain distinct source identities. The lemma does
 not by itself establish compiler emission or acceptance of these rows.
+
+## Selection by all 126 definitions
+
+On success, `reference::check` establishes `verified_prefix` for the
+supplied layout and MMB bytes. In one complete library for that layout,
+[fixed_definitions](../crates/omega64mm0-core/src/columns.rs) proves that
+every definition at a slot from 3 through 128 expands to its expected
+zero-based argument, within its arity. This includes definitions unused
+by the supplied theorems.
+
+For input bits x and y, `same` reverses the arguments of `xor` and selects
+argument 1 exactly when x equals y. `noPair` reverses those of `meet` and
+selects argument 1 exactly when at least one bit is zero. For row r and
+column c in 0 through 7, transpose output 8r + c selects input 8c + r.
+The full variable token matters. For example, `transpose8` selects `b1`
+and rejects a substitution of `b10` in the reference layout.
+
+The source operation can also be expressed using routed bitwise calls.
+The receiver must establish which calls and operands the actual target
+uses and that their wiring agrees with the source operation. The
+definition result alone does not establish that correspondence.
 
 ## Inline multiplication with the fixed genesis
 

@@ -1,5 +1,5 @@
-//! Check one reference proof against the fixed arithmetic definitions.
-//! This is a version check. No per-request verifier calls it.
+//! Bind a reference proof to the fixed definitions. A receiver can perform
+//! this check on its own layout. The pure verify_strict entry is independent.
 #[cfg(verus_keep_ghost)]
 use crate::columns::{combined_text, flag_wire, sum_wire, table_sources, table_text};
 use crate::reader::Cursor;
@@ -35,7 +35,49 @@ pub open spec fn logic_row(t:Expected,id:int)->bool {
     &&& t.bodies@[id-3].0@==table_text(t,logic_wire(id))
 }
 
+pub open spec fn reverse_id(id:int)->int {
+    if id<21 {id-4} else {id-16}
+}
+
+pub open spec fn reverse_row(t:Expected,id:int)->bool {
+    let k=(id-17)%4;
+    let family=if id<21 {b"same"@} else {b"noPair"@};
+    &&& t.names@[id].0@==family+seq![(48+k/2) as u8,(48+k%2) as u8]
+    &&& t.bodies@[id-3].0@==crate::columns::call_text(t,reverse_id(id),seq![116u8,32u8,102u8,32u8,41u8])
+}
+
+pub open spec fn transpose_index(j:int)->int {
+    8*(j%8)+j/8
+}
+
+pub open spec fn transpose_row(t:Expected,j:int)->bool {
+    let digits=if j<10 {seq![(48+j) as u8]} else {seq![(48+j/10) as u8,(48+j%10) as u8]};
+    &&& t.names@[25+j].0@==b"transpose"@+digits
+    &&& t.bodies@[22+j].0@==crate::text::spelling(transpose_index(j) as usize,64)
+}
+
+pub open spec fn routing(t:Expected)->bool {
+    &&& forall |id:int| 17<=id<25 ==> #[trigger] reverse_row(t,id)
+    &&& forall |j:int| 0<=j<64 ==> #[trigger] transpose_row(t,j)
+}
+
+pub proof fn selected_routing(t:Expected)
+    requires established(crate::GENESIS@),crate::text::canonical_text(t),
+    ensures routing(t),t.names@.len()>=129,t.bodies@.len()>=126,
+{
+    let u=choose |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u) && spelling(u);
+    crate::text::same_genesis(t,u);
+    assert forall |id:int| 17<=id<25 implies #[trigger] reverse_row(t,id) by {
+        assert(reverse_row(u,id));
+        assert(t.names@[reverse_id(id)].0@==u.names@[reverse_id(id)].0@);
+    }
+    assert forall |j:int| 0<=j<64 implies #[trigger] transpose_row(t,j) by {
+        assert(transpose_row(u,j));
+    }
+}
+
 pub open spec fn spelling(t:Expected)->bool {
+    &&& routing(t)
     &&& t.bodies@.len()>=126
     &&& forall |id:int| 5<=id<17 ==> #[trigger] logic_row(t,id)
     &&& t.names@.len()>=129
@@ -175,6 +217,75 @@ fn logic_tables(t: Expected) -> Check<()> {
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(r =>
+    requires t.names.len()>=129,t.bodies.len()>=126,
+    ensures r.is_ok() ==> routing(t),
+))]
+fn routing_tables(t: Expected) -> Check<()> {
+    let mut id = 17;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant 17<=id<=25,t.names.len()>=129,t.bodies.len()>=126,
+            forall |i:int| 17<=i<id ==> #[trigger] reverse_row(t,i),
+        decreases 25-id,
+    ))]
+    while id < 25 {
+        let mut name = t.names[id];
+        let op = if id < 21 {
+            eat(&mut name, b"same")?;
+            id - 4
+        } else {
+            eat(&mut name, b"noPair")?;
+            id - 16
+        };
+        let k = (id - 17) % 4;
+        if !crate::same(name.0, &[b'0' + (k / 2) as u8, b'0' + (k % 2) as u8]) {
+            return Err(MISMATCH);
+        }
+        let mut body = t.bodies[id - 3];
+        eat(&mut body, &[b'(', b' '])?;
+        eat(&mut body, t.names[op].0)?;
+        eat(&mut body, &[b' '])?;
+        if !crate::same(body.0, &[b't', b' ', b'f', b' ', b')']) {
+            return Err(MISMATCH);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(t.bodies@[id-3].0@,crate::columns::call_text(t,op as int,seq![116u8,32u8,102u8,32u8,41u8])));
+            assert(reverse_row(t,id as int));
+        }
+        id += 1;
+    }
+    let mut j = 0;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant 0<=j<=64,t.names.len()>=129,t.bodies.len()>=126,
+            forall |i:int| 0<=i<j ==> #[trigger] transpose_row(t,i),
+        decreases 64-j,
+    ))]
+    while j < 64 {
+        let mut name = t.names[25 + j];
+        eat(&mut name, b"transpose")?;
+        if j < 10 {
+            eat(&mut name, &[b'0' + j as u8])?;
+        } else {
+            eat(&mut name, &[b'0' + (j / 10) as u8, b'0' + (j % 10) as u8])?;
+        }
+        let mut body = t.bodies[22 + j];
+        crate::text::variable(&mut body, 8 * (j % 8) + j / 8, 64)?;
+        if !name.0.is_empty() || !body.0.is_empty() {
+            return Err(MISMATCH);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let digits=if j<10 {seq![(48+j) as u8]} else {seq![(48+j/10) as u8,(48+j%10) as u8]};
+            assert(ext_equal(t.names@[25+j].0@,b"transpose"@+digits));
+            assert(ext_equal(t.bodies@[22+j].0@,crate::text::spelling(transpose_index(j as int) as usize,64)));
+            assert(transpose_row(t,j as int));
+        }
+        j += 1;
+    }
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(r =>
     ensures r.is_ok() ==> table_sources(t) && spelling(t),
 ))]
 fn tables(t: Expected) -> Check<()> {
@@ -186,6 +297,7 @@ fn tables(t: Expected) -> Check<()> {
         return Err(MISMATCH);
     }
     logic_tables(t)?;
+    routing_tables(t)?;
     let mut k = 0;
     #[cfg_attr(verus_keep_ghost,verus_spec(
         invariant k<=8,t.names.len()>=129,t.bodies.len()>=126,
@@ -249,8 +361,17 @@ fn tables(t: Expected) -> Check<()> {
     Ok(())
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn verified_prefix(t:Expected,m:Seq<u8>)->bool {
+    &&& crate::file::accepted(m,t)
+    &&& exists |d:Seq<crate::conversion::Definition>| #[trigger] crate::columns::fixed_library(t,d)
+}
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(r =>
-    ensures r.is_ok() ==> established(crate::GENESIS@) && table_sources(t) && crate::text::canonical_text(t),
+    ensures r.is_ok() ==> established(crate::GENESIS@) && table_sources(t) && crate::text::canonical_text(t)
+        && verified_prefix(t,proof@),
 ))]
 pub fn check(t: Expected, proof: &[u8]) -> Check<()> {
     if tables(t).is_err() {
@@ -263,6 +384,10 @@ pub fn check(t: Expected, proof: &[u8]) -> Check<()> {
         crate::file::accepted_source(proof@,t);
         crate::text::checked_layout(t);
         assert(exists |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u) && spelling(u));
+        crate::file::inspect_expansion(t);
+        let d=choose |d:Seq<crate::conversion::Definition>| #[trigger] crate::file::complete_library(t,d);
+        crate::columns::fixed_definitions(t,proof@,d);
+        assert(crate::columns::fixed_library(t,d));
     }
     Ok(())
 }

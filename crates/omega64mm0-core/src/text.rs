@@ -29,7 +29,7 @@ pub struct Expected<'a> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
-spec fn spelling(i:usize,vars:usize)->Seq<u8> {
+pub open spec fn spelling(i:usize,vars:usize)->Seq<u8> {
     if vars==2 {
         if i==0 {seq![102u8]} else {seq![116u8]}
     } else if i<10 {
@@ -128,7 +128,7 @@ pub(crate) fn eat(b: &mut Cursor, expected: &[u8]) -> Check<()> {
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> i<vars<=64 && old(b).0@==spelling(i,vars)+final(b).0@,
 ))]
-fn variable(b: &mut Cursor, i: usize, vars: usize) -> Check<()> {
+pub(crate) fn variable(b: &mut Cursor, i: usize, vars: usize) -> Check<()> {
     if vars > 64 || i >= vars {
         return Err(MATCH);
     }
@@ -731,6 +731,33 @@ proof fn split_name(n:Seq<Cursor>,h:int,i:int,r:Seq<u8>,s:Seq<u8>)
 pub open spec fn formal_text(vars:usize,x:int)->Seq<u8> {
     if vars==2 {if x==0 {seq![102u8]} else {seq![116u8]}}
     else {seq![98u8,(48+x) as u8]}
+}
+
+// A direct 64-way projection is a complete token, so b1 cannot match b10.
+pub(crate) proof fn read_projection(a:Seq<App>,n:Seq<Cursor>,j:usize,x:usize,prior:int)
+    requires clean_names(n),x<64,j<a.len()<=usize::MAX,
+        crate::machine::formed(a,prior,64),prior<=n.len(),
+        spells(a,n,64,spelling(x,64),seq![j]),
+    ensures j==x,a[j as int].id==VAR,a[j as int].args@.len()==0,
+{
+    crate::conversion::formal_marker();
+    let text=spelling(x,64);
+    let todo=seq![j];
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<text.len()
+        && #[trigger] token(a,n,64,text,todo,r,u) && spells(a,n,64,r,u);
+    let h=a[j as int].id;
+    if h!=VAR {
+        assert(text[0]!=40);
+        assert(a[j as int].args@.len()==0);
+        assert(h<2);
+        assert(text[0]==n[h as int].0@[0]);
+        if h==0 {assert(OK@[0]==111);}
+        else {assert(BAD@[1]==97);assert(text[1]==97);}
+    }
+    assert(u.len()==0);
+    assert(r.len()==0);
+    assert(ext_equal(text,spelling(j,64)));
+    if x>=10 {assert(x/10==j/10 && x%10==j%10);}
 }
 
 // Fixed column definitions only use arities two and four. The tokens for
