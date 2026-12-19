@@ -136,6 +136,95 @@ For ticks start with (x,y), check (a,b) → (b,a mod b) only when b>0,
 decreasing the second coordinate, and stop exactly at b=0. Count the
 final transition. For (55,34) the remainders are 21,13,8,5,3,2,1,0.
 
+## What each accepted pair must establish
+
+The caller fixes the graph and required observations independently. The
+compiler emits two declarations per row in graph order, `witness` then
+`sound`. Both use the [same explicit premise](GENESIS_CONTRACT.md#definition-unfolding).
+The receiver must bind the same source, both complete bodies, proof bytes
+and generated Rust to one request. These requirements apply to the
+126-definition program profile. An extension of the pure MM0 language
+does not extend the caller's rule set.
+
+For each row, bind its ordinal, original operation and three tagged slots
+before resolving references. Preserve the layout of the referenced values.
+Reject invalid domains before accepting a result. For each output position
+i from 0 through 63, derive the local inputs from the specified source
+positions or earlier checked steps. Check even the inputs whose output is
+masked. Check the selected definition, argument order and the unique
+allowed selection in both bodies. The final output must agree at every
+position, including zeros. An equal numeric result cannot justify a change
+of operand, view, route or proof obligation.
+
+### Direct columns and routing
+
+In the table, a mask or permutation specifies wiring the receiver must
+derive independently. `meet`, `union` and `xor` are the [MM0 truth
+tables](GENESIS_CONTRACT.md#bitwise-requests). A sum witness checks the
+result bit. Its `add` or `sub` companion checks that bit and the outgoing
+carry or borrow. Start with zero, connect each outgoing flag to the next
+column, and retain the final flag even for a modular result.
+
+| IDs | MM0 expansion at each column | Required source binding |
+|---|---|---|
+| 1, 2 | meet with the diagonal or its complement | Bit i of x and the test i/8 = i%8 or its negation, using integer division |
+| 3 | Current pair meets a routed bit with one | Source bit 8(i mod 8) + floor(i/8) of x for every i. Check the permutation independently |
+| 5 | xor of the retained and moved bits with the inserted bits | Keep head bits of x, route bits 0..53 up six positions, ignore 54..59, route y into 0..5 and flip bit 63 |
+| 15 | meet of two address matches | Compare address i to y under x separately with masks 7 and 56. Require y to be a subset of x |
+| 16 | xor of the duplicated x with shifted y | Route x to both three-bit fields and y to the upper field, zero elsewhere |
+| 18 | xor of x with the high three bits moved down | Require a six-bit x. Keep the original high bits |
+| 19 | meet of two tests for no adjacent pair | For each address i test zero in i AND (i shifted left one) under masks 14 and 48. Mask 14 includes the pair across positions 2 and 3 |
+| 20 | meet with the high half of each six-bit slot | Route bits 6j+3..6j+5 for j from 0 through 9. Clear the head |
+| 21, 25, 26, 27 | meet, meet, union, xor respectively | Use bit i of both original inputs. Keep board intersection distinct from word AND |
+| 22, 24, 32 | sum with add, sub, sub respectively | Use (x,y), (x,y), (0,x) respectively. For neg the source still has x in its first slot |
+| 28, 29 | meet of a rotated bit and a keep bit | Check distance d=y below 64 before narrowing. Apply the two routes below |
+
+For a left shift, use bit (i+64-d) mod 64 of x and keep it exactly when
+i is at least d. For a right shift, use bit (i+d) mod 64 of x and keep it
+exactly when i+d is below 64. At distance zero both routes preserve every
+bit. At 64 the request fails. For `shl 1 1 0`, a valid pair for
+`and 1 1 0` can have the expected shift names. It converts under the
+common premise and gives 1. The original request must reject its wiring
+at row 0. Only the correctly routed pair gives 2.
+
+The direct transpose definitions `transpose0` through `transpose63`
+select among 64 arguments each. The current routed pair does not invoke
+them. With input 128 the receiver must trace output bit 56 to input bit
+7. Meeting an arbitrary supplied bit with one gives no evidence for that
+index. Likewise the two constituent predicates for 15 and 19 require
+proofs of the masks and their coverage. A conversion alone establishes
+none of these routing facts.
+
+### Repeated uses of local tables
+
+For the following rows, a table entry may represent many visits. Rebuild
+the ordered visits from the original operands. Require a checked
+application at each visit, including its argument order, and require
+every occupied entry to be visited. Empty positions cannot supply a
+lookup. The set of entries alone does not specify their order, their
+multiplicity or the original inputs. Check the final witness against this
+same path. See the [word constructions](GENESIS_CONTRACT.md) for the
+column equations and active fields.
+
+| IDs | Checked local operations | Required ordered visits and guards |
+|---|---|---|
+| 4, 17 | add and final sum | Accumulate from zero, visiting bits 0..63 for count or 3..5 of a valid six-bit input for shell. Each final carry is zero |
+| 6 | union and sub | Start at 30 and subtract one per nonempty pair in positions 0..59. Ignore the four head bits |
+| 7, 8 | sub, add and the hit indicator | Bind all six format and miss checks before taking the hit path. Check overflow on all hit lanes for either operation. The miss and hit paths have 27 and 39 words respectively |
+| 9, 10, 33 | signed product steps and accumulation | Bind four widened signed products and their signs in the 132-word path. Dot uses component zero with left conjugation. Spin uses left conjugation and mulq uses the original left operand. Keep the chosen component and operand order |
+| 11, 12, 30, 31 | nonzero test, trial subtractions and adjustments | Connect each of the 64 quotient decisions and remainder prefixes. Use x for ordinary division. For positive division require x positive, start at x minus one and restore one to the remainder. Require y positive in both modes |
+| 13 | four range subtractions and ten additions | Bind all three residues and the result below 60. Check each borrow and carry along the 14-word path |
+| 14 | nonzero test, trial subtractions and increments | Bind every Euclidean pair and remainder through the first zero, including the final count. At most 92 rounds for positive y |
+| 23 | meet selecting an add branch, and sum | Derive all 2,080 active cells and 2,144 active flag positions from the factors and earlier columns. Slots 1, 3, 9 and 11 stay empty. The unread part of a subtotal is unconstrained |
+
+A valid `plus 42 0 0` pair with multiplication names fails the required
+visits for `times 6 7 0`. Removing a used slot also fails even if the
+board still converts. Substituting a literal zero for a prior reference
+that evaluates to zero fails the source binding even if the MMB is
+unchanged. A proof that acceptance implies these properties leaves a
+separate obligation to produce an accepted pair within budget for every
+valid request.
+
 ## Three small derivations
 
 * For plus(0,0), the exact sum is zero. Its only canonical residue in W is
