@@ -1,5 +1,6 @@
 //! Bind a reference proof to the fixed definitions. A receiver can perform
-//! this check on its own layout. The pure verify_strict entry is independent.
+//! this check on its own layout. It verifies the entire source and proof,
+//! including the strict label policy, without re-parsing the target.
 #[cfg(verus_keep_ghost)]
 use crate::columns::{combined_text, flag_wire, sum_wire, table_sources, table_text};
 use crate::reader::Cursor;
@@ -369,18 +370,58 @@ pub open spec fn verified_prefix(t:Expected,m:Seq<u8>)->bool {
 }
 }
 
+// file::verify binds these labels to the exact theorem lines. Preserve
+// the strict reader's pending stem even across unrelated theorem names.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> crate::pairing(labels@)==Some(None),
+))]
+fn check_labels(labels: &[Cursor]) -> Check<()> {
+    let mut pending = None;
+    let mut i = 0;
+    #[cfg(verus_keep_ghost)]
+    proof! {reveal_with_fuel(crate::pairing,2);}
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=labels.len(),
+            crate::pairing(labels@.take(i as int))==Some(crate::stem(pending)),
+        decreases labels.len()-i,
+    ))]
+    while i < labels.len() {
+        pending = crate::next_label(pending, labels[i].0)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let prefix=labels@.take(i+1);
+            assert(ext_equal(prefix.take(i as int),labels@.take(i as int)));
+            assert(crate::pairing(prefix)==Some(crate::stem(pending)));
+        }
+        i += 1;
+    }
+    if pending.is_some() {
+        return Err("MISSING_WITNESS_PROOF");
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(labels@.take(i as int),labels@));}
+    Ok(())
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(r =>
     ensures r.is_ok() ==> established(crate::GENESIS@) && table_sources(t) && crate::text::canonical_text(t)
-        && verified_prefix(t,proof@),
+        && verified_prefix(t,proof@) && crate::checked(t.source.0@,proof@,t.rows.len())
+        && crate::pairing(t.labels@)==Some(None)
+        && t.source.0.len()<=16777216 && 48<=proof.len()<=33554432,
 ))]
 pub fn check(t: Expected, proof: &[u8]) -> Check<()> {
+    if t.source.0.len() > crate::TARGET_LIMIT || proof.len() > crate::PROOF_LIMIT {
+        return Err(crate::unify::LIMIT);
+    }
     if tables(t).is_err() {
         return Err(MISMATCH);
     }
     let mut work = alloc::vec![0usize; CAP];
     crate::file::verify(proof, t, &mut work)?;
+    check_labels(t.labels)?;
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert(crate::checked(t.source.0@,proof@,t.rows.len()));
         crate::file::accepted_source(proof@,t);
         crate::text::checked_layout(t);
         assert(exists |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u) && spelling(u));

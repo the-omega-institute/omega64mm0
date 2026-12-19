@@ -943,6 +943,26 @@ fn genesis_reference_checks_each_body_and_its_source() {
         hyp: Cursor(premise.as_bytes()),
     };
     assert_eq!(check(t, &proof), Ok(()));
+    // The proof has no theorem names. A consistent rename in both the
+    // target and its views must still pass the strict pairing policy.
+    for name in ["abc_witness", "abc_sound", "_witness", "_sound", "__"] {
+        let renamed = target.replacen("example:", &format!("{name}:"), 1);
+        let with_label = Expected {
+            source: Cursor(renamed.as_bytes()),
+            labels: &[Cursor(name.as_bytes())],
+            ..t
+        };
+        let expected = if name == "__" {
+            Ok(())
+        } else {
+            Err("MISSING_WITNESS_PROOF")
+        };
+        assert_eq!(
+            verify_strict(GENESIS, renamed.as_bytes(), &proof).map(|_| ()),
+            expected
+        );
+        assert_eq!(check(with_label, &proof), expected, "{name}");
+    }
     for id in (5..89).chain(113..129) {
         let mut renamed = names.clone();
         renamed[id] = Cursor(b"alt000");

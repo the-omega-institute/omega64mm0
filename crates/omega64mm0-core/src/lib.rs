@@ -22,6 +22,9 @@ use unify::{CAP, LIMIT, MATCH};
 
 type Check<T> = Result<T, &'static str>;
 
+const TARGET_LIMIT: usize = 16777216;
+const PROOF_LIMIT: usize = 33554432;
+
 // The views below are candidates. check_source reconstructs all bytes, including
 // delimiters, declarations, signatures and each occurrence of the premise.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -154,7 +157,7 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
     if genesis.len() != GENESIS.len() || genesis != GENESIS.as_slice() {
         return Err("GENESIS_MISMATCH");
     }
-    if target.len() > 16777216 || mmb.len() > 33554432 {
+    if target.len() > TARGET_LIMIT || mmb.len() > PROOF_LIMIT {
         return Err(LIMIT);
     }
     let mut prefix = Cursor(target);
@@ -189,7 +192,7 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
             definitions.push(formula(&mut line)?);
         } else if kind == b"theorem".as_slice() {
             let name = until(&mut line, b':')?;
-            pending = pair(pending, strip(name, b"_witness"), strip(name, b"_sound"))?;
+            pending = next_label(pending, name)?;
             push_label(&mut labels, name);
             #[cfg(verus_keep_ghost)]
             proof! {assert(pairing(labels@)==Some(stem(pending)));}
@@ -236,6 +239,21 @@ pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
         return false;
     }
     a == b
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> ({
+        let w=suffix(name@,b"_witness"@);
+        let s=suffix(name@,b"_sound"@);
+        if w.is_some() {
+            pending.is_none() && w.unwrap().len()>0 && stem(r.unwrap())==w
+        } else if s.is_some() {
+            stem(pending)==s && r.unwrap().is_none()
+        } else {r.unwrap()==pending}
+    }),
+))]
+fn next_label<'a>(pending: Option<&'a [u8]>, name: &'a [u8]) -> Check<Option<&'a [u8]>> {
+    pair(pending, strip(name, b"_witness"), strip(name, b"_sound"))
 }
 
 // Same suffix policy as omegamm0-core spec.rs, commit 35e5fedc.
