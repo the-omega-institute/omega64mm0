@@ -772,6 +772,13 @@ impl<'a, 't> Scan<'a, 't> {
         ensures *final(fuel)<=*old(fuel),
             machine::retained(*final(st))+*final(fuel)
                 <=machine::retained(*old(st))+*old(fuel),
+            // A declaration consumes its body even if a later check rejects it.
+            // A header failure preserves the previous state and unread stream.
+            machine::retained(*final(st))+final(self).file.proofs.0@.len()
+                <=machine::retained(*old(st))+old(self).file.proofs.0@.len(),
+            machine::slots(*old(st))<=crate::unify::CAP ==>
+                machine::slots(*final(st))<=crate::unify::CAP+(if r.is_ok() {0int} else {63int}),
+            machine::bounded_args(*old(st)) ==> machine::bounded_args(*final(st)),
             final(self).defs.len()<=nt,final(self).proj.len()<=nt,
             r.is_ok() ==> i<total &&
               (forall |left:usize| #[trigger] remainder(*final(self),(i+1) as usize,nt,total,*final(fuel),left)
@@ -947,6 +954,8 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
         invariant i<=total,scan.defs.len()<=nt,scan.proj.len()<=nt,
             fuel<=64*bytes.len(),
             machine::retained(st)+fuel<=64*bytes.len(),
+            machine::retained(st)+scan.file.proofs.0@.len()<=file.proofs.0@.len()<=bytes.len(),
+            machine::slots(st)<=crate::unify::CAP, machine::bounded_args(st),
             forall |left:usize| #[trigger] remainder(scan,i,nt,total,fuel,left)
                 ==> settled(bytes@,target,left),
         decreases total-i,
