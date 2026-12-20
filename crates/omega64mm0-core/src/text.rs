@@ -2051,6 +2051,18 @@ pub(crate) proof fn write_many(t:Expected,u:Expected,parts:Seq<Expected>)
         assert(u.labels@[j].0@==p.labels@[j%2].0@);
         assert(identifier(p.labels@[j%2].0@));
     }
+    write_named(t,u);
+}
+
+proof fn write_named(t:Expected,u:Expected)
+    requires canonical_text(t),t.bodies@.len()==126,
+        u.names@==t.names@,u.bodies@==t.bodies@,u.hyp.0@==t.hyp.0@,
+        0<u.rows@.len()==u.labels@.len(),unique_names(u.names@+u.labels@),
+        u.source.0@==GENESIS@+theorems(u,0),
+        forall |j:int| 0<=j<u.labels@.len() ==> identifier(#[trigger] u.labels@[j].0@),
+        forall |k:int| 0<=k<u.rows@.len() ==> board_field(#[trigger] u.rows@[k].0@),
+    ensures canonical_text(u),
+{
     fixed_theorems(t);
     plain_at(t,0,126,t.source.0@.skip(preamble().len() as int));
     assert(ext_equal(interior(t.hyp.0@),literal_board(64)));
@@ -2073,6 +2085,72 @@ pub(crate) proof fn write_many(t:Expected,u:Expected,parts:Seq<Expected>)
         assert(board_field(b));
         assert(spaced(interior(b)));
     }
+}
+
+// Check this once on the fixed library. The shortest generated label
+// has 12 bytes, so no row can shadow any of the 129 original names.
+pub open spec fn short_names(t:Expected)->bool {
+    &&& t.names@.len()==129
+    &&& forall |i:int| 0<=i<129 ==> (#[trigger] t.names@[i]).0@.len()<=11
+}
+
+pub open spec fn row_stem(s:Seq<u8>)->bool {
+    &&& 6<=s.len()<=78 && s[0]==114
+    &&& forall |j:int| 0<=j<s.len() ==> 97<=#[trigger] s[j]<=122 || 48<=s[j]<=57
+}
+
+proof fn row_label(s:Seq<u8>,tail:Seq<u8>)
+    requires row_stem(s),tail==crate::WITNESS@ || tail==crate::SOUND@,
+    ensures identifier(s+tail),12<=(s+tail).len()<=86,crate::suffix(s+tail,tail)==Some(s),
+{
+    let l=s+tail;
+    assert(l[0]==s[0]);
+    assert forall |j:int| 1<=j<l.len() implies letter(#[trigger] l[j]) || 48<=l[j]<=57 by {
+        if j<s.len() {assert(l[j]==s[j]);}
+        else {
+            let k=j-s.len();
+            assert(l[j]==tail[k]);
+            if k==0 {} else if k==1 {} else if k==2 {} else if k==3 {}
+            else if k==4 {} else if k==5 {} else if k==6 {}
+        }
+    }
+    assert(ext_equal(l.take(s.len() as int),s));
+    assert(ext_equal(l.skip(s.len() as int),tail));
+}
+
+pub(crate) proof fn write_row(t:Expected,u:Expected,s:Seq<u8>)
+    requires canonical_text(t),t.bodies@.len()==126,short_names(t),row_stem(s),
+        u.names@==t.names@,u.bodies@==t.bodies@,u.hyp.0@==t.hyp.0@,
+        u.rows@.len()==2,u.labels@.len()==2,
+        u.labels@[0].0@==s+crate::WITNESS@,u.labels@[1].0@==s+crate::SOUND@,
+        u.source.0@==GENESIS@+theorems(u,0),
+        board_field(u.rows@[0].0@),board_field(u.rows@[1].0@),
+    ensures canonical_text(u),crate::pairing(u.labels@)==Some(None),
+{
+    row_label(s,crate::WITNESS@);
+    row_label(s,crate::SOUND@);
+    let labels=u.labels@;
+    let all=u.names@+labels;
+    assert forall |i:int,j:int| 0<=i<j<all.len() implies
+        #[trigger] all[i].0@!=#[trigger] all[j].0@ by {
+        if j<129 {assert(t.names@[i].0@!=t.names@[j].0@);}
+        else {
+            if j==129 {assert(all[j].0@==labels[0].0@);}
+            else {assert(all[j].0@==labels[1].0@);}
+            if i<129 {assert(t.names@[i].0@.len()<=11);}
+            else {assert(i==129 && all[i].0@==labels[0].0@);}
+        }
+    }
+    assert forall |i:int| 0<=i<2 implies identifier(#[trigger] labels[i].0@) by {if i==0 {}}
+    assert forall |i:int| 0<=i<2 implies board_field(#[trigger] u.rows@[i].0@) by {if i==0 {}}
+    write_named(t,u);
+    let last=labels[1].0@;
+    assert(last.last()==100);
+    assert(last.skip(last.len()-8).last()==100);
+    assert(crate::WITNESS@.last()==115);
+    assert(crate::suffix(last,crate::WITNESS@)==None::<Seq<u8>>);
+    reveal_with_fuel(crate::pairing,3);
+    assert(crate::pairing(labels.take(1))==Some(Some(s)));
 }
 
 // A definition at this offset would start with 'd'. The initial 't'

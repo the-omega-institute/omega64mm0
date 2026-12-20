@@ -983,18 +983,29 @@ fn two_row_reference_requires_matching_labels() {
     let bodies: Vec<_> = terms.bodies.iter().map(|s| Cursor(s.as_bytes())).collect();
     let premise = format!("( board{} )", " ok".repeat(64));
     let conclusion = format!("( board{} )", " ( meet00 ok bad )".repeat(64));
-    let first = text.replacen("example:", "sample_witness:", 1);
-    for (label, expected) in [
-        ("sample_sound", Ok(2)),
-        ("other_sound", Err("MISSING_WITNESS_PROOF")),
+    assert_eq!(names.len(), 129);
+    assert!(names.iter().all(|name| name.0.len() <= 11));
+    // Exercise the spelling limit independently of the operation in the body.
+    let long = format!("row4095op33ref0x{0}y{0}z{0}", u64::MAX);
+    assert_eq!(long.len(), 78);
+    for (stem, other, expected) in [
+        ("sample", "sample", Ok(2)),
+        ("sample", "other", Err("MISSING_WITNESS_PROOF")),
+        ("row001", "row001", Ok(2)),
+        (long.as_str(), long.as_str(), Ok(2)),
+        (long.as_str(), "row001", Err("MISSING_WITNESS_PROOF")),
     ] {
-        let source = first.replacen("another:", &format!("{label}:"), 1);
+        let witness = format!("{stem}_witness");
+        let sound = format!("{other}_sound");
+        let source = text
+            .replacen("example:", &format!("{witness}:"), 1)
+            .replacen("another:", &format!("{sound}:"), 1);
         let t = Expected {
             source: Cursor(source.as_bytes()),
             names: &names,
             bodies: &bodies,
             rows: &[Cursor(conclusion.as_bytes()); 2],
-            labels: &[Cursor(b"sample_witness"), Cursor(label.as_bytes())],
+            labels: &[Cursor(witness.as_bytes()), Cursor(sound.as_bytes())],
             hyp: Cursor(premise.as_bytes()),
         };
         assert_eq!(verify_strict(GENESIS, source.as_bytes(), &proof), expected);

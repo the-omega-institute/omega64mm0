@@ -1620,6 +1620,70 @@ pub proof fn target_size(rows:Seq<Seq<u8>>)
     } else {assert(ext_equal(join_rows(rows).take(n),crate::GENESIS@));}
 }
 
+// Start every row from the same checked definitions. The copied first
+// theorem only supplies a well-formed template. The operation-specific
+// constructor replaces BOTH bodies and proves their expansions separately.
+pub open spec fn row_template(t:Expected,u:Expected,d:Seq<Definition>,stem:Seq<u8>)->bool {
+    &&& crate::text::canonical_text(u) && crate::text::source(u)
+    &&& u.names@==t.names@ && u.bodies@==t.bodies@ && u.hyp.0@==t.hyp.0@
+    &&& u.bodies@.len()==126 && fixed_library(u,d) && sized_reference(u)
+    &&& u.labels@[0].0@==stem+crate::WITNESS@ && u.labels@[1].0@==stem+crate::SOUND@
+    &&& crate::pairing(u.labels@)==Some(None)
+}
+
+pub fn row_reference(t:Expected,stem:&[u8],Ghost(d):Ghost<Seq<Definition>>)
+    ->(src:alloc::vec::Vec<u8>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::text::canonical_text(t),t.bodies@.len()==126,fixed_library(t,d),
+        crate::text::short_names(t),crate::text::row_stem(stem@),
+    ensures exists |u:Expected| #[trigger] row_template(t,u,d,stem@) && u.source.0@==src@,
+{
+    let ghost a;
+    let ghost h;
+    let ghost e;
+    proof {
+        crate::text::fixed_theorems(t);
+        crate::text::source_bytes(t);
+        let r=one_board(t,d,0);
+        a=r.0;
+        h=r.1;
+        e=r.2;
+        crate::text::board_bytes(t,a,e,t.rows@[0].0@);
+        assert(t.rows@[0].0@.len()>=5);
+        assert(t.hyp.0@[0]==40);
+    }
+    let mut w=alloc::vec::Vec::new();
+    let mut s=alloc::vec::Vec::new();
+    append(&mut w,stem);
+    append(&mut w,&crate::WITNESS);
+    append(&mut s,stem);
+    append(&mut s,&crate::SOUND);
+    let labels=[crate::reader::Cursor(w.as_slice()),crate::reader::Cursor(s.as_slice())];
+    let rows=[t.rows[0],t.rows[0]];
+    let mut src=alloc::vec::Vec::new();
+    append(&mut src,crate::GENESIS.as_slice());
+    append_statement(&mut src,labels[0].0,t.hyp.0,rows[0].0);
+    append_statement(&mut src,labels[1].0,t.hyp.0,rows[1].0);
+    let u=Expected{source:crate::reader::Cursor(src.as_slice()),names:t.names,bodies:t.bodies,
+        labels:labels.as_slice(),hyp:t.hyp,rows:rows.as_slice()};
+    proof {
+        reveal_with_fuel(crate::text::theorems,3);
+        assert(ext_equal(src@,crate::GENESIS@+crate::text::theorems(u,0)));
+        crate::text::write_row(t,u,stem@);
+        crate::text::fixed_theorems(u);
+        transfer_library(t,u,d);
+        assert forall |k:int| 0<=k<u.rows@.len() implies #[trigger] crate::file::conclusion(u,d,k) by {
+            if k==0 {} else {assert(k==1);}
+            assert(u.rows@[k].0@==t.rows@[0].0@);
+            assert(conclusion_at(u,d,k,a,h,e));
+        }
+        assert(complete_library(u,d));
+        assert(fixed_library(u,d));
+        assert(row_template(t,u,d,stem@));
+    }
+    src
+}
+
 fn paired_source(t:Expected,x:&[u8],y:&[u8],Ghost(d):Ghost<Seq<Definition>>,
     Ghost(a):Ghost<Seq<App>>,Ghost(b):Ghost<Seq<App>>)->(src:alloc::vec::Vec<u8>)
     requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),

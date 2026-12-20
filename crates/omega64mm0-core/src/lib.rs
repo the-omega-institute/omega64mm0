@@ -22,6 +22,8 @@ use unify::{CAP, LIMIT, MATCH};
 
 type Check<T> = Result<T, &'static str>;
 
+pub const WITNESS: [u8; 8] = [b'_', b'w', b'i', b't', b'n', b'e', b's', b's'];
+pub const SOUND: [u8; 6] = [b'_', b's', b'o', b'u', b'n', b'd'];
 const TARGET_LIMIT: usize = 16777216;
 const PROOF_LIMIT: usize = 33554432;
 
@@ -172,8 +174,8 @@ pub open spec fn pairing(names:Seq<Cursor>)->Option<Option<Seq<u8>>>
     if k<=0 {Some(None)} else {
         let last=names[k-1].0@;
         let prev=pairing(names.take(k-1));
-        let w=suffix(last,b"_witness"@);
-        let s=suffix(last,b"_sound"@);
+        let w=suffix(last,WITNESS@);
+        let s=suffix(last,SOUND@);
         if prev.is_none(){None}
         else if w.is_some(){
             if prev.unwrap().is_none() && w.unwrap().len()>0 {Some(w)} else {None}
@@ -335,8 +337,8 @@ pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> ({
-        let w=suffix(name@,b"_witness"@);
-        let s=suffix(name@,b"_sound"@);
+        let w=suffix(name@,WITNESS@);
+        let s=suffix(name@,SOUND@);
         if w.is_some() {
             pending.is_none() && w.unwrap().len()>0 && stem(r.unwrap())==w
         } else if s.is_some() {
@@ -345,7 +347,7 @@ pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     }),
 ))]
 fn next_label<'a>(pending: Option<&'a [u8]>, name: &'a [u8]) -> Check<Option<&'a [u8]>> {
-    pair(pending, strip(name, b"_witness"), strip(name, b"_sound"))
+    pair(pending, strip(name, &WITNESS), strip(name, &SOUND))
 }
 
 // Same suffix policy as omegamm0-core spec.rs, commit 35e5fedc.
