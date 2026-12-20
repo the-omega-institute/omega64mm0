@@ -462,6 +462,14 @@ pub closed spec fn corresponds(t:Expected,i:usize,thm:bool,st:State,e:usize,vars
     }
 }
 
+pub(crate) proof fn moved_theorem(t:Expected,i:usize,u:Expected,j:usize,st:State,e:usize)
+    requires corresponds(t,i,true,st,e,0),
+        t.names@==u.names@,t.hyp.0@==u.hyp.0@,
+        u.names@.len()<=j<u.names@.len()+u.rows@.len(),
+        t.rows@[i-t.names@.len()].0@==u.rows@[j-u.names@.len()].0@,
+    ensures corresponds(u,j,true,st,e,0),
+{}
+
 pub(crate) proof fn result_spelling(t:Expected,i:usize,thm:bool,st:State,e:usize,n:usize)
     requires corresponds(t,i,thm,st,e,n),
     ensures if thm {

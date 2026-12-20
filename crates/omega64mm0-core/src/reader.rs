@@ -39,6 +39,24 @@ pub open spec fn declaration(b: Seq<u8>, op: usize) -> bool {
     &&& 1 + width(b[0]) <= operand(b) <= b.len()
 }
 
+// A command may be followed by different declarations in another file.
+pub(crate) proof fn command_prefix(b:Seq<u8>,c:Seq<u8>,used:int)
+    requires canonical(b),1+width(b[0])<=used<=b.len(),used<=c.len(),
+        b.take(used)==c.take(used),
+    ensures canonical(c),b[0]==c[0],operand(b)==operand(c),
+        b.skip(1+width(b[0])).take(used-1-width(b[0]))
+            ==c.skip(1+width(c[0])).take(used-1-width(c[0])),
+{
+    assert(b[0]==b.take(used)[0] && c[0]==c.take(used)[0]);
+    let n=width(b[0]);
+    assert forall |i:int| 0<=i<n implies b.skip(1)[i]==c.skip(1)[i] by {
+        assert(b.take(used)[i+1]==b[i+1]);
+        assert(c.take(used)[i+1]==c[i+1]);
+    }
+    assert(ext_equal(b.skip(1+n).take(used-1-n),b.take(used).skip(1+n)));
+    assert(ext_equal(c.skip(1+n).take(used-1-n),c.take(used).skip(1+n)));
+}
+
 proof fn split_body(b: Seq<u8>, h: int, end: int)
     requires 0 <= h <= end <= b.len(),
     ensures

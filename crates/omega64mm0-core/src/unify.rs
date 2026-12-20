@@ -135,6 +135,34 @@ pub open spec fn accepts(a: Seq<App>, b: Seq<u8>, heap: Seq<usize>,
     }
 }
 
+// Append-only data past the terminator cannot change a match or its cost.
+pub(crate) proof fn prefix(a:Seq<App>,b:Seq<u8>,c:Seq<u8>,heap:Seq<usize>,
+    todo:Seq<usize>,hyp:Option<usize>,used:int)
+    requires accepts(a,b,heap,todo,hyp,used),
+    ensures canonical(b),1+width(b[0])<=used<=b.len(),
+        used<=c.len() && b.take(used)==c.take(used) ==>
+            accepts(a,c,heap,todo,hyp,used) && commands(b,used)==commands(c,used),
+    decreases b.len(),
+{
+    let op=b[0]%64;
+    let n=1+width(b[0]);
+    if op!=0 {
+        let e=todo[0];
+        let next=if op==0x36 {seq![hyp.unwrap()]} else if op==0x32 {todo.skip(1)}
+            else {a[e as int].args@ + todo.skip(1)};
+        let entries=if op==0x31 {heap.push(e)} else {heap};
+        let pending_hyp=if op==0x36 {None} else {hyp};
+        prefix(a,b.skip(n),c.skip(n),entries,next,pending_hyp,used-n);
+        assert(n<used);
+        if used<=c.len() && b.take(used)==c.take(used) {
+            crate::reader::command_prefix(b,c,used);
+            assert(accepts(a,c.skip(n),entries,next,pending_hyp,used-n));
+        }
+    } else if used<=c.len() && b.take(used)==c.take(used) {
+        crate::reader::command_prefix(b,c,used);
+    }
+}
+
 spec fn pending(a: Seq<App>, b: Seq<u8>, work: Seq<usize>, s: Ends, used: int) -> bool {
     accepts(a,b,work.take(s.heap as int),work.skip(s.first as int),s.hyp,used)
 }

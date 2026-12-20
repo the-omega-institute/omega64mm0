@@ -366,6 +366,64 @@ spec fn row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usiz
     }
 }
 
+// Move one theorem with its consumed bytes. The destination directory and
+// padding are checked separately because the old last theorem can move.
+proof fn moved_evidence(s:Scan,r:Scan,i:usize,j:usize,u:Block,v:Block,used:usize,
+    out:Seq<usize>,spent:int)
+    requires evidence(s,i,true,0,u,used,out,spent),
+        s.defs@==r.defs@,s.proj@==r.proj@,body(s)==body(r),
+        s.target.names@==r.target.names@,s.target.hyp.0@==r.target.hyp.0@,
+        r.target.names@.len()<=j<r.target.names@.len()+r.target.rows@.len(),
+        s.target.rows@[i-s.target.names@.len()].0@==r.target.rows@[j-r.target.names@.len()].0@,
+        used<=v.body.0@.len(),u.body.0@.take(used as int)==v.body.0@.take(used as int),
+    ensures evidence(r,j,true,0,v,used,out,spent),out==s.proj@,
+{
+    let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
+        params.len()==0 && #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,true,
+            params,slots(s.proj@,true),out,e,used,spent)
+            && crate::text::corresponds(s.target,i,true,st,e,0);
+    crate::text::moved_theorem(s.target,i,r.target,j,st,e);
+    crate::unify::prefix(st.arena@,u.body.0@,v.body.0@,params,seq![e],st.hyp,used as int);
+    assert(machine::bound(st,body(r),v.body.0@,r.defs@,true,params,
+        slots(r.proj@,true),out,e,used,spent));
+}
+
+spec fn moved(s:Scan,t:Scan,i:usize,nt:usize,total:usize,u:Block,used:usize,spent:int,
+    r:Scan,q:Scan,j:usize,limit:usize,v:Block)->bool {
+    &&& row(s,t,i,nt,total,0,u,used,spent)
+    &&& nt<=i && nt==s.target.names@.len()
+    &&& nt<=j<limit && limit==nt+r.target.rows@.len()
+    &&& s.target.names@==r.target.names@ && s.target.hyp.0@==r.target.hyp.0@
+    &&& s.target.rows@[i-nt].0@==r.target.rows@[j-nt].0@
+    &&& s.defs@==r.defs@ && s.proj@==r.proj@
+    &&& q.target==r.target && q.defs@==r.defs@ && q.proj@==r.proj@
+    &&& q.file.terms==r.file.terms
+    &&& signature(r.file.theorems,j,true,0,v)
+    &&& aligned(v,used,j+1==limit,q.file.theorems)
+    &&& u.body.0@.take(used as int)==v.body.0@.take(used as int)
+    &&& ({
+        let n=reader::operand(proof_bytes(s));
+        &&& n<=proof_bytes(r).len()
+        &&& proof_bytes(s).take(n)==proof_bytes(r).take(n)
+        &&& proof_bytes(q)==proof_bytes(r).skip(n)
+    })
+}
+
+proof fn moved_row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,u:Block,used:usize,spent:int,
+    r:Scan,q:Scan,j:usize,limit:usize,v:Block)
+    requires moved(s,t,i,nt,total,u,used,spent,r,q,j,limit,v),
+    ensures row(r,q,j,nt,limit,0,v,used,spent),
+{
+    let b=proof_bytes(s);
+    let c=proof_bytes(r);
+    let n=reader::operand(b);
+    let h=1+reader::width(b[0]);
+    reader::command_prefix(b,c,n);
+    assert(ext_equal(body(s),b.take(n).skip(h)));
+    assert(ext_equal(body(r),c.take(n).skip(h)));
+    moved_evidence(s,r,i,j,u,v,used,t.proj@,spent);
+}
+
 spec fn done(s:Scan,nt:usize)->bool {
     &&& s.file.terms.dir.0@.len()==0 && s.file.terms.body.0@.len()==0
     &&& s.file.theorems.dir.0@.len()==0 && s.file.theorems.body.0@.len()==0
@@ -674,6 +732,132 @@ pub proof fn settle_recorded(b:Seq<u8>,target:Expected,c:Seq<usize>)
     threshold(c,64*b.len());
     threshold(c,total_cost(c));
     if total_cost(c)>0 {threshold(c,(total_cost(c)-1) as nat);}
+}
+
+// Definitions are checked once in place. Only theorem rows may come from
+// other positions. The destination still owns every header and all padding.
+spec fn copied(r:Scan,q:Scan,j:usize,nt:usize,limit:usize,cost:usize)->bool {
+    if j<nt {
+        exists |n:usize,u:Block,used:usize| #[trigger] row(r,q,j,nt,limit,n,u,used,cost as int)
+    } else {
+        exists |s:Scan,t:Scan,i:usize,total:usize,u:Block,used:usize,v:Block|
+            #[trigger] moved(s,t,i,nt,total,u,used,cost as int,r,q,j,limit,v)
+    }
+}
+
+spec fn assembled(r:Scan,j:usize,nt:usize,limit:usize,c:Seq<usize>)->bool
+    decreases limit-j,
+{
+    if j>=limit {j==limit && c.len()==0 && done(r,nt)}
+    else {c.len()>0 && exists |q:Scan| #[trigger] copied(r,q,j,nt,limit,c[0])
+        && assembled(q,(j+1) as usize,nt,limit,c.skip(1))}
+}
+
+proof fn assembled_charges(r:Scan,j:usize,nt:usize,limit:usize,c:Seq<usize>)
+    requires assembled(r,j,nt,limit,c),
+    ensures charges(r,j,nt,limit,c),c.len()==limit-j,
+    decreases limit-j,
+{
+    if j<limit {
+        let q=choose |q:Scan| #[trigger] copied(r,q,j,nt,limit,c[0])
+            && assembled(q,(j+1) as usize,nt,limit,c.skip(1));
+        assembled_charges(q,(j+1) as usize,nt,limit,c.skip(1));
+        if j<nt {
+            let (n,u,used)=choose |n:usize,u:Block,used:usize|
+                #[trigger] row(r,q,j,nt,limit,n,u,used,c[0] as int);
+            prepend_charge(r,q,j,nt,limit,n,u,used,c[0],c.skip(1));
+        } else {
+            let (s,t,i,total,u,used,v)=choose |s:Scan,t:Scan,i:usize,total:usize,u:Block,used:usize,v:Block|
+                #[trigger] moved(s,t,i,nt,total,u,used,c[0] as int,r,q,j,limit,v);
+            moved_row(s,t,i,nt,total,u,used,c[0] as int,r,q,j,limit,v);
+            prepend_charge(r,q,j,nt,limit,0,v,used,c[0],c.skip(1));
+        }
+        assert(ext_equal(seq![c[0]]+c.skip(1),c));
+    }
+}
+
+pub closed spec fn assembled_file(b:Seq<u8>,target:Expected,c:Seq<usize>)->bool {
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    &&& crate::text::source(target)
+    &&& target.bodies@.len()+3==nt && nt+nh<=usize::MAX
+    &&& exists |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+        && s.defs@.len()==0 && s.proj@.len()==0
+        && #[trigger] assembled(s,0,nt,(nt+nh) as usize,c)
+}
+
+// An unchanged declaration is the special case where both positions agree.
+proof fn reuse_charges(s:Scan,i:usize,nt:usize,total:usize,c:Seq<usize>)
+    requires charges(s,i,nt,total,c),nt==s.target.names@.len(),total==nt+s.target.rows@.len(),
+    ensures assembled(s,i,nt,total,c),
+    decreases total-i,
+{
+    if i<total {
+        let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
+            #[trigger] row(s,t,i,nt,total,n,u,used,c[0] as int)
+            && charges(t,(i+1) as usize,nt,total,c.skip(1));
+        if i>=nt {
+            assert(n==0);
+            moved_evidence(s,s,i,i,u,u,used,t.proj@,c[0] as int);
+            assert(moved(s,t,i,nt,total,u,used,c[0] as int,s,t,i,total,u));
+        }
+        assert(copied(s,t,i,nt,total,c[0]));
+        reuse_charges(t,(i+1) as usize,nt,total,c.skip(1));
+        assert(exists |q:Scan| #[trigger] copied(s,q,i,nt,total,c[0])
+            && assembled(q,(i+1) as usize,nt,total,c.skip(1)));
+    }
+}
+
+pub proof fn reuse_recorded(b:Seq<u8>,target:Expected,c:Seq<usize>)
+    requires recorded(b,target,c),
+    ensures assembled_file(b,target,c),
+{
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+        && s.defs@.len()==0 && s.proj@.len()==0
+        && #[trigger] charges(s,0,nt,(nt+nh) as usize,c);
+    assert(nt==target.names.len() && nh==target.rows.len());
+    reuse_charges(s,0,nt,(nt+nh) as usize,c);
+}
+
+proof fn split_cost(c:Seq<usize>,n:int)
+    requires 0<=n<=c.len(),
+    ensures total_cost(c)==total_cost(c.take(n))+total_cost(c.skip(n)),
+    decreases n,
+{
+    if n==0 {
+        assert(ext_equal(c.skip(0),c));
+    } else {
+        split_cost(c.skip(1),n-1);
+        assert(ext_equal(c.skip(1).take(n-1),c.take(n).skip(1)));
+        assert(ext_equal(c.skip(1).skip(n-1),c.skip(n)));
+    }
+}
+
+pub proof fn settle_assembled(b:Seq<u8>,target:Expected,c:Seq<usize>)
+    requires assembled_file(b,target,c),
+    ensures recorded(b,target,c),c.len()==target.names@.len()+target.rows@.len(),
+        total_cost(c)==total_cost(c.take(target.names@.len() as int))
+            +total_cost(c.skip(target.names@.len() as int)),
+        total_cost(c)<=64*b.len() ==> accepted(b,target)
+            && settled(b,target,(64*b.len()-total_cost(c)) as usize),
+        total_cost(c)>64*b.len() ==> debit(c,64*b.len()).is_none(),
+{
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+        && s.defs@.len()==0 && s.proj@.len()==0
+        && #[trigger] assembled(s,0,nt,(nt+nh) as usize,c);
+    assembled_charges(s,0,nt,(nt+nh) as usize,c);
+    split_cost(c,nt as int);
+    assert(nt==target.names.len() && nh==target.rows.len());
+    assert(recorded(b,target,c));
+    if total_cost(c)<=64*b.len() {
+        settle_recorded(b,target,c);
+    } else {
+        threshold(c,64*b.len());
+    }
 }
 
 proof fn charge_stream(s:Scan,i:usize,nt:usize,total:usize,charge:usize)
