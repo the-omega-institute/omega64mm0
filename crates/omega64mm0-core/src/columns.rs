@@ -1850,7 +1850,8 @@ pub open spec fn logic_inputs(op:u64,x:u64,y:u64)->(int,u64,u64) {
 
 pub open spec fn constructed(t:Expected,u:Expected,d:Seq<Definition>,s:Seq<u8>)->bool {
     &&& u.source.0@==s && crate::text::canonical_text(u)
-    &&& u.rows@.len()==2 && crate::pairing(u.labels@)==crate::pairing(t.labels@)
+    &&& u.names@==t.names@ && u.bodies@==t.bodies@ && u.hyp.0@==t.hyp.0@
+    &&& u.rows@.len()==2 && u.labels@==t.labels@ && u.labels@.len()==2
     &&& fixed_library(u,d) && crate::file::expanded(u)
 }
 
