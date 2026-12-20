@@ -136,9 +136,10 @@ proof fn shift_number(x:u64,y:u64)
         assert((u<<1) as int==((u as int)*2)%base);
         let a=(x as int)*b;
         assert((x as int)*(2*b)==a*2) by(nonlinear_arith) requires a==x*b;
-        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(a,base);
-        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(a*2,base);
         assert((u as int)==a%base);
+        vstd::arithmetic::div_mod::lemma_mul_mod_noop_left(a,2,base);
+        assert(((u as int)*2)%base==(a*2)%base);
+        assert((x<<y) as int==(a*2)%base);
     }
 }
 
