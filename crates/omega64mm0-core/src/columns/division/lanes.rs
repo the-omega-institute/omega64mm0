@@ -844,7 +844,10 @@ proof fn additions(t:Expected,d:Seq<Definition>,p:Path)
         }
     } else if forall |i:int| 0<=i<6 ==> #[trigger] overflow_free(p,i) {
         assert forall |i:int| 0<=i<6 implies #[trigger] a[2*i].flags[64]==0
-            && a[2*i+1].flags[64]==1 by {}
+            && a[2*i+1].flags[64]==1 by {
+            one_addition(t,d,p,i);
+            assert(overflow_free(p,i));
+        }
     }
 }
 
