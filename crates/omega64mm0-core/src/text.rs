@@ -1631,7 +1631,7 @@ pub proof fn source_bytes(t:Expected)
 // For the unextended profile, the statements exhaust the actual target.
 pub proof fn fixed_theorems(t:Expected)
     requires canonical_text(t),t.bodies@.len()==126,
-    ensures t.source.0@==GENESIS@+theorems(t,0),
+    ensures source(t),t.source.0@==GENESIS@+theorems(t,0),
         t.hyp.0@==seq![40u8,32u8]+literal_board(64)+seq![32u8,41u8],
         t.labels@.len()==t.rows@.len(),t.rows@.len()>0,
 {
@@ -1971,6 +1971,68 @@ pub(crate) proof fn write_two(t:Expected,u:Expected,a:Seq<App>,e:usize,x:Seq<u8>
     }
     no_delimiters(t.labels@[0].0@);
     no_delimiters(t.labels@[1].0@);
+}
+
+// A complete file may reuse the fixed definitions, but its labels must
+// also be distinct across pairs. Each pair is already a canonical file.
+pub open spec fn at_pair(u:Expected,p:Expected,i:int)->bool {
+    &&& canonical_text(p) && p.bodies@.len()==126 && p.rows@.len()==2
+    &&& 0<=i && 2*i+1<u.rows@.len() && 2*i+1<u.labels@.len()
+    &&& u.labels@[2*i].0@==p.labels@[0].0@ && u.labels@[2*i+1].0@==p.labels@[1].0@
+    &&& u.rows@[2*i].0@==p.rows@[0].0@ && u.rows@[2*i+1].0@==p.rows@[1].0@
+}
+
+proof fn write_tail(u:Expected,j:int)
+    requires u.bodies@.len()==126,0<=j<=u.rows@.len()==u.labels@.len(),
+        plain(u.hyp.0@),interior(u.hyp.0@)==literal_board(64),
+        forall |k:int| 0<=k<u.rows@.len() ==> board_field(#[trigger] u.rows@[k].0@),
+    ensures lines(u,126+j,theorems(u,j)),
+    decreases u.rows@.len()-j,
+{
+    if j<u.rows@.len() {
+        write_tail(u,j+1);
+        prepend_statement(u,j,theorems(u,j+1));
+    }
+}
+
+pub(crate) proof fn write_many(t:Expected,u:Expected,parts:Seq<Expected>)
+    requires canonical_text(t),t.bodies@.len()==126,
+        u.names@==t.names@,u.bodies@==t.bodies@,u.hyp.0@==t.hyp.0@,
+        0<u.rows@.len()==2*parts.len(),u.labels@.len()==u.rows@.len(),
+        unique_names(u.names@+u.labels@),
+        u.source.0@==GENESIS@+theorems(u,0),
+        forall |i:int| 0<=i<parts.len() ==> at_pair(u,#[trigger] parts[i],i),
+        forall |k:int| 0<=k<u.rows@.len() ==> board_field(#[trigger] u.rows@[k].0@),
+    ensures canonical_text(u),
+{
+    assert forall |j:int| 0<=j<u.labels@.len() implies identifier(#[trigger] u.labels@[j].0@) by {
+        let p=parts[j/2];
+        assert(at_pair(u,p,j/2));
+        assert(u.labels@[j].0@==p.labels@[j%2].0@);
+        assert(identifier(p.labels@[j%2].0@));
+    }
+    fixed_theorems(t);
+    plain_at(t,0,126,t.source.0@.skip(preamble().len() as int));
+    assert(ext_equal(interior(t.hyp.0@),literal_board(64)));
+    write_tail(u,0);
+    fixed_part(t);
+    let n=preamble().len() as int;
+    let p=GENESIS@.skip(n);
+    prepend_definitions(t,u,0,p,theorems(u,0));
+    cut_prefix(t,0,t.source.0@.skip(n));
+    assert(n<=GENESIS@.len());
+    assert(ext_equal(u.source.0@.take(GENESIS@.len() as int),GENESIS@));
+    assert(ext_equal(u.source.0@.take(n),t.source.0@.take(n)));
+    assert(ext_equal(u.source.0@.skip(n),p+theorems(u,0)));
+    assert(source(u));
+    assert forall |j:int| 0<=j<u.rows@.len() implies ({
+        let z=(#[trigger] u.rows@[j]).0@;
+        restore(interior(z))==z
+    }) by {
+        let b=u.rows@[j].0@;
+        assert(board_field(b));
+        assert(spaced(interior(b)));
+    }
 }
 
 // A definition at this offset would start with 'd'. The initial 't'

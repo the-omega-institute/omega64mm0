@@ -1660,6 +1660,116 @@ fn paired_source(t:Expected,x:&[u8],y:&[u8],Ghost(d):Ghost<Seq<Definition>>,
     src
 }
 
+// Disjoint pairs must all start and end with no pending witness.
+proof fn paired_prefix(u:Expected,parts:Seq<Expected>,n:int)
+    requires 0<=n<=parts.len(),u.labels@.len()==2*parts.len(),
+        forall |i:int| 0<=i<parts.len() ==> crate::text::at_pair(u,#[trigger] parts[i],i)
+            && crate::pairing(parts[i].labels@)==Some(None),
+    ensures crate::pairing(u.labels@.take(2*n))==Some(None),
+    decreases n,
+{
+    reveal_with_fuel(crate::pairing,3);
+    if n>0 {
+        let k=2*n-2;
+        let p=parts[n-1];
+        paired_prefix(u,parts,n-1);
+        crate::text::fixed_theorems(p);
+        let prefix=u.labels@.take(k+2);
+        assert(p.labels@.len()==2);
+        assert(ext_equal(prefix.take(k+1).take(k),u.labels@.take(k)));
+        assert(crate::pairing(prefix.take(k+1))==crate::pairing(p.labels@.take(1)));
+        assert(crate::pairing(prefix)==crate::pairing(p.labels@));
+    }
+}
+
+proof fn one_board(p:Expected,d:Seq<Definition>,k:int)
+    ->(r:(Seq<App>,usize,usize))
+    requires crate::text::canonical_text(p),p.bodies@.len()==126,fixed_library(p,d),0<=k<p.rows@.len(),
+    ensures conclusion_at(p,d,k,r.0,r.1,r.2),crate::text::board_field(p.rows@[k].0@),
+{
+    crate::text::fixed_theorems(p);
+    assert(crate::file::conclusion(p,d,k));
+    let (a,h,e)=choose |a:Seq<App>,h:usize,e:usize| #[trigger] conclusion_at(p,d,k,a,h,e);
+    crate::text::board_bytes(p,a,e,p.rows@[k].0@);
+    (a,h,e)
+}
+
+// Adding a pair appends exactly its two statements. The remainder is
+// the suffix of the combined target starting at the next statement.
+proof fn joined_prefix(u:Expected,parts:Seq<Expected>,rows:Seq<Seq<u8>>,n:int)
+    requires 0<=n<=parts.len()==rows.len(),u.labels@.len()==u.rows@.len()==2*parts.len(),
+        forall |i:int| 0<=i<parts.len() ==> crate::text::at_pair(u,#[trigger] parts[i],i)
+            && rows[i]==parts[i].source.0@,
+    ensures join_rows(rows.take(n))+crate::text::theorems(u,2*n)
+        ==crate::GENESIS@+crate::text::theorems(u,0),
+    decreases n,
+{
+    if n==0 {
+        assert(ext_equal(rows.take(n),Seq::<Seq<u8>>::empty()));
+    } else {
+        joined_prefix(u,parts,rows,n-1);
+        let p=parts[n-1];
+        let k=2*n-2;
+        crate::text::fixed_theorems(p);
+        let pair=crate::text::theorems(p,0);
+        let rest=crate::text::theorems(u,2*n);
+        reveal_with_fuel(crate::text::theorems,3);
+        assert(ext_equal(crate::text::theorems(u,k),pair+rest));
+        assert(ext_equal(rows[n-1].skip(crate::GENESIS@.len() as int),pair));
+        assert(ext_equal(rows.take(n).drop_last(),rows.take(n-1)));
+        assert(rows.take(n).last()==rows[n-1]);
+        assert(ext_equal(join_rows(rows.take(n))+rest,
+            join_rows(rows.take(n-1))+crate::text::theorems(u,k)));
+    }
+}
+
+// Parts contain the actual theorem bodies. No binary proof for u is
+// assumed; this conclusion concerns MM0 text, pairing and expansion.
+pub proof fn assemble(t:Expected,u:Expected,d:Seq<Definition>,parts:Seq<Expected>,rows:Seq<Seq<u8>>)
+    requires crate::text::canonical_text(t),fixed_library(t,d),t.bodies@.len()==126,
+        u.names@==t.names@,u.bodies@==t.bodies@,u.hyp.0@==t.hyp.0@,
+        0<u.rows@.len()==2*parts.len(),u.labels@.len()==u.rows@.len(),
+        crate::text::unique_names(u.names@+u.labels@),
+        rows.len()==parts.len()<=4096,u.source.0@==join_rows(rows),
+        forall |i:int| 0<=i<parts.len() ==> crate::text::at_pair(u,#[trigger] parts[i],i)
+            && fixed_library(parts[i],d) && crate::pairing(parts[i].labels@)==Some(None)
+            && parts[i].source.0@==rows[i] && sized_pair(rows[i]),
+    ensures crate::text::canonical_text(u),fixed_library(u,d),crate::file::expanded(u),
+        crate::pairing(u.labels@)==Some(None),u.source.0@.len()<=16777216,
+        u.source.0@==crate::GENESIS@+crate::text::theorems(u,0),
+{
+    assert forall |i:int| 0<=i<rows.len() implies sized_pair(#[trigger] rows[i]) by {
+        assert(crate::text::at_pair(u,parts[i],i));
+    }
+    target_size(rows);
+    joined_prefix(u,parts,rows,parts.len() as int);
+    assert(ext_equal(rows.take(parts.len() as int),rows));
+    assert(ext_equal(join_rows(rows)+crate::text::theorems(u,2*(parts.len() as int)),u.source.0@));
+    crate::text::fixed_theorems(t);
+    assert forall |k:int| 0<=k<u.rows@.len() implies crate::text::board_field(#[trigger] u.rows@[k].0@) by {
+        let p=parts[k/2];
+        assert(crate::text::at_pair(u,p,k/2));
+        one_board(p,d,k%2);
+        assert(u.rows@[k].0@==p.rows@[k%2].0@);
+    }
+    crate::text::write_many(t,u,parts);
+    paired_prefix(u,parts,parts.len() as int);
+    assert(ext_equal(u.labels@.take(2*(parts.len() as int)),u.labels@));
+    assert forall |k:int| 0<=k<u.rows@.len() implies #[trigger] crate::file::conclusion(u,d,k) by {
+        let p=parts[k/2];
+        assert(crate::text::at_pair(u,p,k/2));
+        crate::text::fixed_theorems(p);
+        let (a,h,e)=one_board(p,d,k%2);
+        assert(u.rows@[k].0@==p.rows@[k%2].0@);
+        crate::text::move_spelling(a,p,u,129,0,p.hyp.0@,seq![h]);
+        crate::text::move_spelling(a,p,u,129,0,p.rows@[k%2].0@,seq![e]);
+        assert(conclusion_at(u,d,k,a,h,e));
+    }
+    transfer_library(t,u,d);
+    assert(complete_library(u,d));
+    reveal(crate::file::expanded);
+}
+
 // A different two-row target reuses only the fixed definitions. In
 // particular no conclusion of the reference file is copied to the target.
 proof fn transfer_library(t:Expected,u:Expected,d:Seq<Definition>)
