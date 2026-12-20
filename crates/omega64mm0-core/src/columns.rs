@@ -815,6 +815,371 @@ pub proof fn logic_entry(t:Expected,mmb:Seq<u8>,d:Seq<Definition>,base:int,x:u64
 }
 
 
+pub open spec fn placed(c:App,id:usize,slot:usize,h:usize,e:usize,j:int)->bool {
+    &&& h==0 && e==j+2 && c.id==id
+    &&& c.args@.len()==crate::machine::arity(c.id)
+    &&& forall |k:int| 0<=k<c.args@.len() ==> (#[trigger] c.args@[k])==
+        if k==slot {0usize} else {1usize}
+}
+
+// A closed expression needs only the two literals, one application per
+// column and two board roots. The reference supplies definitions, never
+// a row, an answer, or a proof for the requested operands.
+pub open spec fn instance(d:Seq<Definition>,ids:Seq<usize>,a:Seq<App>)->bool {
+    &&& ids.len()==64 && a.len()==68
+    &&& crate::machine::formed(a,129,0)
+    &&& leaf(a,0,0) && leaf(a,1,1)
+    &&& a[66].id==2 && a[67].id==2
+    &&& a[66].args@.len()==64 && a[67].args@.len()==64
+    &&& forall |i:int| 0<=i<64 ==> ({
+        let c=#[trigger] a[i+2];
+        &&& a[66].args@[i]==0 && a[67].args@[i]==i+2
+        &&& c.id==ids[i]
+        &&& forall |j:int| 0<=j<c.args@.len() ==> (#[trigger] c.args@[j])==
+            if head(d,c.id as int)==Some(j as usize) {0usize} else {1usize}
+        &&& expand(d,a,0,i+2)==Some(0usize)
+    })
+}
+
+// This constructor is checked only in the proof build. Its argument lists
+// are concrete Vecs, just like the terms read by the MM0 machine.
+fn make_board(ids:&alloc::vec::Vec<usize>,slots:&alloc::vec::Vec<usize>,
+    Ghost(t):Ghost<Expected>,Ghost(d):Ghost<Seq<Definition>>)->(a:alloc::vec::Vec<App>)
+    requires fixed_library(t,d),ids.len()==64,slots.len()==64,
+        forall |i:int| 0<=i<64 ==> ({
+            let id=#[trigger] ids@[i] as int;
+            &&& 3<=id<129 && (id<25 || id>=89)
+            &&& head(d,id)==Some(slots@[i])
+        }),
+    ensures instance(d,ids@,a@),
+{
+    use alloc::vec::Vec;
+    let mut a=Vec::<App>::new();
+    a.push(App{id:0,args:Vec::new()});
+    a.push(App{id:1,args:Vec::new()});
+    let mut hyp=Vec::<usize>::new();
+    let mut end=Vec::<usize>::new();
+    let mut i=0usize;
+    while i<64
+        invariant i<=64,ids.len()==64,slots.len()==64,fixed_library(t,d),
+            a.len()==i+2,hyp.len()==i,end.len()==i,
+            leaf(a@,0,0),leaf(a@,1,1),
+            forall |j:int| 0<=j<64 ==> ({
+                let id=#[trigger] ids@[j] as int;
+                &&& 3<=id<129 && (id<25 || id>=89)
+                &&& head(d,id)==Some(slots@[j])
+            }),
+            forall |j:int| 0<=j<i ==>
+                #[trigger] placed(a@[j+2],ids@[j],slots@[j],hyp@[j],end@[j],j),
+        decreases 64-i,
+    {
+        let id=ids[i];
+        let slot=slots[i];
+        let n=if id>=113 {4usize} else {2usize};
+        let mut args=Vec::<usize>::new();
+        while args.len()<n
+            invariant args.len()<=n<=4,
+                forall |k:int| 0<=k<args.len() ==> (#[trigger] args@[k])==
+                    if k==slot {0usize} else {1usize},
+            decreases n-args.len(),
+        {
+            let b=if args.len()==slot {0usize} else {1usize};
+            args.push(b);
+        }
+        assert(n==crate::machine::arity(id));
+        let ghost prev=a@;
+        let ghost h=hyp@;
+        let ghost e=end@;
+        a.push(App{id,args});
+        hyp.push(0);
+        end.push(i+2);
+        proof {
+            assert forall |j:int| 0<=j<i+1 implies
+                #[trigger] placed(a@[j+2],ids@[j],slots@[j],hyp@[j],end@[j],j) by {
+                if j<i {
+                    assert(placed(prev[j+2],ids@[j],slots@[j],h[j],e[j],j));
+                } else {
+                    assert(a@[j+2].args@==args@);
+                }
+            }
+        }
+        i+=1;
+    }
+    let ghost prev=a@;
+    a.push(App{id:2,args:hyp});
+    a.push(App{id:2,args:end});
+    proof {
+        assert forall |j:int| 0<=j<64 implies
+            #[trigger] placed(a@[j+2],ids@[j],slots@[j],a@[66].args@[j],a@[67].args@[j],j) by {
+            assert(placed(prev[j+2],ids@[j],slots@[j],hyp@[j],end@[j],j));
+        }
+        finish_board(t,d,ids@,slots@,a@);
+    }
+    a
+}
+
+proof fn finish_board(t:Expected,d:Seq<Definition>,ids:Seq<usize>,slots:Seq<usize>,a:Seq<App>)
+    requires fixed_library(t,d),ids.len()==64,slots.len()==64,a.len()==68,
+        leaf(a,0,0),leaf(a,1,1),a[66].id==2,a[67].id==2,
+        a[66].args@.len()==64,a[67].args@.len()==64,
+        forall |i:int| 0<=i<64 ==> ({
+            let id=#[trigger] ids[i] as int;
+            &&& 3<=id<129 && (id<25 || id>=89)
+            &&& head(d,id)==Some(slots[i])
+        }),
+        forall |j:int| 0<=j<64 ==>
+            #[trigger] placed(a[j+2],ids[j],slots[j],a[66].args@[j],a[67].args@[j],j),
+    ensures instance(d,ids,a),
+{
+    crate::conversion::formal_marker();
+    assert forall |i:int| 0<=i<a.len() implies ({
+        let c=#[trigger] a[i];
+        &&& c.id<129 && c.args@.len()==crate::machine::arity(c.id)
+        &&& forall |k:int| 0<=k<c.args@.len() ==> ({
+            let j=#[trigger] c.args@[k];
+            j<i && a[j as int].id!=2
+        })
+    }) by {
+        let c=a[i];
+        if 2<=i<66 {
+            let b=i-2;
+            assert(placed(a[b+2],ids[b],slots[b],a[66].args@[b],a[67].args@[b],b));
+            assert(c.id==ids[b]);
+        }
+        assert forall |k:int| 0<=k<c.args@.len() implies ({
+            let j=#[trigger] c.args@[k];
+            j<i && a[j as int].id!=2
+        }) by {
+            let j=c.args@[k];
+            if i>=66 {
+                assert(placed(a[k+2],ids[k],slots[k],a[66].args@[k],a[67].args@[k],k));
+                assert(a[k+2].id==ids[k]);
+                assert(j==0 || j==k+2);
+            } else {
+                assert(j<=1);
+            }
+        }
+    }
+    assert(crate::machine::formed(a,129,0));
+    assert forall |i:int| 0<=i<64 implies ({
+        let c=#[trigger] a[i+2];
+        &&& a[66].args@[i]==0 && a[67].args@[i]==i+2
+        &&& c.id==ids[i]
+        &&& forall |j:int| 0<=j<c.args@.len() ==> (#[trigger] c.args@[j])==
+            if head(d,c.id as int)==Some(j as usize) {0usize} else {1usize}
+        &&& expand(d,a,0,i+2)==Some(0usize)
+    }) by {
+        let c=a[i+2];
+        let id=c.id as int;
+        assert(placed(a[i+2],ids[i],slots[i],a[66].args@[i],a[67].args@[i],i));
+        assert(id==ids[i]);
+        assert(head(d,id)==Some(slots[i]));
+        assert(crate::file::definition_at(t,d,id-3));
+        assert(slots[i]<c.args@.len());
+        assert(c.args@[slots[i] as int]==0);
+        assert(expand(d,a,0,0)==Some(0usize));
+        assert(expand(d,a,0,i+2)==expand(d,a,0,0));
+    }
+}
+
+// Use a reference file unrelated to the requested operands. The table
+// comes from the definition scan at the start of the theorem section.
+pub open spec fn projections(d:Seq<Definition>,p:Seq<usize>)->bool {
+    &&& p.len()>=129
+    &&& forall |j:int| 3<=j<129 ==> head(d,j)==Some(#[trigger] p[j])
+}
+
+pub proof fn reference_projections(t:Expected,m:Seq<u8>)
+    requires crate::file::accepted(m,t),crate::reference::established(crate::GENESIS@),
+    ensures exists |d:Seq<Definition>,p:alloc::vec::Vec<usize>|
+        #[trigger] fixed_library(t,d) && #[trigger] projections(d,p@),
+{
+    crate::file::sound(m,t);
+    let (d,p)=choose |d:Seq<Definition>,p:alloc::vec::Vec<usize>| #[trigger] complete_library(t,d)
+        && #[trigger] crate::conversion::agrees(d,p@) && p@.len()==d.len()+3;
+    fixed_definitions(t,m,d);
+    assert forall |j:int| 3<=j<129 implies head(d,j)==Some(#[trigger] p@[j]) by {
+        assert(crate::conversion::projection(d,p@,j));
+    }
+    assert(projections(d,p@));
+}
+
+pub open spec fn add_ids(r:Word,witness:bool)->Seq<usize> {
+    Seq::new(64,|j:int| if witness {(89+inputs(r,j)) as usize}
+        else {pair_id(inputs(r,j),r.sub) as usize})
+}
+
+pub open spec fn bit_ids(base:int,x:u64,y:u64)->Seq<usize> {
+    Seq::new(64,|j:int| logic_id(base,x,y,j as usize) as usize)
+}
+
+fn select_board(ids:&alloc::vec::Vec<usize>,p:&alloc::vec::Vec<usize>,
+    Ghost(t):Ghost<Expected>,Ghost(d):Ghost<Seq<Definition>>)->(a:alloc::vec::Vec<App>)
+    requires fixed_library(t,d),projections(d,p@),ids.len()==64,
+        forall |i:int| 0<=i<64 ==> (3<= #[trigger] ids@[i]<25 || 89<=ids@[i]<129),
+    ensures instance(d,ids@,a@),
+{
+    let mut slots=alloc::vec::Vec::<usize>::new();
+    while slots.len()<64
+        invariant slots.len()<=64,ids.len()==64,projections(d,p@),
+            forall |i:int| 0<=i<64 ==> (3<= #[trigger] ids@[i]<25 || 89<=ids@[i]<129),
+            forall |i:int| 0<=i<slots.len() ==> head(d,ids@[i] as int)==Some(#[trigger] slots@[i]),
+        decreases 64-slots.len(),
+    {
+        let id=ids[slots.len()];
+        let s=p[id];
+        assert(head(d,id as int)==Some(s));
+        slots.push(s);
+    }
+    make_board(ids,&slots,Ghost(t),Ghost(d))
+}
+
+pub fn logic_instance(base:usize,x:u64,y:u64,p:&alloc::vec::Vec<usize>,
+    Ghost(t):Ghost<Expected>,Ghost(d):Ghost<Seq<Definition>>)->(a:alloc::vec::Vec<App>)
+    requires fixed_library(t,d),projections(d,p@),base==5 || base==9 || base==13,
+    ensures instance(d,bit_ids(base as int,x,y),a@),
+        forall |j:int| 0<=j<64 ==> ({
+            let c=#[trigger] a@[j+2];
+            let v=((logic_value(base as int,x,y)>>(j as usize))&1) as int;
+            &&& c.args@.len()==2 && c.args@[0]==v && c.args@[1]==1-v
+        }),
+{
+    let mut ids=alloc::vec::Vec::<usize>::new();
+    while ids.len()<64
+        invariant ids.len()<=64,base==5 || base==9 || base==13,
+            forall |j:int| 0<=j<ids.len() ==> 5<= #[trigger] ids@[j]<17 &&
+                ids@[j]==logic_id(base as int,x,y,j as usize),
+        decreases 64-ids.len(),
+    {
+        let i=ids.len();
+        assert(((x>>i)&1)<=1 && ((y>>i)&1)<=1) by(bit_vector);
+        let u=((x>>i)&1) as usize;
+        let v=((y>>i)&1) as usize;
+        let id=base+2*u+v;
+        assert(id==logic_id(base as int,x,y,i));
+        ids.push(id);
+    }
+    assert(ext_equal(ids@,bit_ids(base as int,x,y)));
+    let a=select_board(&ids,p,Ghost(t),Ghost(d));
+    proof {
+        assert forall |j:int| 0<=j<64 implies ({
+            let c=#[trigger] a@[j+2];
+            let v=((logic_value(base as int,x,y)>>(j as usize))&1) as int;
+            &&& c.args@.len()==2 && c.args@[0]==v && c.args@[1]==1-v
+        }) by {
+            let c=a@[j+2];
+            assert(c.id==ids@[j]);
+            bit_choice(base as int,x,y,j as usize);
+            assert(head(d,c.id as int)==Some(expected_slot(c.id as int) as usize));
+            assert(c.args@.len()==2);
+            assert(c.args@[0]<=1 && c.args@[1]<=1);
+        }
+    }
+    a
+}
+
+// At each column the combined definition supplies the next flag. Both
+// boards therefore follow the same inputs, including on wraparound.
+pub fn arithmetic_instance(x:u64,y:u64,sub:bool,p:&alloc::vec::Vec<usize>,
+    Ghost(t):Ghost<Expected>,Ghost(d):Ghost<Seq<Definition>>)
+    ->(pair:(alloc::vec::Vec<App>,alloc::vec::Vec<App>))
+    requires fixed_library(t,d),projections(d,p@),
+    ensures ({
+        let r=canonical(x,y,sub);
+        &&& instance(d,add_ids(r,true),pair.0@)
+        &&& instance(d,add_ids(r,false),pair.1@)
+        &&& wired(pair.1@,67,r) && result(r)
+        &&& forall |j:int| 0<=j<64 ==> ({
+            let c=#[trigger] pair.0@[j+2];
+            let v=digit(r.value as int,j);
+            &&& c.args@.len()==2 && c.args@[0]==v && c.args@[1]==1-v
+        })
+    }),
+{
+    let ghost r=canonical(x,y,sub);
+    proof {all_inputs(x,y,sub);}
+    let mut sums=alloc::vec::Vec::<usize>::new();
+    let mut ops=alloc::vec::Vec::<usize>::new();
+    let mut flag=0usize;
+    let mut i=0usize;
+    while i<64
+        invariant sums.len()==i,ops.len()==i,i<=64,flag==r.flags[i as int],flag<2,
+            fixed_library(t,d),projections(d,p@),r==canonical(x,y,sub),links(r),
+            forall |j:int| 0<=j<64 ==> #[trigger] encoded(r,j),
+            forall |j:int| 0<=j<i ==> 89<= #[trigger] sums@[j]<97 && sums@[j]==89+inputs(r,j),
+            forall |j:int| 0<=j<i ==> 113<= #[trigger] ops@[j]<129 && ops@[j]==pair_id(inputs(r,j),sub),
+        decreases 64-i,
+    {
+        let k=4*((x>>i)%2)+2*((y>>i)%2)+flag as u64;
+        proof {
+            division::trial_digit(x,i as u64);
+            division::trial_digit(y,i as u64);
+            assert(x>>i==x>>(i as u64) && y>>i==y>>(i as u64)) by(bit_vector) requires i<64;
+            assert(encoded(r,i as int));
+            assert(k==inputs(r,i as int));
+        }
+        let id=(if sub {121usize} else {113usize})+k as usize;
+        let pos=p[id];
+        proof {
+            assert(id==pair_id(inputs(r,i as int),sub));
+            assert(head(d,id as int)==Some(pos));
+            assert(head(d,id as int)==Some(expected_slot(id as int) as usize));
+            assert(expected_slot(id as int)==outputs(r,i as int));
+            assert(pos==outputs(r,i as int));
+        }
+        flag=pos%2;
+        sums.push(89+k as usize);
+        ops.push(id);
+        i+=1;
+    }
+    assert(ext_equal(sums@,add_ids(r,true)));
+    assert(ext_equal(ops@,add_ids(r,false)));
+    let a=select_board(&sums,p,Ghost(t),Ghost(d));
+    let b=select_board(&ops,p,Ghost(t),Ghost(d));
+    proof {check_add_boards(t,d,r,a@,b@);}
+    (a,b)
+}
+
+proof fn check_add_boards(t:Expected,d:Seq<Definition>,r:Word,a:Seq<App>,b:Seq<App>)
+    requires fixed_library(t,d),r==canonical(r.left,r.right,r.sub),
+        instance(d,add_ids(r,true),a),instance(d,add_ids(r,false),b),
+    ensures wired(b,67,r),forall |j:int| 0<=j<64 ==> ({
+        let c=#[trigger] a[j+2];
+        let v=digit(r.value as int,j);
+        &&& c.args@.len()==2 && c.args@[0]==v && c.args@[1]==1-v
+    }),
+{
+    all_inputs(r.left,r.right,r.sub);
+    assert forall |j:int| 0<=j<64 implies ({
+        let c=#[trigger] a[j+2];
+        let v=digit(r.value as int,j);
+        &&& c.args@.len()==2 && c.args@[0]==v && c.args@[1]==1-v
+    }) by {
+        let c=a[j+2];
+        assert(encoded(r,j));
+        assert(c.id==add_ids(r,true)[j]);
+        assert(c.id==89+inputs(r,j));
+        assert(head(d,c.id as int)==Some(expected_slot(c.id as int) as usize));
+        assert(c.args@.len()==2);
+        assert(c.args@[0]<=1 && c.args@[1]<=1);
+    }
+    assert forall |j:int| 0<=j<64 implies #[trigger] cell(b,b[67].args@[j] as int,r,j) by {
+        let c=b[j+2];
+        assert(encoded(r,j));
+        assert(c.id==add_ids(r,false)[j]);
+        assert(c.id==pair_id(inputs(r,j),r.sub));
+        assert(head(d,c.id as int)==Some(expected_slot(c.id as int) as usize));
+        assert(expected_slot(c.id as int)==outputs(r,j));
+        assert(c.args@.len()==4);
+        assert forall |k:int| 0<=k<4 implies ({
+            let at=#[trigger] c.args@[k] as int;
+            at<j+2 && leaf(b,at,if k==outputs(r,j) {0int} else {1int})
+        }) by {
+            assert(c.args@[k]==if k==outputs(r,j) {0usize} else {1usize});
+        }
+    }
+}
+
 // The receiver fixes the family, both input words and the candidate word.
 // The two leaves of each call are complementary even on the unused branch.
 pub struct LogicWord {

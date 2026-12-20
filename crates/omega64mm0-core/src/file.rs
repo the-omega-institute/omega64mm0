@@ -680,13 +680,20 @@ proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>,f
     }
 }
 
+// Preserve the actual projection vector at the definition/theorem boundary.
+// A new board may reuse it for different operands and theorem labels.
+pub open(in crate) spec fn projected_library(t:Expected)->bool {
+    exists |d:Seq<Definition>,p:Vec<usize>| #[trigger] complete_library(t,d)
+        && #[trigger] conversion::agrees(d,p@) && p@.len()==d.len()+3
+}
+
 proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>,fuel:usize)
     requires checks(s,i,nt,total,fuel),crate::text::source(s.target),
         i<=nt,nt>=3,nt==s.target.names@.len(),
         nt==s.target.bodies@.len()+3,total==nt+s.target.rows@.len(),
         s.proj@.len()==i, d.len()==if i<3 {0int} else {i-3},
         conversion::agrees(d,s.proj@), library(s.target,d),
-    ensures expanded(s.target),
+    ensures expanded(s.target),projected_library(s.target),
         3*(nt-(if i<3 {3int} else {i as int})) + 66*(total-nt) <= fuel,
     decreases nt-i,
 {
@@ -694,6 +701,8 @@ proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition
         expand_theorems(s,nt,nt,total,d,fuel);
         reveal(expanded);
         assert(complete_library(s.target,d));
+        assert(exists |v:Seq<Definition>,p:Vec<usize>| #[trigger] complete_library(s.target,v)
+            && #[trigger] conversion::agrees(v,p@) && p@.len()==v.len()+3);
         return;
     }
     let (t,n,u,used,rest)=choose |t:Scan,n:usize,u:Block,used:usize,rest:usize|
@@ -729,7 +738,7 @@ proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition
 // file. The first three primitive declarations have no proof commands.
 pub proof fn sound(b:Seq<u8>,target:Expected)
     requires accepted(b,target),
-    ensures expanded(target),
+    ensures expanded(target),projected_library(target),
         exists |left:usize| #[trigger] settled(b,target,left),
         target.bodies@.len()+target.rows@.len()<=proof_commands(b),
         proof_commands(b)+2*target.bodies@.len()+65*target.rows@.len()<=64*b.len(),
