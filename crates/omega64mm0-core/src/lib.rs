@@ -318,11 +318,18 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == ext_equal(a@, b@),
 ))]
+#[inline]
 pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a == b
+    // Most leaf names have two or three bytes. Give the compiler a
+    // fixed-size comparison without assuming the name or its contents.
+    match a.len() {
+        2 => a[0] == b[0] && a[1] == b[1],
+        3 => a[0] == b[0] && a[1] == b[1] && a[2] == b[2],
+        _ => a == b,
+    }
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>

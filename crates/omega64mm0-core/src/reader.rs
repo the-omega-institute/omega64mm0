@@ -101,24 +101,28 @@ impl<'a> Cursor<'a> {
                 && final(self).0@ == old(self).0@.skip(1+width(old(self).0@[0]))
                 && final(self).0@.len() < old(self).0@.len(),
     ))]
+    #[inline(always)]
     pub fn command(&mut self) -> Check<(usize, usize)> {
         let mut next = *self;
         let tag = next.number(1)?;
-        let n = if tag < 64 {
+        let arg = if tag < 64 {
             0
-        } else if tag < 128 {
-            1
-        } else if tag < 192 {
-            2
         } else {
-            4
+            let (n, min) = if tag < 128 {
+                (1, 1)
+            } else if tag < 192 {
+                (2, 256)
+            } else {
+                (4, 65536)
+            };
+            let arg = next.number(n)?;
+            if arg < min {
+                return Err(CODE);
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! { split_body(self.0@, 1, 1+n); }
+            arg
         };
-        let arg = next.number(n)?;
-        if (n == 1 && arg == 0) || (n == 2 && arg < 256) || (n == 4 && arg < 65536) {
-            return Err(CODE);
-        }
-        #[cfg(verus_keep_ghost)]
-        proof! { split_body(self.0@,1,1+n); }
         self.0 = next.0;
         Ok((tag % 64, arg))
     }

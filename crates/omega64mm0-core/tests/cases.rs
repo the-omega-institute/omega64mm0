@@ -156,6 +156,18 @@ fn prefix_text_must_match_order_and_every_byte() {
     st.apply(3, 5).unwrap();
     let valid = "( low ( low f t ) ( lower t f ) )";
     assert_eq!(st.matches(4, valid, &names, false), Ok(()));
+    for (term, name) in [(0, "ok"), (1, "bad")] {
+        let mut leaf = State::default();
+        leaf.apply(term, 5).unwrap();
+        assert_eq!(leaf.matches(0, name, &names, false), Ok(()));
+        for i in 0..name.len() {
+            let mut bytes = name.as_bytes().to_vec();
+            bytes[i] ^= 1;
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(leaf.matches(0, text, &names, false), Err(MATCH));
+        }
+        assert_eq!(leaf.matches(0, &name[..name.len() - 1], &names, false), Err(MATCH));
+    }
     for changed in [
         valid.replace("lower", "low"),
         valid.replace("f t", "t f"),
@@ -584,6 +596,71 @@ fn binding_checks_the_same_root_even_for_reflexive_proofs() {
     assert_eq!(check(false, &[], 199), Err(LIMIT));
     assert_eq!(check(false, &[0], 200), Err(CODE));
     assert_eq!(check(true, &[], 200), Err("MM0 normal form contains bad"));
+}
+
+#[test]
+fn reference_run_preserves_the_paid_prefix_and_first_fault() {
+    let defs = [Cursor(&[]); 4];
+    for (tail, error) in [
+        (&[0x52, 0][..], CODE),
+        (&[0x52], BOUNDS),
+        (&[0x52, 2, 0x52, 0], "MMB stale reference"),
+    ] {
+        let code = [&[0x12, 0x52, 1, 0x12][..], tail].concat();
+        for budget in 0..=5 {
+            let mut st = State::default();
+            let mut fuel = budget;
+            let result = st.run(Cursor(&code), &defs, false, &mut fuel, &mut []);
+            assert_eq!(result, Err(if budget < 4 { LIMIT } else { error }));
+            assert_eq!(fuel, budget.saturating_sub(4));
+            assert_eq!(st.stack, [Expr(0), Expr(1), Expr(0)][..budget.min(3)]);
+            assert_eq!(st.heap, [Expr(0), Expr(1)]);
+        }
+    }
+    let mut st = State::default();
+    let mut fuel = 5;
+    let input = Cursor(&[0x52, 1, 0x12, 0x50, 3, 0]);
+    assert_eq!(st.run(input, &defs, false, &mut fuel, &mut []), Ok(2));
+    assert_eq!(st.arena[2].args, [1, 0]);
+    assert_eq!(fuel, 1);
+}
+
+#[test]
+fn reference_run_pushes_proofs_but_discharges_equalities() {
+    let defs = [Cursor(&[]); 3];
+    let mut code = vec![0x11];
+    code.extend([0x12; 63]);
+    // Save the board at 1, its proof at 2, and the completed equality at 3.
+    code.extend([0x51, 2, 0x16, 0x52, 1, 0x52, 2, 0x17, 0x1c, 0x18, 0x1e]);
+    let run = |tail: &[u8], extra: usize| {
+        let mut st = State::default();
+        let mut fuel = 72 + extra;
+        let bytes = [code.as_slice(), tail].concat();
+        let result = st.run(Cursor(&bytes), &defs, true, &mut fuel, &mut []);
+        assert_eq!(st.heap, [Expr(0), Expr(1), Proof(1), Equal(1, 1)]);
+        (result, st.stack, fuel)
+    };
+    assert_eq!(run(&[0], 1), (Ok(1), vec![Proof(1)], 0));
+    let bad = &[0x52, 2, 0x52, 3, 0];
+    assert_eq!(run(bad, 1), (Err(LIMIT), vec![Proof(1), Proof(1)], 0));
+    assert_eq!(run(bad, 3), (Err(MATCH), vec![Proof(1)], 1));
+    let good = &[0x52, 1, 0x52, 2, 0x17, 0x52, 3];
+    assert_eq!(run(good, 4), (Err(LIMIT), vec![Proof(1), Proof(1)], 0));
+}
+
+#[test]
+fn reference_run_checks_occupancy_before_the_next_command() {
+    use omega64mm0_core::unify::CAP;
+    // Two variables already occupy four slots across arena and heap.
+    let mut code = vec![0x12; CAP - 4];
+    code.extend([0x52, 1, 0x52, 0]);
+    let mut st = State::default();
+    let mut fuel = CAP;
+    let result = st.run(Cursor(&code), &[Cursor(&[]); 3], false, &mut fuel, &mut []);
+    assert_eq!(result, Err(LIMIT));
+    assert_eq!(fuel, 3);
+    assert_eq!(st.stack.len(), CAP - 3);
+    assert_eq!(st.stack.last(), Some(&Expr(1)));
 }
 
 #[test]
