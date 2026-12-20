@@ -1,5 +1,6 @@
-//! Check one reference proof against the fixed arithmetic definitions.
-//! This is a version check. No per-request verifier calls it.
+//! Bind a reference proof to the fixed definitions. A receiver can perform
+//! this check on its own layout. It verifies the entire source and proof,
+//! including the strict label policy, without re-parsing the target.
 #[cfg(verus_keep_ghost)]
 use crate::columns::{combined_text, flag_wire, sum_wire, table_sources, table_text};
 use crate::reader::Cursor;
@@ -13,6 +14,15 @@ const MISMATCH: &str = "ARITHMETIC_TABLE_MISMATCH";
 
 #[cfg(verus_keep_ghost)]
 verus! {
+pub open spec fn sum_name(k:int)->Seq<u8> {
+    seq![115u8,117u8,109u8]+seq![(48+k/4) as u8,(48+(k/2)%2) as u8,(48+k%2) as u8]
+}
+
+pub open spec fn borrow_name(k:int)->Seq<u8> {
+    seq![98u8,111u8,114u8,114u8,111u8,119u8]
+        +seq![(48+k/4) as u8,(48+(k/2)%2) as u8,(48+k%2) as u8]
+}
+
 pub open spec fn operation_name(k:int,sub:bool)->Seq<u8> {
     let family=if sub {seq![115u8,117u8,98u8]} else {seq![97u8,100u8,100u8]};
     family+seq![(48+k/4) as u8,(48+(k/2)%2) as u8,(48+k%2) as u8]
@@ -35,10 +45,56 @@ pub open spec fn logic_row(t:Expected,id:int)->bool {
     &&& t.bodies@[id-3].0@==table_text(t,logic_wire(id))
 }
 
+pub open spec fn reverse_id(id:int)->int {
+    if id<21 {id-4} else {id-16}
+}
+
+pub open spec fn reverse_row(t:Expected,id:int)->bool {
+    let k=(id-17)%4;
+    let family=if id<21 {b"same"@} else {b"noPair"@};
+    &&& t.names@[id].0@==family+seq![(48+k/2) as u8,(48+k%2) as u8]
+    &&& t.bodies@[id-3].0@==crate::columns::call_text(t,reverse_id(id),seq![116u8,32u8,102u8,32u8,41u8])
+}
+
+pub open spec fn transpose_index(j:int)->int {
+    8*(j%8)+j/8
+}
+
+pub open spec fn transpose_row(t:Expected,j:int)->bool {
+    let digits=if j<10 {seq![(48+j) as u8]} else {seq![(48+j/10) as u8,(48+j%10) as u8]};
+    &&& t.names@[25+j].0@==b"transpose"@+digits
+    &&& t.bodies@[22+j].0@==crate::text::spelling(transpose_index(j) as usize,64)
+}
+
+pub open spec fn routing(t:Expected)->bool {
+    &&& forall |id:int| 17<=id<25 ==> #[trigger] reverse_row(t,id)
+    &&& forall |j:int| 0<=j<64 ==> #[trigger] transpose_row(t,j)
+}
+
+pub proof fn selected_routing(t:Expected)
+    requires established(crate::GENESIS@),crate::text::canonical_text(t),
+    ensures routing(t),t.names@.len()>=129,t.bodies@.len()>=126,
+{
+    let u=choose |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u) && spelling(u);
+    crate::text::same_genesis(t,u);
+    assert forall |id:int| 17<=id<25 implies #[trigger] reverse_row(t,id) by {
+        assert(reverse_row(u,id));
+        assert(t.names@[reverse_id(id)].0@==u.names@[reverse_id(id)].0@);
+    }
+    assert forall |j:int| 0<=j<64 implies #[trigger] transpose_row(t,j) by {
+        assert(transpose_row(u,j));
+    }
+}
+
 pub open spec fn spelling(t:Expected)->bool {
+    &&& routing(t)
     &&& t.bodies@.len()>=126
     &&& forall |id:int| 5<=id<17 ==> #[trigger] logic_row(t,id)
     &&& t.names@.len()>=129
+    &&& forall |i:int| 0<=i<8 ==> ({
+        &&& (#[trigger] t.names@[89+i]).0@==sum_name(i)
+        &&& t.names@[97+i].0@==borrow_name(i)
+    })
     &&& forall |i:int| 0<=i<8 ==> ({
         &&& (#[trigger] t.names@[113+i]).0@==operation_name(i,false)
         &&& t.names@[121+i].0@==operation_name(i,true)
@@ -48,6 +104,15 @@ pub open spec fn spelling(t:Expected)->bool {
 pub open spec fn established(g:Seq<u8>)->bool {
     &&& g==crate::GENESIS@
     &&& exists |t:Expected| crate::text::canonical_text(t) && #[trigger] table_sources(t) && spelling(t)
+}
+
+pub proof fn selected_sum(t:Expected,k:int)
+    requires established(crate::GENESIS@),crate::text::canonical_text(t),0<=k<8,
+    ensures t.names@.len()>=129,t.names@[89+k].0@==sum_name(k),
+{
+    let u=choose |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u) && spelling(u);
+    crate::text::same_genesis(t,u);
+    assert(u.names@[89+k].0@==sum_name(k));
 }
 
 pub proof fn selected_name(t:Expected,k:int,sub:bool)
@@ -74,6 +139,8 @@ pub proof fn selected_logic(t:Expected,id:int)
 }
 
 spec fn row(t:Expected,k:int)->bool {
+    &&& t.names@[89+k].0@==sum_name(k)
+    &&& t.names@[97+k].0@==borrow_name(k)
     &&& t.names@[113+k].0@==operation_name(k,false)
     &&& t.names@[121+k].0@==operation_name(k,true)
     &&& t.bodies@[86+k].0@==table_text(t,sum_wire(k))
@@ -175,6 +242,75 @@ fn logic_tables(t: Expected) -> Check<()> {
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(r =>
+    requires t.names.len()>=129,t.bodies.len()>=126,
+    ensures r.is_ok() ==> routing(t),
+))]
+fn routing_tables(t: Expected) -> Check<()> {
+    let mut id = 17;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant 17<=id<=25,t.names.len()>=129,t.bodies.len()>=126,
+            forall |i:int| 17<=i<id ==> #[trigger] reverse_row(t,i),
+        decreases 25-id,
+    ))]
+    while id < 25 {
+        let mut name = t.names[id];
+        let op = if id < 21 {
+            eat(&mut name, b"same")?;
+            id - 4
+        } else {
+            eat(&mut name, b"noPair")?;
+            id - 16
+        };
+        let k = (id - 17) % 4;
+        if !crate::same(name.0, &[b'0' + (k / 2) as u8, b'0' + (k % 2) as u8]) {
+            return Err(MISMATCH);
+        }
+        let mut body = t.bodies[id - 3];
+        eat(&mut body, &[b'(', b' '])?;
+        eat(&mut body, t.names[op].0)?;
+        eat(&mut body, &[b' '])?;
+        if !crate::same(body.0, &[b't', b' ', b'f', b' ', b')']) {
+            return Err(MISMATCH);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(ext_equal(t.bodies@[id-3].0@,crate::columns::call_text(t,op as int,seq![116u8,32u8,102u8,32u8,41u8])));
+            assert(reverse_row(t,id as int));
+        }
+        id += 1;
+    }
+    let mut j = 0;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant 0<=j<=64,t.names.len()>=129,t.bodies.len()>=126,
+            forall |i:int| 0<=i<j ==> #[trigger] transpose_row(t,i),
+        decreases 64-j,
+    ))]
+    while j < 64 {
+        let mut name = t.names[25 + j];
+        eat(&mut name, b"transpose")?;
+        if j < 10 {
+            eat(&mut name, &[b'0' + j as u8])?;
+        } else {
+            eat(&mut name, &[b'0' + (j / 10) as u8, b'0' + (j % 10) as u8])?;
+        }
+        let mut body = t.bodies[22 + j];
+        crate::text::variable(&mut body, 8 * (j % 8) + j / 8, 64)?;
+        if !name.0.is_empty() || !body.0.is_empty() {
+            return Err(MISMATCH);
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let digits=if j<10 {seq![(48+j) as u8]} else {seq![(48+j/10) as u8,(48+j%10) as u8]};
+            assert(ext_equal(t.names@[25+j].0@,b"transpose"@+digits));
+            assert(ext_equal(t.bodies@[22+j].0@,crate::text::spelling(transpose_index(j as int) as usize,64)));
+            assert(transpose_row(t,j as int));
+        }
+        j += 1;
+    }
+    Ok(())
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(r =>
     ensures r.is_ok() ==> table_sources(t) && spelling(t),
 ))]
 fn tables(t: Expected) -> Check<()> {
@@ -185,7 +321,22 @@ fn tables(t: Expected) -> Check<()> {
     {
         return Err(MISMATCH);
     }
+    // The table reader runs before check_source. A referenced name must
+    // already fit in the fixed prefix, even for externally supplied views.
+    let mut id = 3usize;
+    #[cfg_attr(verus_keep_ghost,verus_spec(
+        invariant 3<=id<=129<=t.names.len(),
+            forall |j:int| 3<=j<id ==> (#[trigger] t.names@[j]).0@.len()<=crate::GENESIS@.len(),
+        decreases 129-id,
+    ))]
+    while id < 129 {
+        if t.names[id].0.len() > crate::GENESIS.len() {
+            return Err(MISMATCH);
+        }
+        id += 1;
+    }
     logic_tables(t)?;
+    routing_tables(t)?;
     let mut k = 0;
     #[cfg_attr(verus_keep_ghost,verus_spec(
         invariant k<=8,t.names.len()>=129,t.bodies.len()>=126,
@@ -196,13 +347,17 @@ fn tables(t: Expected) -> Check<()> {
         let x = b'0' + (k / 4) as u8;
         let y = b'0' + ((k / 2) % 2) as u8;
         let i = b'0' + (k % 2) as u8;
-        if !crate::same(t.names[113 + k].0, &[b'a', b'd', b'd', x, y, i])
+        if !crate::same(t.names[89 + k].0, &[b's', b'u', b'm', x, y, i])
+            || !crate::same(t.names[97 + k].0, &[b'b', b'o', b'r', b'r', b'o', b'w', x, y, i])
+            || !crate::same(t.names[113 + k].0, &[b'a', b'd', b'd', x, y, i])
             || !crate::same(t.names[121 + k].0, &[b's', b'u', b'b', x, y, i])
         {
             return Err(MISMATCH);
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            assert(ext_equal(t.names@[89+k].0@,sum_name(k as int)));
+            assert(ext_equal(t.names@[97+k].0@,borrow_name(k as int)));
             assert(ext_equal(t.names@[113+k].0@,operation_name(k as int,false)));
             assert(ext_equal(t.names@[121+k].0@,operation_name(k as int,true)));
         }
@@ -233,6 +388,10 @@ fn tables(t: Expected) -> Check<()> {
     #[cfg(verus_keep_ghost)]
     proof! {
         assert forall |i:int| 0<=i<8 implies ({
+            &&& (#[trigger] t.names@[89+i]).0@==sum_name(i)
+            &&& t.names@[97+i].0@==borrow_name(i)
+        }) by {assert(row(t,i));}
+        assert forall |i:int| 0<=i<8 implies ({
             &&& (#[trigger] t.names@[113+i]).0@==operation_name(i,false)
             &&& t.names@[121+i].0@==operation_name(i,true)
         }) by {assert(row(t,i));}
@@ -249,20 +408,74 @@ fn tables(t: Expected) -> Check<()> {
     Ok(())
 }
 
+#[cfg(verus_keep_ghost)]
+verus! {
+pub open spec fn verified_prefix(t:Expected,m:Seq<u8>)->bool {
+    &&& crate::file::accepted(m,t)
+    &&& exists |d:Seq<crate::conversion::Definition>| #[trigger] crate::columns::fixed_library(t,d)
+}
+}
+
+// file::verify binds these labels to the exact theorem lines. Preserve
+// the strict reader's pending stem even across unrelated theorem names.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> crate::pairing(labels@)==Some(None),
+))]
+fn check_labels(labels: &[Cursor]) -> Check<()> {
+    let mut pending = None;
+    let mut i = 0;
+    #[cfg(verus_keep_ghost)]
+    proof! {reveal_with_fuel(crate::pairing,2);}
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=labels.len(),
+            crate::pairing(labels@.take(i as int))==Some(crate::stem(pending)),
+        decreases labels.len()-i,
+    ))]
+    while i < labels.len() {
+        pending = crate::next_label(pending, labels[i].0)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let prefix=labels@.take(i+1);
+            assert(ext_equal(prefix.take(i as int),labels@.take(i as int)));
+            assert(crate::pairing(prefix)==Some(crate::stem(pending)));
+        }
+        i += 1;
+    }
+    if pending.is_some() {
+        return Err("MISSING_WITNESS_PROOF");
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(ext_equal(labels@.take(i as int),labels@));}
+    Ok(())
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(r =>
-    ensures r.is_ok() ==> established(crate::GENESIS@) && table_sources(t) && crate::text::canonical_text(t),
+    ensures r.is_ok() ==> established(crate::GENESIS@) && table_sources(t) && crate::text::canonical_text(t)
+        && crate::file::isolated(proof@)
+        && verified_prefix(t,proof@) && crate::checked(t.source.0@,proof@,t.rows.len())
+        && crate::pairing(t.labels@)==Some(None)
+        && t.source.0.len()<=16777216 && 48<=proof.len()<=33554432,
 ))]
 pub fn check(t: Expected, proof: &[u8]) -> Check<()> {
+    if t.source.0.len() > crate::TARGET_LIMIT || proof.len() > crate::PROOF_LIMIT {
+        return Err(crate::unify::LIMIT);
+    }
     if tables(t).is_err() {
         return Err(MISMATCH);
     }
     let mut work = alloc::vec![0usize; CAP];
     crate::file::verify(proof, t, &mut work)?;
+    check_labels(t.labels)?;
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert(crate::checked(t.source.0@,proof@,t.rows.len()));
         crate::file::accepted_source(proof@,t);
         crate::text::checked_layout(t);
         assert(exists |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u) && spelling(u));
+        crate::file::inspect_expansion(t);
+        let d=choose |d:Seq<crate::conversion::Definition>| #[trigger] crate::file::complete_library(t,d);
+        crate::columns::fixed_definitions(t,proof@,d);
+        assert(crate::columns::fixed_library(t,d));
     }
     Ok(())
 }

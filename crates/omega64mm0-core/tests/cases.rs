@@ -156,6 +156,18 @@ fn prefix_text_must_match_order_and_every_byte() {
     st.apply(3, 5).unwrap();
     let valid = "( low ( low f t ) ( lower t f ) )";
     assert_eq!(st.matches(4, valid, &names, false), Ok(()));
+    for (term, name) in [(0, "ok"), (1, "bad")] {
+        let mut leaf = State::default();
+        leaf.apply(term, 5).unwrap();
+        assert_eq!(leaf.matches(0, name, &names, false), Ok(()));
+        for i in 0..name.len() {
+            let mut bytes = name.as_bytes().to_vec();
+            bytes[i] ^= 1;
+            let text = std::str::from_utf8(&bytes).unwrap();
+            assert_eq!(leaf.matches(0, text, &names, false), Err(MATCH));
+        }
+        assert_eq!(leaf.matches(0, &name[..name.len() - 1], &names, false), Err(MATCH));
+    }
     for changed in [
         valid.replace("lower", "low"),
         valid.replace("f t", "t f"),
@@ -170,6 +182,30 @@ fn prefix_text_must_match_order_and_every_byte() {
             Err(MATCH),
             "{changed:?}"
         );
+    }
+}
+
+#[test]
+fn repeated_arguments_preserve_spelling_and_limits() {
+    let names = [Cursor(b"pair"), Cursor(b"row")];
+    let arena = [
+        App { id: VAR, args: vec![] },
+        App { id: VAR, args: vec![] },
+        App { id: 0, args: vec![0, 1] },
+        App { id: 0, args: vec![1, 0] },
+        App { id: 1, args: vec![2, 2, 2, 3] },
+    ];
+    let valid = b"( row ( pair f t ) ( pair f t ) ( pair f t ) ( pair t f ) )";
+    let check = |s: &[u8], capacity| {
+        omega64mm0_core::text::matches(&arena, 4, Cursor(s), &names, 2, &mut vec![0; capacity])
+    };
+    assert_eq!(check(valid, 7), Ok(()));
+    assert_eq!(check(valid, 6), Err(LIMIT));
+    for i in 0..valid.len() {
+        let mut changed = *valid;
+        changed[i] ^= 1;
+        assert_eq!(check(&changed, 7), Err(MATCH), "byte {i}");
+        assert_eq!(check(&valid[..i], 7), Err(MATCH), "truncated at {i}");
     }
 }
 
@@ -204,6 +240,37 @@ fn normal_forms_are_independent_of_conversion_premises() {
         st.matches(st.hyp.unwrap(), &premise, &names, false),
         Err(MATCH)
     );
+}
+
+#[test]
+fn first_bad_bit_precedes_a_cheaper_later_failure() {
+    use conversion::{close_board, ReductionError::*};
+    let mut bits = vec![0; 64];
+    bits[21] = 2; // Reaches bad through a projection.
+    bits[42] = 1; // Direct bad leaf.
+    let arena = [
+        App {
+            id: 0,
+            args: vec![],
+        },
+        App {
+            id: 1,
+            args: vec![],
+        },
+        App {
+            id: 3,
+            args: vec![0, 1],
+        },
+        App { id: 2, args: bits },
+    ];
+    for (budget, error) in [(22, Limit), (23, BadBit(21)), (64, BadBit(21))] {
+        let mut fuel = budget;
+        assert_eq!(
+            close_board(&arena, &[VAR, VAR, VAR, 1], 3, &mut fuel),
+            Err(error)
+        );
+        assert_eq!(fuel, budget.saturating_sub(23));
+    }
 }
 
 #[test]
@@ -257,11 +324,21 @@ fn declaration_order_and_ground_normalization() {
             args: vec![2; 64],
         },
     ];
-    assert_eq!(close_board(&a, &defs, 3, &mut 128), Ok(()));
-    assert_eq!(close_board(&a, &defs, 3, &mut 127), Err(Limit));
+    for mut available in [0, 1, 64, 127, 128, 129, usize::MAX] {
+        let budget = available;
+        let result = close_board(&a, &defs, 3, &mut available);
+        assert_eq!(result, if budget < 128 { Err(Limit) } else { Ok(()) });
+        assert_eq!(available, budget.saturating_sub(128));
+    }
     for k in 0..64 {
         a[3].args[k] = 1;
-        assert_eq!(close_board(&a, &defs, 3, &mut 128), Err(BadBit(k)));
+        let cost = 2 * k + 1;
+        for mut available in [cost - 1, cost, 128] {
+            let budget = available;
+            let expected = if budget < cost { Limit } else { BadBit(k) };
+            assert_eq!(close_board(&a, &defs, 3, &mut available), Err(expected));
+            assert_eq!(available, budget.saturating_sub(cost));
+        }
         a[3].args[k] = 2;
     }
     for child in [2, 3, usize::MAX] {
@@ -333,6 +410,36 @@ fn one_hypothesis_and_a_conversion() {
 }
 
 #[test]
+fn congruence_can_cross_the_entry_limit_by_63_slots() {
+    use omega64mm0_core::unify::CAP;
+    // Three applications, two saved entries and two stack entries precede
+    // congruence. Saving another copy of the proof costs exactly one slot.
+    for spare in [63, 62, 0] {
+        let mut code = vec![0x11];
+        code.extend([0x12; 63]);
+        code.extend([0x50, 2, 0x16]);
+        code.extend([0x12; 64]);
+        code.extend([0x50, 2, 0x52, 1]);
+        code.resize(code.len() + CAP - 7 - spare, 0x1f);
+        code.extend([0x17, 0x1a]);
+        code.extend([0x18; 64]);
+        code.push(0);
+        let mut st = State::default();
+        let mut fuel = code.len();
+        let result = st.execute(Cursor(&code), &[Cursor(&[]); 3], true, &mut fuel, &mut []);
+        if spare == 63 {
+            assert_eq!(result, Ok(2));
+            assert_eq!(fuel, 3); // three commands each have a one-byte operand
+        } else {
+            assert_eq!(result, Err(LIMIT));
+            assert_eq!(st.arena.len() + st.heap.len() + st.stack.len(), CAP + 63 - spare);
+            assert_eq!(st.stack.len(), 65);
+            assert_eq!(fuel, 68); // 64 reflexivities and end remain unread
+        }
+    }
+}
+
+#[test]
 fn congruence_checks_child_zero_first() {
     let mut st = State::default();
     for t in [0, 1, 3, 1, 0, 3] {
@@ -352,20 +459,25 @@ fn congruence_checks_child_zero_first() {
 
 #[test]
 fn unfolding_requires_the_whole_definition() {
-    let check = |body: &[u8]| {
+    let check = |body: &[u8], rhs, mut fuel| {
         let mut st = State::default();
         for t in [0, 1, 3] {
             st.apply(t, 4).unwrap();
         }
-        st.stack = vec![Need(2, 0), Expr(0)];
+        st.stack = vec![Need(2, 0), Expr(rhs)];
         let mut defs = [Cursor(&[]); 4];
         defs[3] = Cursor(body);
-        st.step(&mut Cursor(&[0x1b]), &defs, true, &mut 4, &mut [0; 8])?;
-        Ok::<_, &'static str>(st.stack)
+        st.step(&mut Cursor(&[0x1b]), &defs, true, &mut fuel, &mut [0; 8])?;
+        Ok::<_, &'static str>((st.stack, fuel))
     };
-    assert_eq!(check(&[0x32, 0]), Ok(vec![Need(0, 0)]));
-    assert_eq!(check(&[0x32, 0, 0]), Err(MATCH));
-    assert_eq!(check(&[0x72, 1, 0]), Err(MATCH));
+    // One unfold, one reference and one terminator, even with a separate operand.
+    for (body, rhs) in [(&[0x32, 0][..], 0), (&[0x72, 1, 0][..], 1)] {
+        assert_eq!(check(body, rhs, 2), Err(LIMIT));
+        assert_eq!(check(body, rhs, 3), Ok((vec![Need(rhs, 0)], 0)));
+        assert_eq!(check(body, rhs, 4), Ok((vec![Need(rhs, 0)], 1)));
+    }
+    assert_eq!(check(&[0x32, 0, 0], 0, 4), Err(MATCH));
+    assert_eq!(check(&[0x72, 1, 0], 0, 4), Err(MATCH));
 }
 
 #[test]
@@ -477,6 +589,35 @@ fn declaration_binding_preserves_the_parameter_order() {
 }
 
 #[test]
+fn binding_charges_through_the_first_failed_stage() {
+    // Two proof commands produce a constant. It can match its declaration,
+    // but cannot serve as a projection of either parameter.
+    for (decl, spent, error) in [
+        (&[0x32, 0][..], 3, MATCH),
+        (&[0x30][..], 4, BOUNDS),
+        (&[0x30, 0][..], 5, "invalid MM0 projection"),
+    ] {
+        for budget in [spent - 1, spent, spent + 1] {
+            let mut fuel = budget;
+            let mut projections = [VAR; 4];
+            let result = State::default().bind(
+                Cursor(&[0x10, 0]),
+                Cursor(decl),
+                &[Cursor(&[]); 3],
+                false,
+                &[0, 1],
+                &mut projections,
+                &mut fuel,
+                &mut [0; 8],
+            );
+            assert_eq!(result, Err(if budget < spent { LIMIT } else { error }));
+            assert_eq!(fuel, budget.saturating_sub(spent));
+            assert_eq!(projections, [VAR; 4]);
+        }
+    }
+}
+
+#[test]
 fn binding_checks_the_same_root_even_for_reflexive_proofs() {
     let check = |bad, params: &[usize], mut fuel| {
         let mut stmt = if bad { vec![0x51, 1] } else { vec![0x11] };
@@ -508,6 +649,71 @@ fn binding_checks_the_same_root_even_for_reflexive_proofs() {
     assert_eq!(check(false, &[], 199), Err(LIMIT));
     assert_eq!(check(false, &[0], 200), Err(CODE));
     assert_eq!(check(true, &[], 200), Err("MM0 normal form contains bad"));
+}
+
+#[test]
+fn reference_run_preserves_the_paid_prefix_and_first_fault() {
+    let defs = [Cursor(&[]); 4];
+    for (tail, error) in [
+        (&[0x52, 0][..], CODE),
+        (&[0x52], BOUNDS),
+        (&[0x52, 2, 0x52, 0], "MMB stale reference"),
+    ] {
+        let code = [&[0x12, 0x52, 1, 0x12][..], tail].concat();
+        for budget in 0..=5 {
+            let mut st = State::default();
+            let mut fuel = budget;
+            let result = st.run(Cursor(&code), &defs, false, &mut fuel, &mut []);
+            assert_eq!(result, Err(if budget < 4 { LIMIT } else { error }));
+            assert_eq!(fuel, budget.saturating_sub(4));
+            assert_eq!(st.stack, [Expr(0), Expr(1), Expr(0)][..budget.min(3)]);
+            assert_eq!(st.heap, [Expr(0), Expr(1)]);
+        }
+    }
+    let mut st = State::default();
+    let mut fuel = 5;
+    let input = Cursor(&[0x52, 1, 0x12, 0x50, 3, 0]);
+    assert_eq!(st.run(input, &defs, false, &mut fuel, &mut []), Ok(2));
+    assert_eq!(st.arena[2].args, [1, 0]);
+    assert_eq!(fuel, 1);
+}
+
+#[test]
+fn reference_run_pushes_proofs_but_discharges_equalities() {
+    let defs = [Cursor(&[]); 3];
+    let mut code = vec![0x11];
+    code.extend([0x12; 63]);
+    // Save the board at 1, its proof at 2, and the completed equality at 3.
+    code.extend([0x51, 2, 0x16, 0x52, 1, 0x52, 2, 0x17, 0x1c, 0x18, 0x1e]);
+    let run = |tail: &[u8], extra: usize| {
+        let mut st = State::default();
+        let mut fuel = 72 + extra;
+        let bytes = [code.as_slice(), tail].concat();
+        let result = st.run(Cursor(&bytes), &defs, true, &mut fuel, &mut []);
+        assert_eq!(st.heap, [Expr(0), Expr(1), Proof(1), Equal(1, 1)]);
+        (result, st.stack, fuel)
+    };
+    assert_eq!(run(&[0], 1), (Ok(1), vec![Proof(1)], 0));
+    let bad = &[0x52, 2, 0x52, 3, 0];
+    assert_eq!(run(bad, 1), (Err(LIMIT), vec![Proof(1), Proof(1)], 0));
+    assert_eq!(run(bad, 3), (Err(MATCH), vec![Proof(1)], 1));
+    let good = &[0x52, 1, 0x52, 2, 0x17, 0x52, 3];
+    assert_eq!(run(good, 4), (Err(LIMIT), vec![Proof(1), Proof(1)], 0));
+}
+
+#[test]
+fn reference_run_checks_occupancy_before_the_next_command() {
+    use omega64mm0_core::unify::CAP;
+    // Two variables already occupy four slots across arena and heap.
+    let mut code = vec![0x12; CAP - 4];
+    code.extend([0x52, 1, 0x52, 0]);
+    let mut st = State::default();
+    let mut fuel = CAP;
+    let result = st.run(Cursor(&code), &[Cursor(&[]); 3], false, &mut fuel, &mut []);
+    assert_eq!(result, Err(LIMIT));
+    assert_eq!(fuel, 3);
+    assert_eq!(st.stack.len(), CAP - 3);
+    assert_eq!(st.stack.last(), Some(&Expr(1)));
 }
 
 #[test]
@@ -605,12 +811,26 @@ fn genesis_terms() -> Terms {
 }
 
 fn fixture() -> (String, Vec<u8>, usize, usize, usize) {
-    let genesis = std::str::from_utf8(GENESIS).unwrap();
-    let target = genesis_terms();
+    nested_meet(1)
+}
+
+fn nested_meet(depth: usize) -> (String, Vec<u8>, usize, usize, usize) {
+    let mut genesis = std::str::from_utf8(GENESIS).unwrap().to_string();
+    let mut target = genesis_terms();
+    let term = if depth == 1 {
+        5 // meet00 is low f t
+    } else {
+        let body = format!("{}f{}", "( low ".repeat(depth), " t )".repeat(depth));
+        let inner = &body[2..body.len() - 2];
+        genesis.push_str(&format!("def wide (f t: bit): bit = $ {inner} $;\n"));
+        target.names.push("wide".into());
+        target.bodies.push(body);
+        129
+    };
     let spec = format!(
         "{genesis}theorem example: $ board{} $ > $ board{} $;\n",
         " ok".repeat(64),
-        " ( meet00 ok bad )".repeat(64)
+        format!(" ( {} ok bad )", target.names[term as usize]).repeat(64)
     );
     let mut b = b"MM0B\x01\x02\0\0".to_vec();
     for word in [6u32, 1, 48, 728, 938, 0, 0, 0, 4, 0] {
@@ -641,7 +861,7 @@ fn fixture() -> (String, Vec<u8>, usize, usize, usize) {
     }
     b.extend(0u32.to_le_bytes());
     b.extend(736u32.to_le_bytes());
-    b.extend([0x70, 2, 0x71, 5, 0x31, 0x71, 1]);
+    b.extend([0x70, 2, 0x71, term, 0x31, 0x71, 1]);
     b.extend([0x32; 63]);
     b.extend([0x36, 0x70, 2]);
     b.extend([0x72, 1].repeat(64));
@@ -650,16 +870,24 @@ fn fixture() -> (String, Vec<u8>, usize, usize, usize) {
         0x44, 2, 0x44, 2, 0x45, 2, 0x45, 2, 0x45, 2, 0x45, 4, 0x12, 0,
     ]);
     b.extend([0x45, 5, 0x52, 1, 0, 0x45, 8, 0x12, 0x52, 1, 0x50, 3, 0]);
-    b.extend([0x86, 0x5b, 1, 0x11]);
+    let start = b.len();
+    b.extend([0x86, 0, 0, 0x11]);
     b.extend([0x12; 63]);
-    b.extend([0x50, 2, 0x16, 0x12, 0x51, 1, 0x51, 5]);
+    b.extend([0x50, 2, 0x16, 0x12, 0x51, 1, 0x51, term]);
     b.extend([0x52, 3].repeat(63));
-    b.extend([
-        0x51, 2, 0x52, 1, 0x17, 0x1a, 0x1c, 0x12, 0x52, 2, 0x51, 3, 0x1b, 0x1c, 0x12, 0x1b, 0x18,
-        0x1e, 0x1e,
-    ]);
-    b.extend([0x52, 7].repeat(63));
-    b.extend([0; 6]);
+    b.extend([0x51, 2, 0x52, 1, 0x17, 0x1a, 0x1c, 0x12]);
+    // Save each low application, then unfold from the outside in.
+    b.extend([0x52, 2, 0x51, 3].repeat(depth));
+    b.push(0x1b);
+    for child in (1..depth).rev() {
+        b.extend([0x52, 4 + child as u8, 0x1b]);
+    }
+    b.extend([0x1c, 0x12, 0x1b, 0x18, 0x1e, 0x1e]);
+    b.extend([0x52, 6 + depth as u8].repeat(63));
+    b.push(0);
+    let size = (b.len() - start) as u16;
+    b[start + 1..start + 3].copy_from_slice(&size.to_le_bytes());
+    b.extend([0; 5]);
 
     let (bytes, th, pr, st) = complete_meet(&target, &b);
     (spec, bytes, th, pr, st)
@@ -746,6 +974,38 @@ fn complete_meet(target: &Terms, short: &[u8]) -> (Vec<u8>, usize, usize, usize)
 }
 
 #[test]
+fn noncompact_definition_charges_every_unfold_command() {
+    let (text, mut b, theorem, _, statement) = nested_meet(31);
+    let verify = |bytes: &[u8]| verify_strict(GENESIS, text.as_bytes(), bytes);
+    assert_eq!(verify(&b), Ok(1));
+    let dir = 48 + 8 * 129 + 4;
+    let offset = u32::from_le_bytes(b[dir..dir + 4].try_into().unwrap());
+    let body = offset as usize + 3 * 8;
+    assert_eq!(theorem - body, 128);
+    // 31 low, 32 arguments and end occupy 126 bytes, followed by two pad bytes.
+    let mut defs = [Cursor(&[]); 130];
+    defs[129] = Cursor(&b[body..body + 126]);
+    for (mut fuel, expected, left) in [(64, Err(LIMIT), 0), (65, Ok(None), 0), (66, Ok(None), 1)] {
+        let mut st = State::default();
+        let mut p = Cursor(&b[statement..]).statement(6).unwrap();
+        let mut prefix = b.len();
+        while p.0[0] != 0x1b {
+            assert_eq!(st.step(&mut p, &defs, true, &mut prefix, &mut []), Ok(None));
+        }
+        let rest = &p.0[1..];
+        let result = st.step(&mut p, &defs, true, &mut fuel, &mut [0; 64]);
+        assert_eq!((result, fuel, p.0), (expected, left, rest));
+    }
+    b[theorem - 1] = 1;
+    assert_eq!(verify(&b), Err(BOUNDS));
+    b[theorem - 1] = 0;
+    for wrong in [offset - 8, offset + 8] {
+        b[dir..dir + 4].copy_from_slice(&wrong.to_le_bytes());
+        assert_eq!(verify(&b), Err("invalid MMB signature"));
+    }
+}
+
+#[test]
 fn fixed_prefix_and_complete_consumption() {
     let (target, b, theorem, proof, statement) = fixture();
     let verify = |bytes: &[u8]| verify_strict(GENESIS, target.as_bytes(), bytes);
@@ -773,6 +1033,188 @@ fn fixed_prefix_and_complete_consumption() {
     let mut over = b;
     over.push(0);
     assert!(verify(&over).is_err());
+}
+
+fn two_meet_rows() -> (String, Vec<u8>, usize) {
+    let (mut text, data, th, proof, statement) = fixture();
+    let second = text.len();
+    text.push_str(&text[GENESIS.len()..].replacen("example:", "another:", 1));
+    let body = &data[th + 8..proof];
+    let mut bytes = data[..th].to_vec();
+    bytes[12..16].copy_from_slice(&2u32.to_le_bytes());
+    for i in 0..2 {
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(((th + 16 + i * body.len().next_multiple_of(8)) as u32).to_le_bytes());
+    }
+    bytes.extend(body);
+    bytes.resize(bytes.len().next_multiple_of(8), 0);
+    bytes.extend(body);
+    let offset = bytes.len() as u32;
+    bytes[24..28].copy_from_slice(&offset.to_le_bytes());
+    bytes.extend(&data[proof..statement]);
+    bytes.extend(data[statement..data.len() - 5].repeat(2));
+    bytes.extend([0; 5]);
+    (text, bytes, second)
+}
+
+#[test]
+fn two_row_reference_requires_matching_labels() {
+    use omega64mm0_core::{reference::check, text::Expected};
+    let (text, proof, _) = two_meet_rows();
+    let terms = genesis_terms();
+    let names: Vec<_> = terms.names.iter().map(|s| Cursor(s.as_bytes())).collect();
+    let bodies: Vec<_> = terms.bodies.iter().map(|s| Cursor(s.as_bytes())).collect();
+    let premise = format!("( board{} )", " ok".repeat(64));
+    let conclusion = format!("( board{} )", " ( meet00 ok bad )".repeat(64));
+    assert_eq!(names.len(), 129);
+    assert!(names.iter().all(|name| name.0.len() <= 11));
+    // Exercise the spelling limit independently of the operation in the body.
+    let long = format!("row4095op33ref0x{0}y{0}z{0}", u64::MAX);
+    assert_eq!(long.len(), 78);
+    for (stem, other, expected) in [
+        ("sample", "sample", Ok(2)),
+        ("sample", "other", Err("MISSING_WITNESS_PROOF")),
+        ("row001", "row001", Ok(2)),
+        (long.as_str(), long.as_str(), Ok(2)),
+        (long.as_str(), "row001", Err("MISSING_WITNESS_PROOF")),
+    ] {
+        let witness = format!("{stem}_witness");
+        let sound = format!("{other}_sound");
+        let source = text
+            .replacen("example:", &format!("{witness}:"), 1)
+            .replacen("another:", &format!("{sound}:"), 1);
+        let t = Expected {
+            source: Cursor(source.as_bytes()),
+            names: &names,
+            bodies: &bodies,
+            rows: &[Cursor(conclusion.as_bytes()); 2],
+            labels: &[Cursor(witness.as_bytes()), Cursor(sound.as_bytes())],
+            hyp: Cursor(premise.as_bytes()),
+        };
+        assert_eq!(verify_strict(GENESIS, source.as_bytes(), &proof), expected);
+        assert_eq!(check(t, &proof), expected.map(|_| ()));
+    }
+}
+
+#[test]
+fn references_expire_between_successful_theorems() {
+    use omega64mm0_core::{reference::check, text::Expected};
+    let (text, bytes, _) = two_meet_rows();
+    let terms = genesis_terms();
+    let names: Vec<_> = terms.names.iter().map(|s| Cursor(s.as_bytes())).collect();
+    let bodies: Vec<_> = terms.bodies.iter().map(|s| Cursor(s.as_bytes())).collect();
+    let premise = format!("( board{} )", " ok".repeat(64));
+    let conclusion = format!("( board{} )", " ( meet00 ok bad )".repeat(64));
+    let t = Expected {
+        source: Cursor(text.as_bytes()),
+        names: &names,
+        bodies: &bodies,
+        rows: &[Cursor(conclusion.as_bytes()); 2],
+        labels: &[Cursor(b"example"), Cursor(b"another")],
+        hyp: Cursor(premise.as_bytes()),
+    };
+    let verify = |b: &[u8], expected| {
+        assert_eq!(verify_strict(GENESIS, text.as_bytes(), b), expected);
+        assert_eq!(check(t, b), expected.map(|_| ()));
+    };
+    verify(&bytes, Ok(2));
+
+    // The first proof saves ok at 0 and reuses a completed equality at 7.
+    let start = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+    let mut stream = Cursor(&bytes[start + 4..]);
+    for _ in 0..names.len() {
+        stream.statement(5).unwrap();
+    }
+    let first = stream.statement(6).unwrap();
+    let second = stream.statement(6).unwrap();
+    assert_eq!(first.0, second.0);
+    assert_eq!(stream.0, [0; 5]);
+    let at = bytes.len() - stream.0.len() - second.0.len();
+    assert_eq!(&bytes[at..at + 2], [0x11, 0x12]);
+
+    // The board and its premise have been saved. One Ref follows the
+    // premise, then this fixture saves a new bit with a two-byte command.
+    let defs = vec![Cursor(&[]); names.len()];
+    let offset = 68;
+    assert_eq!(&second.0[offset..offset + 2], [0x51, 1]);
+    for (command, error, read) in [
+        ([0x52, 7], "MMB stale reference", 2),
+        ([0x7f, 7], CODE, 2),
+        ([0x52, 0], CODE, 0),
+    ] {
+        let mut bad = bytes.clone();
+        bad[at + offset..at + offset + 2].copy_from_slice(&command);
+        verify(&bad, Err(error));
+        let body = &bad[at..at + second.0.len()];
+        for budget in [67usize, 68, 69] {
+            let expected = if budget == 67 { LIMIT } else { error };
+            let mut st = State::default();
+            let mut fuel = budget;
+            let mut p = Cursor(body);
+            for _ in 0..67 {
+                assert_eq!(st.step(&mut p, &defs, true, &mut fuel, &mut []), Ok(None));
+            }
+            assert_eq!(st.heap.len(), 2);
+            assert_eq!(p.0, &body[offset..]);
+            let stack = st.stack.clone();
+            assert_eq!(st.step(&mut p, &defs, true, &mut fuel, &mut []), Err(expected));
+            assert_eq!(p.0, &body[offset + usize::from(budget > 67) * read..]);
+            assert_eq!(fuel, budget.saturating_sub(68));
+            assert_eq!(st.stack, stack);
+            let mut replay = State::default();
+            let mut left = budget;
+            assert_eq!(
+                replay.execute(Cursor(body), &defs, true, &mut left, &mut []),
+                Err(expected)
+            );
+            assert_eq!(left, fuel);
+            assert_eq!(replay.heap, st.heap);
+            assert_eq!(replay.stack, stack);
+        }
+    }
+
+    // After saving only index 0, index 7 must still be unavailable.
+    let mut later = bytes.clone();
+    later[at + 1..at + 3].copy_from_slice(&[0x52, 7]);
+    verify(&later, Err("MMB stale reference"));
+
+    for reference in [&[0x12][..], &[0x52, 7]] {
+        let mut bad = bytes.clone();
+        bad[at..at + reference.len()].copy_from_slice(reference);
+        verify(&bad, Err("MMB stale reference"));
+        for budget in [0, 1, 2] {
+            let mut st = State::default();
+            let mut fuel = budget;
+            let mut body = Cursor(&bad[at..at + second.0.len()]);
+            let result = st.step(&mut body, &[], true, &mut fuel, &mut []);
+            let error = if budget == 0 {
+                LIMIT
+            } else {
+                "MMB stale reference"
+            };
+            assert_eq!(result, Err(error));
+            assert_eq!(fuel, budget.saturating_sub(1));
+            assert_eq!(
+                body.0.len(),
+                second.0.len() - usize::from(budget > 0) * reference.len()
+            );
+            assert!(st.heap.is_empty() && st.stack.is_empty() && st.arena.is_empty());
+            assert_eq!(st.hyp, None);
+        }
+    }
+}
+
+#[test]
+fn repeated_premise_is_checked_against_the_original_source() {
+    let (text, bytes, second) = two_meet_rows();
+    assert_eq!(verify_strict(GENESIS, text.as_bytes(), &bytes), Ok(2));
+    let dollar = second + text[second..].find("$ board ok").unwrap();
+    for i in [dollar, dollar + 8] {
+        let mut changed = text.as_bytes().to_vec();
+        changed[i] = b'x';
+        assert!(verify_strict(GENESIS, &changed, &bytes).is_err());
+    }
+    assert!(verify_strict(GENESIS, &text.as_bytes()[..dollar + 4], &bytes).is_err());
 }
 
 #[test]
@@ -928,7 +1370,86 @@ fn genesis_reference_checks_each_body_and_its_source() {
         hyp: Cursor(premise.as_bytes()),
     };
     assert_eq!(check(t, &proof), Ok(()));
-    for id in (5..17).chain(113..129) {
+    // User labels are bounded by their actual source, not by the fixed
+    // prefix. A borrowed label or formula with no matching bytes must fail.
+    let long = "a".repeat(target.len() + 5);
+    let labels = [Cursor(long.as_bytes())];
+    let renamed = target.replacen("example:", &format!("{long}:"), 1);
+    let extended = Expected {
+        source: Cursor(renamed.as_bytes()),
+        labels: &labels,
+        ..t
+    };
+    assert_eq!(check(extended, &proof), Ok(()));
+    assert_eq!(verify_strict(GENESIS, renamed.as_bytes(), &proof), Ok(1));
+    assert_eq!(extended.check_source().unwrap().len(), names.len() + 1);
+    assert_eq!(check(Expected { labels: &labels, ..t }, &proof), Err(MATCH));
+    assert_eq!(check(Expected { rows: &labels, ..t }, &proof), Err(MATCH));
+    let repeated = [labels[0]; 16];
+    let wrong = Expected {
+        labels: &repeated,
+        rows: &repeated,
+        ..t
+    };
+    assert_eq!(wrong.check_source(), Err(MATCH));
+    let mut fixed = names.clone();
+    fixed[3] = labels[0];
+    assert_eq!(
+        check(Expected { names: &fixed, ..t }, &proof),
+        Err("ARITHMETIC_TABLE_MISMATCH")
+    );
+    // The proof has no theorem names. A consistent rename in both the
+    // target and its views must still pass the strict pairing policy.
+    for name in ["abc_witness", "abc_sound", "_witness", "_sound", "__"] {
+        let renamed = target.replacen("example:", &format!("{name}:"), 1);
+        let with_label = Expected {
+            source: Cursor(renamed.as_bytes()),
+            labels: &[Cursor(name.as_bytes())],
+            ..t
+        };
+        let expected = if name == "__" {
+            Ok(())
+        } else {
+            Err("MISSING_WITNESS_PROOF")
+        };
+        assert_eq!(
+            verify_strict(GENESIS, renamed.as_bytes(), &proof).map(|_| ()),
+            expected
+        );
+        assert_eq!(check(with_label, &proof), expected, "{name}");
+    }
+    // A consistent rename of a sum and both callers still selects the
+    // same bit. Reject it at the reference table, before reading the file.
+    for k in 0..8 {
+        let mut renamed = names.clone();
+        let mut calls = bodies.clone();
+        let name = format!("sum{k:03b}");
+        let add = terms.bodies[110 + k].replace(&name, "alt000");
+        let sub = terms.bodies[118 + k].replace(&name, "alt000");
+        renamed[89 + k] = Cursor(b"alt000");
+        calls[110 + k] = Cursor(add.as_bytes());
+        calls[118 + k] = Cursor(sub.as_bytes());
+        assert_eq!(
+            check(Expected { names: &renamed, bodies: &calls, ..t }, &proof),
+            Err("ARITHMETIC_TABLE_MISMATCH"),
+            "name {name}"
+        );
+        // A quotient witness names the borrow directly. Renaming both
+        // the definition and its caller preserves the projection value.
+        let mut renamed = names.clone();
+        let mut calls = bodies.clone();
+        let name = format!("borrow{k:03b}");
+        let sub = terms.bodies[118 + k].replace(&name, "othername");
+        assert_ne!(sub, terms.bodies[118 + k]);
+        renamed[97 + k] = Cursor(b"othername");
+        calls[118 + k] = Cursor(sub.as_bytes());
+        assert_eq!(
+            check(Expected { names: &renamed, bodies: &calls, ..t }, &proof),
+            Err("ARITHMETIC_TABLE_MISMATCH"),
+            "name {name}"
+        );
+    }
+    for id in (5..89).chain(113..129) {
         let mut renamed = names.clone();
         renamed[id] = Cursor(b"alt000");
         assert_eq!(
@@ -937,7 +1458,13 @@ fn genesis_reference_checks_each_body_and_its_source() {
             "name {id}"
         );
     }
-    for i in (0..14).chain(86..126) {
+    let mut extra_digit = names.clone();
+    extra_digit[26] = Cursor(b"transpose10");
+    assert_eq!(
+        check(Expected { names: &extra_digit, ..t }, &proof),
+        Err("ARITHMETIC_TABLE_MISMATCH")
+    );
+    for i in 0..126 {
         let mut bad = bodies.clone();
         // Each replacement is another well-formed expression of the same arity.
         let body = &terms.bodies[i];
@@ -945,6 +1472,9 @@ fn genesis_reference_checks_each_body_and_its_source() {
             0 | 1 => terms.bodies[1 - i].clone(),
             2..=13 | 86..=109 if body.contains(" low ") => body.replace(" low ", " high "),
             2..=13 | 86..=109 => body.replace(" high ", " low "),
+            14..=21 => body.replace(" t f ", " f t "),
+            30 => "b10".to_owned(), // transpose8 must select b1, not its longer prefix match.
+            22..=85 => terms.bodies[22 + ((i - 22 + 1) % 64)].clone(),
             110..=117 => body.replace("carry", "borrow"),
             _ => body.replace("borrow", "carry"),
         };

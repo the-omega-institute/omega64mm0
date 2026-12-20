@@ -22,33 +22,89 @@ use unify::{CAP, LIMIT, MATCH};
 
 type Check<T> = Result<T, &'static str>;
 
+pub const WITNESS: [u8; 8] = [b'_', b'w', b'i', b't', b'n', b'e', b's', b's'];
+pub const SOUND: [u8; 6] = [b'_', b's', b'o', b'u', b'n', b'd'];
+const TARGET_LIMIT: usize = 16777216;
+const PROOF_LIMIT: usize = 33554432;
+
 // The views below are candidates. check_source reconstructs all bytes, including
 // delimiters, declarations, signatures and each occurrence of the premise.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> final(src).0.len()<old(src).0.len(),
+    ensures
+        r.is_err() ==> forall |j:int| 0<=j<old(src).0.len() ==> old(src).0@[j]!=delimiter,
+        r.is_ok() ==> {
+            let n=r.unwrap()@.len() as int;
+            &&& final(src).0.len()+n+1==old(src).0.len()
+            &&& r.unwrap()@==old(src).0@.take(n)
+            &&& old(src).0@[n]==delimiter
+            &&& final(src).0@==old(src).0@.skip(n+1)
+            &&& forall |j:int| 0<=j<n ==> old(src).0@[j]!=delimiter
+        },
 ))]
 fn until<'a>(src: &mut Cursor<'a>, delimiter: u8) -> Check<&'a [u8]> {
     let mut i = 0;
+    let b = src.0;
+    // Skip only groups without a match. Scan the first matching group in order.
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=src.0.len(), decreases src.0.len()-i,
+        invariant i<=b.len(), forall |j:int| 0<=j<i ==> b@[j]!=delimiter,
+        decreases b.len()-i,
     ))]
-    while i < src.0.len() && src.0[i] != delimiter {
+    while b.len() - i >= 8 {
+        if (b[i] == delimiter)
+            | (b[i + 1] == delimiter)
+            | (b[i + 2] == delimiter)
+            | (b[i + 3] == delimiter)
+            | (b[i + 4] == delimiter)
+            | (b[i + 5] == delimiter)
+            | (b[i + 6] == delimiter)
+            | (b[i + 7] == delimiter)
+        {
+            break;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall |j:int| 0<=j<i+8 implies b@[j]!=delimiter by {
+                if j>=i {
+                    assert(j==i || j==i+1 || j==i+2 || j==i+3
+                        || j==i+4 || j==i+5 || j==i+6 || j==i+7);
+                }
+            }
+        }
+        i += 8;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=b.len(), forall |j:int| 0<=j<i ==> b@[j]!=delimiter,
+        decreases b.len()-i,
+    ))]
+    while i < b.len() && b[i] != delimiter {
         i += 1;
     }
     let part = src.take(i)?;
     src.take(1)?;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(src.0@, b@.skip(i+1))); }
     Ok(part)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> final(line).0.len()<old(line).0.len(),
+    ensures r.is_ok() ==> 3<=r.unwrap().len()<=16777216
+        && final(line).0.len()+r.unwrap().len()+2<=old(line).0.len(),
 ))]
-fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
+fn formula_bytes<'a>(line: &mut Cursor<'a>) -> Check<&'a [u8]> {
     until(line, b'$')?;
     let expr = until(line, b'$')?;
     if expr.len() < 3 || expr.len() > 16777216 {
         return Err(MATCH);
     }
+    Ok(expr)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> r.unwrap().len()>0 && final(line).0.len()+5<=old(line).0.len()
+        && final(line).0.len()+r.unwrap().len()<=old(line).0.len(),
+))]
+fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
+    let expr = formula_bytes(line)?;
     let mut i = 1;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant 1<=i<expr.len(),decreases expr.len()-i,
@@ -57,23 +113,22 @@ fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
         i += 1;
     }
     let atom = i == expr.len() - 1;
-    let mut data = Vec::new();
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(expr.len()+2+line.0.len()<=old(line).0.len());}
+    let mut data = Vec::with_capacity(if atom { expr.len() - 2 } else { expr.len() + 2 });
     if !atom {
         data.push(b'(');
         data.push(b' ');
     }
-    let mut j = 1;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant 1<=j<expr.len(),decreases expr.len()-j,
-    ))]
-    while j < expr.len() - 1 {
-        data.push(expr[j]);
-        j += 1;
-    }
+    let (_, tail) = expr.split_at(1);
+    let (inner, _) = tail.split_at(tail.len() - 1);
+    data.extend_from_slice(inner);
     if !atom {
         data.push(b' ');
         data.push(b')');
     }
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(data.len()+line.0.len()<=old(line).0.len());}
     Ok(data)
 }
 
@@ -95,6 +150,44 @@ fn views(buffers: &[Vec<u8>]) -> Vec<Cursor<'_>> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+// Logical payload bytes only. The allocator may reserve additional capacity.
+spec fn stored(xs:Seq<Vec<u8>>)->nat
+    decreases xs.len(),
+{
+    if xs.len()==0 {0} else {stored(xs.drop_last())+xs.last()@.len()}
+}
+
+proof fn stored_push(xs:Seq<Vec<u8>>,x:Vec<u8>)
+    ensures stored(xs.push(x))==stored(xs)+x.len(),
+{
+    assert(ext_equal(xs.push(x).drop_last(),xs));
+}
+
+// On a 64-bit layout count one 24-byte buffer header per body or
+// conclusion and 16 bytes for each name, label and borrowed formula.
+spec fn parsed_bytes(d:nat,h:nat,p:int)->int {
+    p+56*(d+h)+48
+}
+
+proof fn parse_space(d:nat,h:nat,p:int)
+    requires p+6*d+10*h<=TARGET_LIMIT,11*d+20*h<=TARGET_LIMIT,
+    // Even an interrupted line can add a name and a buffer before views exist.
+    ensures parsed_bytes(d,h,p)+40+8*CAP<=95134506,
+        d+h+3<=798908 ==> parsed_bytes(d,h,p)<=56722514,
+{
+    unify::slot_limit();
+    assert(d+h<=1525201);
+}
+
+proof fn strict_space(d:nat,h:nat,p:int,n:nat)
+    requires n==d+h+3,p+6*d+10*h<=TARGET_LIMIT,11*d+20*h<=TARGET_LIMIT,
+    ensures parsed_bytes(d,h,p)+8*CAP<=95134506,
+        n<=798908 ==> parsed_bytes(d,h,p)+file::scratch(n as int)<=220602322,
+{
+    parse_space(d,h,p);
+    if n<=798908 {file::scratch_limit(n as int);}
+}
+
 pub open spec fn suffix(name:Seq<u8>,ending:Seq<u8>)->Option<Seq<u8>> {
     let n=name.len()-ending.len();
     if n>=0 && name.skip(n)==ending {Some(name.take(n))} else {None}
@@ -108,8 +201,8 @@ pub open spec fn pairing(names:Seq<Cursor>)->Option<Option<Seq<u8>>>
     if k<=0 {Some(None)} else {
         let last=names[k-1].0@;
         let prev=pairing(names.take(k-1));
-        let w=suffix(last,b"_witness"@);
-        let s=suffix(last,b"_sound"@);
+        let w=suffix(last,WITNESS@);
+        let s=suffix(last,SOUND@);
         if prev.is_none(){None}
         else if w.is_some(){
             if prev.unwrap().is_none() && w.unwrap().len()>0 {Some(w)} else {None}
@@ -145,20 +238,26 @@ fn push_label<'a>(labels: &mut Vec<Cursor<'a>>, name: &'a [u8]) {
 /// is the number of conditional theorems, not the number of program rows.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> genesis@==GENESIS@ && checked(target@,mmb@,r.unwrap())
-        && r.unwrap()>0 && target.len()<=16777216 && mmb.len()<=33554432,
+        && file::isolated(mmb@)
+        && r.unwrap()>0 && target.len()<=16777216 && 48<=mmb.len()<=33554432
+        && 126+r.unwrap()<=file::proof_commands(mmb@)
+        && file::proof_commands(mmb@)+2*126+65*r.unwrap()<=64*mmb.len()
+        && 3*126 + 66*r.unwrap() <= 64*mmb.len(),
 ))]
 pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> {
     if genesis.len() != GENESIS.len() || genesis != GENESIS.as_slice() {
         return Err("GENESIS_MISMATCH");
     }
-    if target.len() > 16777216 || mmb.len() > 33554432 {
+    if target.len() > TARGET_LIMIT || mmb.len() > PROOF_LIMIT {
         return Err(LIMIT);
     }
     let mut prefix = Cursor(target);
     text::eat(&mut prefix, GENESIS)?;
     let mut src = Cursor(target);
     let mut i = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(invariant 0<=i<=5,decreases 5-i))]
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant 0<=i<=5,src.0.len()+i<=target.len(),decreases 5-i,
+    ))]
     while i < 5 {
         until(&mut src, b'\n')?;
         i += 1;
@@ -175,32 +274,70 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
     #[cfg(verus_keep_ghost)]
     proof! {reveal_with_fuel(pairing,2);}
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant pairing(labels@)==Some(stem(pending)),
+        invariant pairing(labels@)==Some(stem(pending)),target.len()<=TARGET_LIMIT,
+            names.len()==definitions.len()+3, labels.len()==conclusions.len(),
+            stored(definitions@)+stored(conclusions@)+premise.len()
+                +6*definitions.len()+10*conclusions.len()+src.0.len()<=target.len(),
+            11*definitions.len()+20*conclusions.len()+src.0.len()<=target.len(),
         decreases src.0.len(),
     ))]
     while !src.0.is_empty() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            parse_space(definitions@.len(),conclusions@.len(),
+                stored(definitions@)+stored(conclusions@)+premise.len()+src.0.len());
+        }
         let mut line = Cursor(until(&mut src, b'\n')?);
         let kind = until(&mut line, b' ')?;
         if kind == b"def".as_slice() && labels.is_empty() {
             names.push(Cursor(until(&mut line, b' ')?));
-            definitions.push(formula(&mut line)?);
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(stored(definitions@)+stored(conclusions@)+premise.len()
+                    +line.0.len()+src.0.len()+6*(definitions.len()+1)<=target.len());
+                assert(stored(definitions@)+stored(conclusions@)+premise.len()+line.0.len()
+                    +16*(names.len()+labels.len())+24*(definitions.len()+conclusions.len())<=95134506);
+            }
+            let body = formula(&mut line)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {stored_push(definitions@,body);}
+            definitions.push(body);
         } else if kind == b"theorem".as_slice() {
             let name = until(&mut line, b':')?;
-            pending = pair(pending, strip(name, b"_witness"), strip(name, b"_sound"))?;
+            pending = next_label(pending, name)?;
             push_label(&mut labels, name);
             #[cfg(verus_keep_ghost)]
-            proof! {assert(pairing(labels@)==Some(stem(pending)));}
-            let h = formula(&mut line)?;
-            if conclusions.is_empty() {
-                premise = h;
+            proof! {
+                assert(pairing(labels@)==Some(stem(pending)));
+                assert(stored(definitions@)+stored(conclusions@)+premise.len()
+                    +line.0.len()+src.0.len()+6*definitions.len()+10*labels.len()<=target.len());
             }
-            conclusions.push(formula(&mut line)?);
+            if conclusions.is_empty() {
+                premise = formula(&mut line)?;
+            } else {
+                // check_content compares every occurrence with the first premise.
+                formula_bytes(&mut line)?;
+            }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(stored(definitions@)+stored(conclusions@)+premise.len()+line.0.len()
+                    +16*(names.len()+labels.len())+24*(definitions.len()+conclusions.len())<=95134506);
+            }
+            let result = formula(&mut line)?;
+            #[cfg(verus_keep_ghost)]
+            proof! {stored_push(conclusions@,result);}
+            conclusions.push(result);
         } else {
             return Err(MATCH);
         }
     }
     if pending.is_some() {
         return Err("MISSING_WITNESS_PROOF");
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        parse_space(definitions@.len(),conclusions@.len(),
+            stored(definitions@)+stored(conclusions@)+premise.len());
     }
     let bodies = views(&definitions);
     let rows = views(&conclusions);
@@ -215,21 +352,57 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
         labels: &labels,
         hyp: Cursor(&premise),
     };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let d=definitions@.len();
+        let h=conclusions@.len();
+        let p=stored(definitions@)+stored(conclusions@)+premise.len();
+        let n=names@.len()+labels@.len();
+        assert(p+24*(d+h)+16*(n+bodies.len()+rows.len())==parsed_bytes(d,h,p));
+        // Only a successful source check can reach the scan. Sorting
+        // and the scan both establish the tighter declaration bound.
+        strict_space(d,h,p,n);
+    }
     let mut work = alloc::vec![0usize; CAP];
     file::verify(mmb, t, &mut work)?;
     #[cfg(verus_keep_ghost)]
-    proof! { assert(checked(target@,mmb@,rows.len())); }
+    proof! {
+        assert(t.bodies@.len()>=126);
+        assert(checked(target@,mmb@,rows.len()));
+    }
     Ok(rows.len())
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r == ext_equal(a@, b@),
 ))]
+#[inline]
 pub(crate) fn same(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    a == b
+    // Most leaf names have two or three bytes. Give the compiler a
+    // fixed-size comparison without assuming the name or its contents.
+    match a.len() {
+        2 => a[0] == b[0] && a[1] == b[1],
+        3 => a[0] == b[0] && a[1] == b[1] && a[2] == b[2],
+        _ => a == b,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> ({
+        let w=suffix(name@,WITNESS@);
+        let s=suffix(name@,SOUND@);
+        if w.is_some() {
+            pending.is_none() && w.unwrap().len()>0 && stem(r.unwrap())==w
+        } else if s.is_some() {
+            stem(pending)==s && r.unwrap().is_none()
+        } else {r.unwrap()==pending}
+    }),
+))]
+fn next_label<'a>(pending: Option<&'a [u8]>, name: &'a [u8]) -> Check<Option<&'a [u8]>> {
+    pair(pending, strip(name, &WITNESS), strip(name, &SOUND))
 }
 
 // Same suffix policy as omegamm0-core spec.rs, commit 35e5fedc.

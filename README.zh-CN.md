@@ -16,6 +16,13 @@
 这项检查只说明每条结论按所给定义展开后与前提相符。程序是否对应原题、业务约束是否成立、
 Rust 是否保持程序语义，仍须逐项验证。
 
+[原定义乘法复验](spec/GENESIS_CONTRACT.md#inline-multiplication-with-the-fixed-genesis)只用创世规格的 126 个定义，核验三行共六条转换。
+前两行都得到 42，第三行必须引用第一行。生产接收端仍在第 27,644 字节拒绝第一行的 sound 正文。
+
+作为对照，[扩展乘法表](spec/GENESIS_CONTRACT.md#multiplication-column-candidate)检查 16 种输入与各自 4 种候选输出，并核验 6×7 的两条转换。
+[整字定理](spec/GENESIS_CONTRACT.md#from-columns-to-a-product)覆盖全部 64 位因数对，前提是两张表的应用和接线满足契约。
+生产接收端仍在第 25,993 字节拒绝新增定义，实际接线证明、生产采用和全域资源上界仍待验证。
+
 [创世契约](spec/GENESIS_CONTRACT.md) · [架构](spec/ARCHITECTURE.md) ·
 [33 条指令和双路 42 原验收](spec/judgments.md) ·
 [三仓路线图](https://github.com/the-omega-institute/omega64mm0/issues/22)。
