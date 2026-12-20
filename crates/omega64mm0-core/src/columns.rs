@@ -1641,23 +1641,26 @@ pub open spec fn row_template(t:Expected,u:Expected,d:Seq<Definition>,stem:Seq<u
     &&& crate::pairing(u.labels@)==Some(None)
 }
 
+pub struct RowBytes {
+    pub source:alloc::vec::Vec<u8>,
+    pub witness:alloc::vec::Vec<u8>,
+    pub sound:alloc::vec::Vec<u8>,
+}
+
+pub open spec fn template_bytes(t:Expected,stem:Seq<u8>,b:RowBytes)->bool {
+    &&& b.witness@==stem+crate::WITNESS@ && b.sound@==stem+crate::SOUND@
+    &&& b.source@==crate::text::two_statements(b.witness@,b.sound@,t.rows@[0].0@,t.rows@[0].0@)
+}
+
 pub fn row_reference(t:Expected,stem:&[u8],Ghost(d):Ghost<Seq<Definition>>)
-    ->(src:alloc::vec::Vec<u8>)
-    requires crate::reference::established(crate::GENESIS@),
-        crate::text::canonical_text(t),t.bodies@.len()==126,fixed_library(t,d),
-        crate::text::short_names(t),crate::text::row_stem(stem@),
-    ensures exists |u:Expected| #[trigger] row_template(t,u,d,stem@) && u.source.0@==src@,
+    ->(bytes:RowBytes)
+    requires crate::text::canonical_text(t),t.bodies@.len()==126,fixed_library(t,d),
+    ensures template_bytes(t,stem@,bytes),
 {
-    let ghost a;
-    let ghost h;
-    let ghost e;
     proof {
         crate::text::fixed_theorems(t);
         crate::text::source_bytes(t);
-        let r=one_board(t,d,0);
-        a=r.0;
-        h=r.1;
-        e=r.2;
+        let (a,_,e)=one_board(t,d,0);
         crate::text::board_bytes(t,a,e,t.rows@[0].0@);
         assert(t.rows@[0].0@.len()>=5);
         assert(t.hyp.0@[0]==40);
@@ -1674,12 +1677,29 @@ pub fn row_reference(t:Expected,stem:&[u8],Ghost(d):Ghost<Seq<Definition>>)
     append(&mut src,crate::GENESIS.as_slice());
     append_statement(&mut src,labels[0].0,t.hyp.0,rows[0].0);
     append_statement(&mut src,labels[1].0,t.hyp.0,rows[1].0);
-    let u=Expected{source:crate::reader::Cursor(src.as_slice()),names:t.names,bodies:t.bodies,
+    RowBytes{source:src,witness:w,sound:s}
+}
+
+// Open the exact buffers passed to the row constructor. A merely
+// existential view cannot supply its input slices.
+pub fn open_row<'a>(t:Expected<'a>,bytes:&'a RowBytes,labels:&'a [crate::reader::Cursor<'a>;2],
+    rows:&'a [crate::reader::Cursor<'a>;2],Ghost(d):Ghost<Seq<Definition>>,Ghost(stem):Ghost<Seq<u8>>)
+    ->(u:Expected<'a>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::text::canonical_text(t),t.bodies@.len()==126,fixed_library(t,d),
+        crate::text::short_names(t),crate::text::row_stem(stem),template_bytes(t,stem,*bytes),
+        labels[0].0@==bytes.witness@,labels[1].0@==bytes.sound@,
+        rows[0].0@==t.rows@[0].0@,rows[1].0@==t.rows@[0].0@,
+    ensures row_template(t,u,d,stem),u.source.0@==bytes.source@,
+{
+    let u=Expected{source:crate::reader::Cursor(bytes.source.as_slice()),names:t.names,bodies:t.bodies,
         labels:labels.as_slice(),hyp:t.hyp,rows:rows.as_slice()};
     proof {
+        crate::text::fixed_theorems(t);
+        let (a,h,e)=one_board(t,d,0);
         reveal_with_fuel(crate::text::theorems,3);
-        assert(ext_equal(src@,crate::GENESIS@+crate::text::theorems(u,0)));
-        crate::text::write_row(t,u,stem@);
+        assert(ext_equal(bytes.source@,crate::GENESIS@+crate::text::theorems(u,0)));
+        crate::text::write_row(t,u,stem);
         crate::text::fixed_theorems(u);
         transfer_library(t,u,d);
         assert forall |k:int| 0<=k<u.rows@.len() implies #[trigger] crate::file::conclusion(u,d,k) by {
@@ -1691,9 +1711,9 @@ pub fn row_reference(t:Expected,stem:&[u8],Ghost(d):Ghost<Seq<Definition>>)
         assert(fixed_library(u,d));
         assert(ext_equal(crate::WITNESS@,seq![95u8,119u8,105u8,116u8,110u8,101u8,115u8,115u8]));
         assert(ext_equal(crate::SOUND@,seq![95u8,115u8,111u8,117u8,110u8,100u8]));
-        assert(row_template(t,u,d,stem@));
+        assert(row_template(t,u,d,stem));
     }
-    src
+    u
 }
 
 fn paired_source(t:Expected,x:&[u8],y:&[u8],Ghost(d):Ghost<Seq<Definition>>,
