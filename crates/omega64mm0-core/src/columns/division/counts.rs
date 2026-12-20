@@ -30,9 +30,7 @@ pub open spec fn wiring(p:Path,s:Seq<int>)->bool {
     &&& p.op==4 || p.op==6 || (p.op==17 && p.x<64)
     &&& p.words.len()==size(p.op)
     &&& forall |k:int| 0<=k<size(p.op) ==> #[trigger] wire(p,s,k)
-    &&& forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 ==>
-        exists |k:int| 0<=k<size(p.op) && (visits(#[trigger] p.words[k],j)
-            || (p.op==6 && union_id(p.x,k)==j))
+    &&& forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 ==> touched(p,j)
 }
 
 pub open spec fn last(p:Path)->Request {
@@ -99,6 +97,7 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),pair(u,row,s,p,t),
     ensures n==u.rows@.len(),t==tally(p.op,p.x,size(p.op)),t<=size(p.op),
+        t==checked_output(target,mmb,n,row),
         p==build(p.op,p.x),s==table(p),bodies(u,row,p.op,p.x),
         p.op==4 || p.op==6 || (p.op==17 && p.x<64),
         forall |k:int| 0<=k<size(p.op) ==> result(#[trigger] p.words[k])
@@ -274,7 +273,13 @@ proof fn precise(p:Path,s:Seq<int>,id:int)
             assert(w.flags[j+1]>=0);
         }
         assert(s[id]>=0);
-        if id<16 {construct::entry_correct(id);}
+        if id<16 {
+            construct::entry_correct(id);
+            assert(0<=construct::entry(id)<4);
+        }
+        assert(s[id]==construct::entry(id));
+    } else {
+        assert(s[id]==-1);
     }
 }
 
@@ -306,5 +311,208 @@ pub proof fn characterize(t:Expected,m:Seq<u8>,n:usize,i:int,op:u64,x:u64)
             p.op==op && p.x==x && #[trigger] pair(t,i,s,p,z);
         from_pair(t.source.0@,m,n,t,i,s,p,z);
     }
+}
+
+// Reconstruct each update from the original bits and the selected MM0 heads.
+// The receiver supplies the opcode and resolves the original input reference.
+pub open spec fn scan(d:Seq<Definition>,op:u64,x:u64,n:int)->Seq<Word>
+    decreases n,
+{
+    if n<=0 {seq![]} else {
+        let k=n-1;
+        let prev=scan(d,op,x,k);
+        let left=if k>0 {prev[k-1].value} else if op==6 {30u64} else {0u64};
+        let right=if op==6 {construct::replay_entry(d,union_id(x,k))}
+            else {digit(x as int,if op==4 {k} else {k+3})};
+        prev.push(construct::replay_word(d,left,right as u64,op==6))
+    }
+}
+
+pub open spec fn replay(d:Seq<Definition>,op:u64,x:u64)->Option<Path> {
+    if domain(op,x) {Some(Path{op,x,words:scan(d,op,x,size(op))})} else {None}
+}
+
+proof fn scan_matches(t:Expected,d:Seq<Definition>,op:u64,x:u64,n:int)
+    requires fixed_library(t,d),domain(op,x),0<=n<=size(op),
+    ensures scan(d,op,x,n)==build(op,x).words.take(n),
+    decreases n,
+{
+    let w=build(op,x).words;
+    if n==0 {
+        assert(ext_equal(w.take(0),Seq::<Word>::empty()));
+    } else {
+        let k=n-1;
+        scan_matches(t,d,op,x,k);
+        build_word(op,x,k);
+        let prev=scan(d,op,x,k);
+        if k>0 {
+            build_word(op,x,k-1);
+            assert(prev[k-1].value==balance(op,x,k));
+        }
+        if op==6 {
+            assert(16<=union_id(x,k)<20);
+            construct::entry_matches(t,d,union_id(x,k));
+        }
+        construct::replay_columns(t,d,w[k].left,w[k].right,op==6);
+        assert(w[k]==canonical(w[k].left,w[k].right,op==6));
+        assert(ext_equal(prev.push(w[k]),w.take(n)));
+    }
+}
+
+pub open spec fn replay_table(d:Seq<Definition>,p:Path)->Seq<int> {
+    Seq::new(20,|j:int|if touched(p,j) {construct::replay_entry(d,j)} else {-1int})
+}
+
+pub proof fn replay_matches(t:Expected,d:Seq<Definition>,op:u64,x:u64)
+    requires fixed_library(t,d),
+    ensures replay(d,op,x)==if domain(op,x) {Some(build(op,x))} else {None},
+        domain(op,x) ==> replay_table(d,build(op,x))==table(build(op,x)),
+{
+    if domain(op,x) {
+        let p=build(op,x);
+        scan_matches(t,d,op,x,size(op));
+        assert(ext_equal(p.words.take(size(op)),p.words));
+        let s=replay_table(d,p);
+        assert forall |j:int| 0<=j<20 implies #[trigger] s[j]==table(p)[j] by {
+            if touched(p,j) {construct::entry_matches(t,d,j);}
+        }
+        assert(ext_equal(s,table(p)));
+    }
+}
+
+pub open spec fn replay_bodies(t:Expected,d:Seq<Definition>,i:int,op:u64,x:u64)->bool {
+    match replay(d,op,x) {
+        None=>false,
+        Some(p)=>construct::row_matches(t,i,last(p),replay_table(d,p)),
+    }
+}
+
+pub proof fn replay_checked(t:Expected,m:Seq<u8>,i:int,op:u64,x:u64)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),
+    ensures fixed_library(t,d),
+        replay(d,op,x).is_some()==domain(op,x),
+        replay_bodies(t,d,i,op,x) <==> bodies(t,i,op,x),
+        replay_bodies(t,d,i,op,x) <==> (exists |p:Path,s:Seq<int>,z:u64|
+            p.op==op && p.x==x && #[trigger] pair(t,i,s,p,z)),
+        replay_bodies(t,d,i,op,x) ==> ({
+            let p=replay(d,op,x).unwrap();
+            let z=answer(last(p));
+            &&& pair(t,i,replay_table(d,p),p,z)
+            &&& z==tally(op,x,size(op)) && z==checked_output(t.source.0@,m,t.rows@.len() as usize,i)
+            &&& forall |k:int| 0<=k<size(op) ==> result(#[trigger] p.words[k])
+                && p.words[k].flags[64]==0 && p.words[k].value==balance(op,x,k+1)
+        }),
+        forall |p:Path,s:Seq<int>,z:u64| p.op==op && p.x==x && #[trigger] pair(t,i,s,p,z)
+            ==> replay(d,op,x)==Some(p) && s==replay_table(d,p) && z==answer(last(p)),
+{
+    let d=choose |d:Seq<Definition>| #[trigger] fixed_library(t,d);
+    let n=t.rows@.len() as usize;
+    characterize(t,m,n,i,op,x);
+    replay_matches(t,d,op,x);
+    let p=build(op,x);
+    if domain(op,x) {construct_path(op,x);}
+    assert(replay_bodies(t,d,i,op,x) <==> bodies(t,i,op,x));
+    if bodies(t,i,op,x) {
+        from_pair(t.source.0@,m,n,t,i,table(p),p,answer(last(p)));
+    }
+    assert forall |q:Path,s:Seq<int>,z:u64| q.op==op && q.x==x && #[trigger] pair(t,i,s,q,z)
+        implies replay(d,op,x)==Some(q) && s==replay_table(d,q) && z==answer(last(q)) by {
+        from_pair(t.source.0@,m,n,t,i,s,q,z);
+    }
+    d
+}
+
+proof fn low_digits(x:u64,k:int)
+    requires 0<=k<60,
+    ensures digit(x as int,k)==digit((x as int)%radix(60),k),
+        high(x as int,k)==high((x as int)%radix(60),k)+radix(60-k)*((x as int)/radix(60)),
+    decreases k,
+{
+    let r=(x as int)%radix(60);
+    let q=(x as int)/radix(60);
+    if k==0 {
+        assert(radix(60)==1152921504606846976int) by(compute_only);
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(x as int,radix(60));
+        assert(x==r+radix(60)*q);
+    } else {
+        low_digits(x,k-1);
+        let a=high(r,k-1);
+        assert(radix(61-k)*q==2*(radix(60-k)*q)) by(nonlinear_arith)
+            requires radix(61-k)==2*radix(60-k);
+        lemma_fundamental_div_mod_converse(high(x as int,k-1),2,a/2+radix(60-k)*q,a%2);
+    }
+    assert(high(x as int,k)==high(r,k)+radix(60-k)*q);
+    assert(radix(60-k)*q==2*(radix(59-k)*q)) by(nonlinear_arith)
+        requires radix(60-k)==2*radix(59-k);
+    let b=high(r,k);
+    lemma_fundamental_div_mod_converse(high(x as int,k),2,b/2+radix(59-k)*q,b%2);
+}
+
+proof fn same_union(x:u64,y:u64,k:int)
+    requires (x as int)%radix(60)==(y as int)%radix(60),0<=k<30,
+    ensures union_id(x,k)==union_id(y,k),
+{
+    low_digits(x,2*k);
+    low_digits(y,2*k);
+    low_digits(x,2*k+1);
+    low_digits(y,2*k+1);
+}
+
+pub open spec fn same_projection(op:u64,x:u64,y:u64)->bool {
+    (op==6 && (x as int)%radix(60)==(y as int)%radix(60))
+    || (op==17 && x<64 && y<64 && x/8==y/8)
+}
+
+proof fn projected_scan(d:Seq<Definition>,op:u64,x:u64,y:u64,n:int)
+    requires same_projection(op,x,y),0<=n<=size(op),
+    ensures scan(d,op,x,n)==scan(d,op,y,n),
+    decreases n,
+{
+    if n>0 {
+        projected_scan(d,op,x,y,n-1);
+        if op==6 {same_union(x,y,n-1);}
+        else {
+            reveal_with_fuel(high,6);
+            assert(digit(x as int,n+2)==digit(y as int,n+2));
+        }
+    }
+}
+
+proof fn keep_slot(p:Path,q:Path,j:int)
+    requires p.op==q.op,same_projection(p.op,p.x,q.x),p.words==q.words,touched(p,j),
+    ensures touched(q,j),
+{
+    let k=choose |k:int| 0<=k<size(p.op) && (visits(#[trigger] p.words[k],j)
+        || (p.op==6 && union_id(p.x,k)==j));
+    if p.op==6 {same_union(p.x,q.x,k);}
+    assert(q.words[k]==p.words[k]);
+}
+
+// The projection preserves the entire proof body, including the entries
+// visited by eyes. It cannot identify the discarded bits or their source.
+pub proof fn projection(t:Expected,d:Seq<Definition>,i:int,op:u64,x:u64,y:u64)
+    requires same_projection(op,x,y),
+    ensures ({
+        let p=replay(d,op,x).unwrap();
+        let q=replay(d,op,y).unwrap();
+        &&& p.words==q.words
+        &&& replay_table(d,p)==replay_table(d,q)
+        &&& replay_bodies(t,d,i,op,x)==replay_bodies(t,d,i,op,y)
+    }),
+{
+    projected_scan(d,op,x,y,size(op));
+    let p=replay(d,op,x).unwrap();
+    let q=replay(d,op,y).unwrap();
+    let a=replay_table(d,p);
+    let b=replay_table(d,q);
+    assert forall |j:int| 0<=j<20 implies #[trigger] a[j]==b[j] by {
+        if touched(p,j) {keep_slot(p,q,j);}
+        if touched(q,j) {keep_slot(q,p,j);}
+    }
+    assert(ext_equal(a,b));
+    assert(last(p)==last(q));
 }
 }
