@@ -1,5 +1,6 @@
 //! Residues modulo 3, 4 and 5 reconstructed by a shared 64-column table.
 use super::*;
+use super::construct::{replay_word,replay_columns};
 
 verus! {
 // CRT uses four strict bounds, then 3, 3 and 4 additions.
@@ -151,6 +152,9 @@ pub proof fn construct_path(x:u64,y:u64,z:u64)
     crt_formula(x,y,z);
     let t=(40*x+45*y+36*z)%60;
     assert(t==3*(t/3)+x && t==4*(t/4)+y && t==5*(t/5)+z);
+    assert(w[4].value==2*(t/3) && w[5].value==3*(t/3));
+    assert(w[7].value==2*(t/4) && w[8].value==4*(t/4));
+    assert(w[10].value==2*(t/5) && w[11].value==4*(t/5) && w[12].value==5*(t/5));
     assert(w[6].value==t && w[9].value==t && w[13].value==t);
 }
 
@@ -208,7 +212,7 @@ pub proof fn from_crt(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Se
         crate::text::canonical_text(u),crt_pair(u,row,s,w,x,y,z,t),
     ensures n==u.rows@.len(),x<3,y<4,z<5,residues(t as int,x,y,z),
         t==w[13].value,t==3*w[4].left+x,t==4*w[7].left+y,t==5*w[10].left+z,
-        t==(40*x+45*y+36*z)%60,
+        t==(40*x+45*y+36*z)%60,t==checked_output(target,mmb,n,row),
         w==build(x,y,z),s==construct::word_table(w),bodies(u,row,x,y,z),
         forall |i:int| 0<=i<14 ==> result(#[trigger] w[i]),
 {
@@ -224,5 +228,263 @@ pub proof fn from_crt(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Se
     reconstruct(t as int,x,y,z,w[4].left as int,w[7].left as int,w[10].left as int);
     crt_formula(x,y,z);
     recover(w,x,y,z,s);
+}
+
+// Starting at the three original residues, advance one lagging row
+// at a time. Only the final fourteen words are on the certificate.
+// The construction below needs no proposed quotient or result.
+pub struct Progress {
+    pub a:u64, pub b:u64, pub c:u64,
+    pub qa:u64, pub qb:u64, pub qc:u64,
+}
+
+#[verifier::opaque]
+spec fn less(d:Seq<Definition>,x:u64,y:u64)->bool {
+    replay_word(d,x,y,true).flags[64]==1
+}
+
+#[verifier::opaque]
+spec fn plus(d:Seq<Definition>,x:u64,y:u64)->u64 {
+    replay_word(d,x,y,false).value
+}
+
+spec fn advance(d:Seq<Definition>,p:Progress)->Progress {
+    if less(d,p.a,p.b) {
+        Progress{a:plus(d,p.a,3),qa:plus(d,p.qa,1),..p}
+    } else if less(d,p.b,p.c) {
+        Progress{b:plus(d,p.b,4),qb:plus(d,p.qb,1),..p}
+    } else if less(d,p.c,p.a) {
+        Progress{c:plus(d,p.c,5),qc:plus(d,p.qc,1),..p}
+    } else {p}
+}
+
+#[verifier::opaque]
+pub closed spec fn walk(d:Seq<Definition>,x:u64,y:u64,z:u64,n:nat)->Progress
+    decreases n,
+{
+    if n==0 {Progress{a:x,b:y,c:z,qa:0,qb:0,qc:0}}
+    else {advance(d,walk(d,x,y,z,(n-1) as nat))}
+}
+
+proof fn compare(t:Expected,d:Seq<Definition>,x:u64,y:u64)
+    requires fixed_library(t,d),
+    ensures less(d,x,y)==(x<y),
+{
+    reveal(less);
+    replay_columns(t,d,x,y,true);
+    all_inputs(x,y,true);
+}
+
+proof fn increase(t:Expected,d:Seq<Definition>,x:u64,y:u64)
+    requires fixed_library(t,d),x+y<18446744073709551616int,
+    ensures plus(d,x,y)==x+y,
+{
+    reveal(plus);
+    replay_columns(t,d,x,y,false);
+    all_inputs(x,y,false);
+}
+
+// A common upper bound in the three residue classes cannot be crossed.
+// Every step before equality consumes exactly one quotient unit.
+spec fn bounded(p:Progress,x:u64,y:u64,z:u64,h:int,n:nat)->bool {
+    &&& p.a==3*p.qa+x && p.b==4*p.qb+y && p.c==5*p.qc+z
+    &&& p.qa<=h/3 && p.qb<=h/4 && p.qc<=h/5
+    &&& p.a<=h && p.b<=h && p.c<=h
+    &&& p.qa+p.qb+p.qc<=n
+    &&& p.qa+p.qb+p.qc<n ==> p.a==p.b && p.b==p.c
+}
+
+proof fn progress(t:Expected,d:Seq<Definition>,x:u64,y:u64,z:u64,h:int,n:nat)
+    requires fixed_library(t,d),residues(h,x,y,z),
+    ensures bounded(walk(d,x,y,z,n),x,y,z,h,n),
+    decreases n,
+{
+    reveal(walk);
+    if n>0 {
+        progress(t,d,x,y,z,h,(n-1) as nat);
+        let p=walk(d,x,y,z,(n-1) as nat);
+        assert(h==3*(h/3)+x && h==4*(h/4)+y && h==5*(h/5)+z);
+        compare(t,d,p.a,p.b);
+        compare(t,d,p.b,p.c);
+        compare(t,d,p.c,p.a);
+        if p.a<p.b {
+            increase(t,d,p.a,3);
+            increase(t,d,p.qa,1);
+            assert(p.a+3<=h);
+        } else if p.b<p.c {
+            increase(t,d,p.b,4);
+            increase(t,d,p.qb,1);
+            assert(p.b+4<=h);
+        } else if p.c<p.a {
+            increase(t,d,p.c,5);
+            increase(t,d,p.qc,1);
+            assert(p.c+5<=h);
+        } else {
+            assert(p.a==p.b && p.b==p.c);
+        }
+        assert(walk(d,x,y,z,n)==advance(d,p));
+    }
+}
+
+pub proof fn first_match(t:Expected,d:Seq<Definition>,x:u64,y:u64,z:u64,h:int,n:nat)
+    requires fixed_library(t,d),residues(h,x,y,z),
+    ensures ({
+        let p=walk(d,x,y,z,n);
+        &&& (p.a==p.b && p.b==p.c) <==> (h/3+h/4+h/5<=n)
+        &&& (p.a==p.b && p.b==p.c) ==> p.a==h && p.qa==h/3 && p.qb==h/4 && p.qc==h/5
+        &&& h/3+h/4+h/5<=44
+    }),
+{
+    progress(t,d,x,y,z,h,n);
+    let p=walk(d,x,y,z,n);
+    assert(p.qa<=h/3 && p.qb<=h/4 && p.qc<=h/5);
+    if p.a==p.b && p.b==p.c {
+        reconstruct(p.a as int,x,y,z,p.qa as int,p.qb as int,p.qc as int);
+        reconstruct(h,x,y,z,h/3,h/4,h/5);
+        assert(p.a==h);
+        assert(p.qa==h/3 && p.qb==h/4 && p.qc==h/5);
+    }
+}
+
+pub proof fn tight(t:Expected,d:Seq<Definition>)
+    requires fixed_library(t,d),
+    ensures ({
+        let p=walk(d,2,3,4,43);
+        let q=walk(d,2,3,4,44);
+        &&& !(p.a==p.b && p.b==p.c)
+        &&& q.a==59 && q.b==59 && q.c==59
+    }),
+{
+    first_match(t,d,2,3,4,59,43);
+    first_match(t,d,2,3,4,59,44);
+}
+
+#[verifier::opaque]
+spec fn read_word(d:Seq<Definition>,x:u64,y:u64,sub:bool)->Word {
+    replay_word(d,x,y,sub)
+}
+
+// Read all four guards and each addition by its selected MM0 columns.
+// The last two reconstructions consume y and z in their original slots.
+#[verifier::opaque]
+pub closed spec fn replay(d:Seq<Definition>,x:u64,y:u64,z:u64)->Option<Seq<Word>> {
+    let p=walk(d,x,y,z,44);
+    if !less(d,x,3) || !less(d,y,4) || !less(d,z,5)
+        || p.a!=p.b || p.b!=p.c || !less(d,p.a,60) {None} else {
+        let a2=read_word(d,p.qa,p.qa,false);
+        let a3=read_word(d,a2.value,p.qa,false);
+        let b2=read_word(d,p.qb,p.qb,false);
+        let b4=read_word(d,b2.value,b2.value,false);
+        let c2=read_word(d,p.qc,p.qc,false);
+        let c4=read_word(d,c2.value,c2.value,false);
+        let c5=read_word(d,c4.value,p.qc,false);
+        Some(seq![
+            read_word(d,x,3,true),read_word(d,y,4,true),
+            read_word(d,z,5,true),read_word(d,p.a,60,true),
+            a2,a3,read_word(d,a3.value,x,false),
+            b2,b4,read_word(d,b4.value,y,false),
+            c2,c4,c5,read_word(d,c5.value,z,false),
+        ])
+    }
+}
+
+pub proof fn replay_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64,z:u64)
+    requires fixed_library(t,d),
+    ensures replay(d,x,y,z)==if x<3 && y<4 && z<5 {Some(build(x,y,z))} else {None},
+{
+    reveal(replay);
+    compare(t,d,x,3);
+    compare(t,d,y,4);
+    compare(t,d,z,5);
+    if x<3 && y<4 && z<5 {
+        crt_formula(x,y,z);
+        let h=(40*x+45*y+36*z)%60;
+        first_match(t,d,x,y,z,h,44);
+        let p=walk(d,x,y,z,44);
+        compare(t,d,p.a,60);
+        let w=build(x,y,z);
+        assert(p.a==h && p.b==h && p.c==h);
+        assert(p.qa==h/3 && p.qb==h/4 && p.qc==h/5);
+        assert forall |i:int| 0<=i<14 implies
+            #[trigger] w[i]==read_word(d,w[i].left,w[i].right,w[i].sub) by {
+            step_input(x,y,z,i);
+            reveal(read_word);
+            replay_columns(t,d,w[i].left,w[i].right,w[i].sub);
+        }
+        construct_path(x,y,z);
+        crt_words(w,x,y,z,construct::word_table(w));
+        assert(w[4].left==p.qa && w[7].left==p.qb && w[10].left==p.qc);
+        assert(w[3].left==p.a);
+        let r=replay(d,x,y,z);
+        assert(r.is_some());
+        let v=r.unwrap();
+        assert(v[0]==w[0] && v[1]==w[1] && v[2]==w[2] && v[3]==w[3]);
+        assert(v[4]==w[4] && v[5]==w[5] && v[6]==w[6]);
+        assert(v[7]==w[7] && v[8]==w[8] && v[9]==w[9]);
+        assert(v[10]==w[10] && v[11]==w[11] && v[12]==w[12] && v[13]==w[13]);
+        assert(ext_equal(w,v));
+    }
+}
+
+pub open spec fn replay_table(d:Seq<Definition>,w:Seq<Word>)->Seq<int> {
+    Seq::new(20,|j:int| if exists |i:int| 0<=i<w.len() && visits(#[trigger] w[i],j)
+        {construct::replay_entry(d,j)} else {-1int})
+}
+
+proof fn table_matches(t:Expected,d:Seq<Definition>,w:Seq<Word>)
+    requires fixed_library(t,d),
+    ensures replay_table(d,w)==construct::word_table(w),
+{
+    let s=replay_table(d,w);
+    assert forall |j:int| 0<=j<20 implies #[trigger] s[j]==construct::word_table(w)[j] by {
+        construct::entry_matches(t,d,j);
+    }
+    assert(ext_equal(s,construct::word_table(w)));
+}
+
+pub open spec fn replay_bodies(t:Expected,d:Seq<Definition>,i:int,x:u64,y:u64,z:u64)->bool {
+    match replay(d,x,y,z) {
+        None=>false,
+        Some(w)=>construct::row_matches(t,i,crt_last(w),replay_table(d,w)),
+    }
+}
+
+// The caller still binds the two labels and the three original slots.
+// Neither a guessed common value nor any proposed quotient is an input.
+pub proof fn replay_checked(t:Expected,m:Seq<u8>,i:int,x:u64,y:u64,z:u64)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),
+    ensures fixed_library(t,d),
+        replay(d,x,y,z).is_some()==(x<3 && y<4 && z<5),
+        replay_bodies(t,d,i,x,y,z) <==> bodies(t,i,x,y,z),
+        replay_bodies(t,d,i,x,y,z) <==> (exists |w:Seq<Word>,s:Seq<int>,r:u64|
+            #[trigger] crt_pair(t,i,s,w,x,y,z,r)),
+        replay_bodies(t,d,i,x,y,z) ==> ({
+            let w=replay(d,x,y,z).unwrap();
+            &&& crt_pair(t,i,replay_table(d,w),w,x,y,z,w[13].value)
+            &&& residues(w[13].value as int,x,y,z)
+            &&& w[13].value==checked_output(t.source.0@,m,t.rows@.len() as usize,i)
+            &&& forall |k:int| 0<=k<14 ==> result(#[trigger] w[k])
+        }),
+        forall |w:Seq<Word>,s:Seq<int>,r:u64| #[trigger] crt_pair(t,i,s,w,x,y,z,r)
+            ==> replay(d,x,y,z)==Some(w) && s==replay_table(d,w) && r==w[13].value,
+{
+    let d=choose |d:Seq<Definition>| #[trigger] fixed_library(t,d);
+    let n=t.rows@.len() as usize;
+    characterize(t,m,n,i,x,y,z);
+    replay_matches(t,d,x,y,z);
+    table_matches(t,d,build(x,y,z));
+    assert(replay_bodies(t,d,i,x,y,z) <==> bodies(t,i,x,y,z));
+    if bodies(t,i,x,y,z) {
+        let w=build(x,y,z);
+        from_crt(t.source.0@,m,n,t,i,construct::word_table(w),w,x,y,z,w[13].value);
+    }
+    assert forall |w:Seq<Word>,s:Seq<int>,r:u64| #[trigger] crt_pair(t,i,s,w,x,y,z,r)
+        implies replay(d,x,y,z)==Some(w) && s==replay_table(d,w) && r==w[13].value by {
+        from_crt(t.source.0@,m,n,t,i,s,w,x,y,z,r);
+    }
+    d
 }
 }

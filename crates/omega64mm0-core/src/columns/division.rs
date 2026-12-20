@@ -663,6 +663,8 @@ proof fn read_bit(t:Expected,d:Seq<Definition>,a:Seq<App>,j:usize,rest:Seq<usize
         spells(a,t.names@,0,call_text(t,(if borrow {97int} else {89int})+k,
             logic_args(t,p,tail)),seq![j]+rest),
     ensures spells(a,t.names@,0,tail,rest),p==if borrow {flag_wire(k,true)} else {sum_wire(k)},
+        a[j as int].id==(if borrow {97int} else {89int})+k,
+        head(d,a[j as int].id as int)==Some(p as usize),
 {
     crate::conversion::formal_marker();
     let h=(if borrow {97int} else {89int})+k;
@@ -710,6 +712,19 @@ proof fn expected_choice(v:Request,k:int)
     }
 }
 
+// Recover the word from the actual application heads. A borrow
+// encodes a quotient bit with the opposite polarity to a sum.
+spec fn read_output(d:Seq<Definition>,a:Seq<App>,xs:Seq<usize>)->int
+    decreases xs.len(),
+{
+    if xs.len()==0 {0} else {
+        let h=a[xs[0] as int].id as int;
+        let slot=construct::read_slot(d,h);
+        let b=if h<97 {slot} else {1-slot};
+        b+2*read_output(d,a,xs.skip(1))
+    }
+}
+
 proof fn witness_scan(t:Expected,d:Seq<Definition>,a:Seq<App>,xs:Seq<usize>,
     v:Request,z:u64,k:int)
     requires tables(d),clean_names(t.names@),t.names@.len()>=129,
@@ -717,7 +732,7 @@ proof fn witness_scan(t:Expected,d:Seq<Definition>,a:Seq<App>,xs:Seq<usize>,
         derived(v),0<=k<=64,xs.len()+k==64,
         forall |p:int| 0<=p<xs.len() ==> #[trigger] xs[p]<a.len() && expand(d,a,0,xs[p] as int)==Some(0usize),
         spells(a,t.names@,0,bits(t,v,z,k),xs+seq![VAR]),
-    ensures high(z as int,k)==high(answer(v) as int,k),
+    ensures high(z as int,k)==high(answer(v) as int,k),high(z as int,k)==read_output(d,a,xs),
     decreases 64-k,
 {
     if k==64 {
@@ -735,6 +750,7 @@ proof fn witness_scan(t:Expected,d:Seq<Definition>,a:Seq<App>,xs:Seq<usize>,
             assert(xs.skip(1)[p]==xs[p+1]);
         }
         witness_scan(t,d,a,xs.skip(1),v,z,k+1);
+        assert(high(z as int,k)==digit(z as int,k)+2*high(z as int,k+1));
     }
 }
 
@@ -743,22 +759,38 @@ pub open spec fn pair(u:Expected,row:int,s:Seq<int>,v:Request,z:u64)->bool {
     &&& u.rows@[2*row].0@==call_text(u,2,bits(u,v,z,0))
 }
 
+spec fn checked_layout<'a>(target:Seq<u8>,mmb:Seq<u8>,n:usize)->Expected<'a> {
+    choose |t:Expected| t.source.0@==target && t.rows@.len()==n
+        && #[trigger] crate::file::accepted(mmb,t) && crate::file::expanded(t)
+        && crate::pairing(t.labels@)==Some(None)
+        && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@)
+}
+
+spec fn definitions(t:Expected)->Seq<Definition> {
+    choose |d:Seq<Definition>| #[trigger] complete_library(t,d)
+}
+
+// Only meaningful for a checked pair. The operands, guessed result,
+// labels and replay table are not parameters of this reading.
+pub closed spec fn checked_output(target:Seq<u8>,mmb:Seq<u8>,n:usize,row:int)->int {
+    let t=checked_layout(target,mmb,n);
+    witness_value(t,definitions(t),2*row)
+}
+
 proof fn open_sound(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<int>)
     -> (data:(Expected,Seq<Definition>))
     requires crate::checked(target,mmb,n),u.source.0@==target,
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),0<=row,sound(u,2*row+1,s),
-    ensures n==u.rows@.len(),same_names(data.0,u),clean_names(data.0.names@),
+    ensures data.0==checked_layout(target,mmb,n),data.1==definitions(data.0),
+        n==u.rows@.len(),same_names(data.0,u),clean_names(data.0.names@),
         data.0.names@.len()>=129,data.0.rows@.len()==n,
         data.0.rows@[2*row].0@==u.rows@[2*row].0@,
         tables(data.1),complete_library(data.0,data.1),
         forall |j:int| 0<=j<20 ==> #[trigger] correct(s,j),
 {
     let k=2*row;
-    let t=choose |t:Expected| t.source.0@==target && t.rows@.len()==n
-        && #[trigger] crate::file::accepted(mmb,t) && crate::file::expanded(t)
-        && crate::pairing(t.labels@)==Some(None)
-        && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@);
+    let t=checked_layout(target,mmb,n);
     crate::file::accepted_source(mmb,t);
     crate::text::checked_layout(t);
     crate::text::same_text(t,u);
@@ -768,17 +800,22 @@ proof fn open_sound(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<
         && crate::reference::spelling(v);
     same_tables(t,reference);
     crate::file::inspect_expansion(t);
-    let d=choose |d:Seq<Definition>| #[trigger] complete_library(t,d);
+    let d=definitions(t);
     tables_from_text(t,d);
     from_sound(t,d,mmb,u,k+1,s);
     (t,d)
+}
+
+spec fn witness_value(t:Expected,d:Seq<Definition>,k:int)->int {
+    let (a,h,e)=choose |a:Seq<App>,h:usize,e:usize| #[trigger] conclusion_at(t,d,k,a,h,e);
+    read_output(d,a,a[e as int].args@)
 }
 
 proof fn close_witness(t:Expected,d:Seq<Definition>,u:Expected,k:int,v:Request,z:u64)
     requires derived(v),same_names(t,u),clean_names(t.names@),t.names@.len()>=129,
         tables(d),complete_library(t,d),0<=k<t.rows@.len(),k<u.rows@.len(),
         t.rows@[k].0@==u.rows@[k].0@,u.rows@[k].0@==call_text(u,2,bits(u,v,z,0)),
-    ensures z==answer(v),
+    ensures z==answer(v),z==witness_value(t,d,k),
 {
     same_bits(t,u,v,z,0);
     assert(t.names@[2].0@==u.names@[2].0@);
@@ -797,7 +834,7 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
     requires crate::checked(target,mmb,n),u.source.0@==target,
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),pair(u,row,s,v,z),
-    ensures n==u.rows@.len(),z==answer(v),outcome(v),
+    ensures n==u.rows@.len(),z==answer(v),outcome(v),z==checked_output(target,mmb,n,row),
 {
     let (t,d)=open_sound(target,mmb,n,u,row,s);
     division(v,s);
@@ -948,6 +985,7 @@ pub proof fn from_clock(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),clock_pair(u,row,s,c,z),
     ensures n==u.rows@.len(),c.y>0,1<=z<=c.y,z<=92,z==ticks(c.x,c.y),z==c.rounds.len(),
+        z==checked_output(target,mmb,n,row),
         forall |i:int| 0<=i<c.rounds.len() ==> #[trigger] transition(c,i),
 {
     let (t,d)=open_sound(target,mmb,n,u,row,s);
