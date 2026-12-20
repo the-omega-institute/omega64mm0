@@ -138,6 +138,42 @@ proof fn prove_slots(w:Seq<Word>,x:u64,y:u64,z:u64)
     }
 }
 
+proof fn joined_values(w:Seq<Word>,x:u64,y:u64,z:u64)
+    requires x<3,y<4,z<5,w==build(x,y,z),
+        forall |i:int| 0<=i<14 ==> result(#[trigger] w[i]),
+    ensures residues(w[13].value as int,x,y,z),w[3].left==w[13].value,
+        w[6].value==w[13].value,w[9].value==w[13].value,
+        w[4].value==w[5].left,w[5].value==w[6].left,
+        w[7].value==w[8].left,w[8].value==w[9].left,
+        w[10].value==w[11].left,w[11].value==w[12].left,w[12].value==w[13].left,
+{
+    crt_formula(x,y,z);
+    let t=(40*x+45*y+36*z)%60;
+    assert(t==3*(t/3)+x && t==4*(t/4)+y && t==5*(t/5)+z);
+    assert(w[4].value==2*(t/3) && w[5].value==3*(t/3));
+    assert(w[7].value==2*(t/4) && w[8].value==4*(t/4));
+    assert(w[10].value==2*(t/5) && w[11].value==4*(t/5) && w[12].value==5*(t/5));
+    assert(w[6].value==t && w[9].value==t && w[13].value==t);
+}
+
+proof fn connect_slots(w:Seq<Word>,s:Seq<int>,x:u64,y:u64,z:u64)
+    requires x<3,y<4,z<5,w==build(x,y,z),w.len()==14,
+        forall |i:int| 0<=i<14 ==> ({
+            let a=#[trigger] w[i];
+            &&& uses(a,s) && result(a)
+            &&& a.sub==(i<4) && a.flags[64]==if i<4 {1int} else {0int}
+        }),
+        forall |id:int| 0<=id<20 && #[trigger] s[id]>=0 ==>
+            exists |i:int| 0<=i<14 && visits(#[trigger] w[i],id),
+    ensures crt_wire(w,x,y,z,s),residues(w[13].value as int,x,y,z),
+{
+    joined_values(w,x,y,z);
+}
+
+proof fn length(x:u64,y:u64,z:u64)
+    ensures build(x,y,z).len()==14,
+{}
+
 pub proof fn construct_path(x:u64,y:u64,z:u64)
     requires x<3,y<4,z<5,
     ensures ({
@@ -147,15 +183,11 @@ pub proof fn construct_path(x:u64,y:u64,z:u64)
         &&& forall |i:int| 0<=i<14 ==> result(#[trigger] w[i])
     }),
 {
+    hide(build);
+    length(x,y,z);
     let w=build(x,y,z);
     prove_slots(w,x,y,z);
-    crt_formula(x,y,z);
-    let t=(40*x+45*y+36*z)%60;
-    assert(t==3*(t/3)+x && t==4*(t/4)+y && t==5*(t/5)+z);
-    assert(w[4].value==2*(t/3) && w[5].value==3*(t/3));
-    assert(w[7].value==2*(t/4) && w[8].value==4*(t/4));
-    assert(w[10].value==2*(t/5) && w[11].value==4*(t/5) && w[12].value==5*(t/5));
-    assert(w[6].value==t && w[9].value==t && w[13].value==t);
+    connect_slots(w,construct::word_table(w),x,y,z);
 }
 
 proof fn recover(w:Seq<Word>,x:u64,y:u64,z:u64,s:Seq<int>)
@@ -392,6 +424,7 @@ pub proof fn replay_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64,z:u64)
     requires fixed_library(t,d),
     ensures replay(d,x,y,z)==if x<3 && y<4 && z<5 {Some(build(x,y,z))} else {None},
 {
+    hide(build);
     reveal(replay);
     compare(t,d,x,3);
     compare(t,d,y,4);
@@ -413,6 +446,7 @@ pub proof fn replay_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64,z:u64)
         }
         construct_path(x,y,z);
         crt_words(w,x,y,z,construct::word_table(w));
+        crt_unique(w[13].value as int,h,x,y,z);
         assert(w[4].left==p.qa && w[7].left==p.qb && w[10].left==p.qc);
         assert(w[3].left==p.a);
         let r=replay(d,x,y,z);
