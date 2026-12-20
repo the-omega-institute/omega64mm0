@@ -497,6 +497,7 @@ impl State {
                 Some(e)=>executes(*old(self),old(p).0@,thm,defs@,*final(self),e,*old(fuel)-*final(fuel))
             },
     ))]
+    #[inline(always)]
     pub fn step(
         &mut self,
         p: &mut Cursor,
@@ -702,6 +703,7 @@ impl State {
             r.is_ok() ==> *final(fuel)+extra(*old(self),op,defs@)==*old(fuel),
             r.is_ok() ==> changed(*old(self),*final(self),op,n,thm,defs@),
     ))]
+    #[inline(always)]
     fn change(
         &mut self,
         op: usize,
