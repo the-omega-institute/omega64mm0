@@ -35,6 +35,80 @@ pub open spec fn slots(s: State) -> nat {
     s.arena@.len() + s.stack@.len() + s.heap@.len()
 }
 
+pub open spec fn arguments_len(a: Seq<App>) -> nat
+    decreases a.len(),
+{
+    if a.len()==0 {0} else {arguments_len(a.drop_last()) + a.last().args@.len()}
+}
+
+pub use counting::expr_count;
+
+// Each stored reference consumes one Expr. Expanding a conversion produces
+// obligations, which cannot become arguments of an application.
+pub open spec fn retained(s: State) -> nat {
+    arguments_len(s.arena@) + expr_count(s.stack@)
+}
+
+pub open spec fn tags(b:Seq<u8>) -> int {
+    crate::unify::commands(b,b.len() as int)
+}
+
+pub mod counting {
+    use super::*;
+    pub open spec fn expr_count(z: Seq<Entry>) -> nat
+        decreases z.len(),
+    {
+        if z.len()==0 {0} else {
+            expr_count(z.drop_last()) + if matches!(z.last(),Expr(_)) {1nat} else {0nat}
+        }
+    }
+    pub(super) broadcast proof fn expr_push(z:Seq<Entry>,e:Entry)
+        ensures #[trigger] expr_count(z.push(e))==expr_count(z)+(if matches!(e,Expr(_)) {1nat} else {0nat}),
+    {
+        assert(ext_equal(z.push(e).drop_last(),z));
+    }
+}
+
+broadcast use counting::expr_push;
+
+spec fn is_expr(e:Entry)->bool {
+    matches!(e,Expr(_))
+}
+
+proof fn expr_suffix(z:Seq<Entry>, base:int)
+    requires 0<=base<=z.len(),
+        forall |i:int| base<=i<z.len() ==> is_expr(#[trigger] z[i]),
+    ensures expr_count(z)==expr_count(z.take(base))+z.len()-base,
+    decreases z.len()-base,
+{
+    if base==z.len() {
+        assert(ext_equal(z,z.take(base)));
+    } else {
+        assert(is_expr(z[z.len()-1]));
+        let rest=z.drop_last();
+        assert forall |i:int| base<=i<rest.len() implies is_expr(#[trigger] rest[i]) by {
+            assert(rest[i]==z[i]);
+        }
+        expr_suffix(rest,base);
+        assert(ext_equal(rest.take(base),z.take(base)));
+    }
+}
+
+proof fn empty_args(a:Seq<App>)
+    requires forall |i:int| 0<=i<a.len() ==> (#[trigger] a[i]).args@.len()==0,
+    ensures arguments_len(a)==0,
+    decreases a.len(),
+{
+    if a.len()>0 {
+        assert(a[a.len()-1].args@.len()==0);
+        assert forall |i:int| 0<=i<a.drop_last().len()
+            implies (#[trigger] a.drop_last()[i]).args@.len()==0 by {
+            assert(a.drop_last()[i]==a[i]);
+        }
+        empty_args(a.drop_last());
+    }
+}
+
 pub open spec fn bounded_args(s: State) -> bool {
     forall |i:int| 0<=i<s.arena@.len() ==> (#[trigger] s.arena@[i]).args@.len()<=64
 }
@@ -63,7 +137,8 @@ pub open spec fn applied(s: State, t: State, term: usize, prior: usize, save: bo
 impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_err() ==> *final(self)==*old(self),
-            r.is_ok() ==> slots(*final(self))<=128 && bounded_args(*final(self)),
+            r.is_ok() ==> slots(*final(self))<=128 && bounded_args(*final(self))
+                && retained(*final(self))==0,
             r.is_ok() ==> fresh(*old(self)) &&
             initial(*final(self),if thm {0int} else {arity(prior)}),
     ))]
@@ -93,11 +168,14 @@ impl State {
             self.heap.push(Expr(v));
             v += 1;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! { empty_args(self.arena@); }
         Ok(())
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> applied(*old(self),*final(self),term,prior,save),
+        ensures r.is_ok() ==> applied(*old(self),*final(self),term,prior,save)
+                && retained(*final(self))==retained(*old(self))+1,
             r.is_err() ==> final(self).arena@==old(self).arena@
                 && final(self).stack@==old(self).stack@ && final(self).heap@==old(self).heap@
                 && final(self).hyp==old(self).hyp,
@@ -110,6 +188,14 @@ impl State {
         save: bool,
     ) -> Check<()> {
         let base = arguments(&self.arena, &self.stack, term, prior, &mut args)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let z=self.stack@;
+            assert forall |i:int| base<=i<z.len() implies is_expr(#[trigger] z[i]) by {
+                assert(z[i]==Expr(args@[i-base]));
+            }
+            expr_suffix(z,base as int);
+        }
         self.stack.truncate(base);
         let e = Expr(self.arena.len());
         self.stack.push(e);
@@ -120,6 +206,8 @@ impl State {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(self.arena@.take(old(self).arena@.len() as int),old(self).arena@));
+            assert(ext_equal(self.arena@.drop_last(),old(self).arena@));
+            assert(ext_equal(self.stack@.drop_last(),old(self).stack@.take(base as int)));
         }
         Ok(())
     }
@@ -168,6 +256,9 @@ impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
             fresh(*old(self)) ==> slots(*final(self))<=CAP+63 && bounded_args(*final(self)),
+            fresh(*old(self)) ==> retained(*final(self))+*final(fuel)<=*old(fuel)
+                && retained(*final(self))<=input.0@.len()
+                && retained(*final(self))<=tags(input.0@),
             r.is_ok() ==> slots(*final(self))<=CAP,
             r.is_err() ==> final(projections)@==old(projections)@,
             r.is_ok() ==> *final(fuel) + 2
@@ -188,6 +279,8 @@ impl State {
         fuel: &mut usize,
         work: &mut [usize],
     ) -> Check<(usize, usize)> {
+        #[cfg(verus_keep_ghost)]
+        proof! {crate::unify::nonnegative(input.0@,input.0@.len() as int);}
         let id = defs.len();
         let vars = if thm {
             0
@@ -199,7 +292,7 @@ impl State {
         }
         let mut j = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant j<=params.len(),
+            invariant j<=params.len(), tags(input.0@)>=0,
                 forall |k:int| 0<=k<j ==> #[trigger] params@[k]==k,
             decreases params.len()-j,
         ))]
@@ -407,6 +500,9 @@ impl State {
                 && paid(input.0@,thm,defs@,*final(self),r.unwrap(),*old(fuel)-*final(fuel))
                 && finished(*final(self),thm,r.unwrap()),
             fresh(*old(self)) ==> slots(*final(self))<=CAP+63 && bounded_args(*final(self)),
+            fresh(*old(self)) ==> retained(*final(self))+*final(fuel)<=*old(fuel)
+                && retained(*final(self))<=input.0@.len()
+                && retained(*final(self))<=tags(input.0@),
             r.is_ok() ==> slots(*final(self))<=CAP,
     ))]
     pub fn execute(
@@ -417,6 +513,8 @@ impl State {
         fuel: &mut usize,
         work: &mut [usize],
     ) -> Check<usize> {
+        #[cfg(verus_keep_ghost)]
+        proof! {crate::unify::nonnegative(input.0@,input.0@.len() as int);}
         self.begin(defs.len(), thm)?;
         #[cfg(verus_keep_ghost)]
         proof! {crate::unify::slot_limit();}
@@ -424,11 +522,16 @@ impl State {
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant *fuel<=*old(fuel), fresh(*old(self)),
                 slots(*self)<=CAP+63, bounded_args(*self),
+                retained(*self)+*fuel<=*old(fuel),
+                retained(*self)+p.0@.len()<=input.0@.len(),
+                retained(*self)+tags(p.0@)<=tags(input.0@),
                 forall |z:State,e:usize,c:int| #[trigger] executes(*self,p.0@,thm,defs@,z,e,c)
                     ==> paid(input.0@,thm,defs@,z,e,c+*old(fuel)-*fuel),
             decreases *fuel,
         ))]
         loop {
+            #[cfg(verus_keep_ghost)]
+            proof! {crate::unify::nonnegative(p.0@,p.0@.len() as int);}
             if let Some(e) = self.step(&mut p, defs, thm, fuel, work)? {
                 #[cfg(verus_keep_ghost)]
                 proof! { assert(paid(input.0@,thm,defs@,*self,e,*old(fuel)-*fuel)); }
@@ -486,6 +589,11 @@ impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
             slots(*old(self))<=CAP+63 ==> slots(*final(self))<=CAP+63,
+            retained(*final(self))+*final(fuel)<=retained(*old(self))+*old(fuel),
+            retained(*final(self))<=retained(*old(self))+1,
+            r.is_ok() ==> tags(old(p).0@)==1+tags(final(p).0@),
+            retained(*final(self))+final(p).0@.len()<=retained(*old(self))+old(p).0@.len(),
+            r.is_err() ==> retained(*final(self))<=retained(*old(self)),
             bounded_args(*old(self)) ==> bounded_args(*final(self)),
             r.is_ok() && r.unwrap().is_some() ==> slots(*final(self))<=CAP,
             r.is_ok() ==> *final(fuel)+price(*old(self),old(p).0@,defs@)==*old(fuel),
@@ -632,6 +740,7 @@ impl State {
             && final(self).stack@==old(self).stack@.drop_last()
             && r.unwrap()==old(self).stack@.last(),
             slots(*final(self))<=slots(*old(self)),
+            expr_count(final(self).stack@)<=expr_count(old(self).stack@),
             final(self).arena@==old(self).arena@,final(self).heap@==old(self).heap@,
             final(self).hyp==old(self).hyp,
     ))]
@@ -652,6 +761,7 @@ impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> paired(old(self).arena@,x,y,old(self).stack@,final(self).stack@),
             slots(*final(self))<=slots(*old(self))+64,
+            expr_count(final(self).stack@)==expr_count(old(self).stack@),
             final(self).arena@==old(self).arena@,final(self).heap@==old(self).heap@,
             final(self).hyp==old(self).hyp,
     ))]
@@ -673,6 +783,7 @@ impl State {
                 self.arena@[x as int]==*a, self.arena@[y as int]==*b,
                 a.id!=usize::MAX, a.id==b.id,
                 self.stack@.len()==old(self).stack@.len()+n-k,
+                expr_count(self.stack@)==expr_count(old(self).stack@),
                 self.stack@.take(old(self).stack@.len() as int)==old(self).stack@,
                 forall |j:int| k<=j<n ==> #[trigger] self.stack@[old(self).stack@.len()+n-1-j]
                     ==Need(a.args@[j],b.args@[j]),
@@ -699,6 +810,7 @@ impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
             slots(*final(self))<=slots(*old(self))+63,
+            expr_count(final(self).stack@)<=expr_count(old(self).stack@)+(if r.is_ok() {1int} else {0int}),
             final(self).arena@==old(self).arena@,
             r.is_ok() ==> *final(fuel)+extra(*old(self),op,defs@)==*old(fuel),
             r.is_ok() ==> changed(*old(self),*final(self),op,n,thm,defs@),

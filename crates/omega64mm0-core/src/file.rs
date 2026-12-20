@@ -770,6 +770,8 @@ impl<'a, 't> Scan<'a, 't> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).defs.len()<=nt,old(self).proj.len()<=nt,
         ensures *final(fuel)<=*old(fuel),
+            machine::retained(*final(st))+*final(fuel)
+                <=machine::retained(*old(st))+*old(fuel),
             final(self).defs.len()<=nt,final(self).proj.len()<=nt,
             r.is_ok() ==> i<total &&
               (forall |left:usize| #[trigger] remainder(*final(self),(i+1) as usize,nt,total,*final(fuel),left)
@@ -944,6 +946,7 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant i<=total,scan.defs.len()<=nt,scan.proj.len()<=nt,
             fuel<=64*bytes.len(),
+            machine::retained(st)+fuel<=64*bytes.len(),
             forall |left:usize| #[trigger] remainder(scan,i,nt,total,fuel,left)
                 ==> settled(bytes@,target,left),
         decreases total-i,
