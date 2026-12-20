@@ -144,6 +144,7 @@ spec fn pending(a: Seq<App>, b: Seq<u8>, work: Seq<usize>, s: Ends, used: int) -
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires heap <= next <= old(work).len(),
     ensures r.is_ok() ==> heap <= r.unwrap() <= final(work).len()
+        && final(work).len() == old(work).len()
         && final(work)@.take(heap as int) == old(work)@.take(heap as int)
         && final(work)@.skip(r.unwrap() as int) == args@ + old(work)@.skip(next as int),
 ))]

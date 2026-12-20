@@ -136,9 +136,74 @@ pub(crate) fn variable(b: &mut Cursor, i: usize, vars: usize) -> Check<()> {
     }
 }
 
+// A non-final prefix includes the space after its last token. The proof
+// can be reused with any nonempty pending suffix, including a closing ')'.
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn prefix_ok(a: Seq<App>, names: Seq<Cursor>, vars: usize,
+    bytes: Seq<u8>, todo: Seq<usize>, pending: Seq<usize>) -> bool {
+    forall |tail:Seq<usize>, r:Seq<u8>| tail.len()>0 &&
+        #[trigger] spells(a,names,vars,r,pending+tail)
+        ==> spells(a,names,vars,bytes+r,todo+tail)
+}
+
+proof fn prefix_step(a:Seq<App>, names:Seq<Cursor>, vars:usize,
+    b:Seq<u8>, before:Seq<usize>, rest:Seq<u8>, after:Seq<usize>, k:int)
+    requires token(a,names,vars,b,before,rest,after), 0<k<before.len(),
+    ensures after.len()>=k, after.skip(after.len()-k)==before.skip(before.len()-k),
+        prefix_ok(a,names,vars,b.take(b.len()-rest.len()),
+            before.take(before.len()-k),after.take(after.len()-k)),
+{
+    let x=before.take(before.len()-k);
+    let y=after.take(after.len()-k);
+    let data=b.take(b.len()-rest.len());
+    let suffix=before.skip(before.len()-k);
+    let more=before.skip(1);
+    assert(ext_equal(more,x.skip(1)+suffix));
+    let i=before[0];
+    if i==VAR || a[i as int].id==VAR || a[i as int].args@.len()==0 {
+        assert(after==more);
+        assert(ext_equal(y,x.skip(1)));
+    } else {
+        let args=a[i as int].args@;
+        assert(after==args+seq![VAR]+more);
+        assert(ext_equal(y,args+seq![VAR]+x.skip(1)));
+    }
+    assert(ext_equal(after.skip(after.len()-k),suffix));
+    assert(after.len()>=k);
+    assert forall |tail:Seq<usize>, r:Seq<u8>| tail.len()>0 &&
+        #[trigger] spells(a,names,vars,r,y+tail)
+        implies spells(a,names,vars,data+r,x+tail) by {
+        assert(ext_equal((x+tail).skip(1),x.skip(1)+tail));
+        assert((x+tail)[0]==i);
+        if y==x.skip(1) {assert(ext_equal(y+tail,(x+tail).skip(1)));}
+        if i==VAR {
+            assert(ext_equal(data+r,seq![41u8]+(seq![32u8]+r)));
+        } else if a[i as int].id==VAR {
+            assert(ext_equal(data+r,spelling(i,vars)+(seq![32u8]+r)));
+        } else {
+            let entry=a[i as int];
+            let name=names[entry.id as int].0@;
+            if entry.args@.len()==0 {
+                assert(ext_equal(data+r,name+(seq![32u8]+r)));
+            } else {
+                assert(ext_equal(data+r,(seq![40u8,32u8]+name)+(seq![32u8]+r)));
+                assert(ext_equal(y+tail,entry.args@+seq![VAR]+(x+tail).skip(1)));
+            }
+        }
+        join(a,names,vars,data+r,x+tail,r,y+tail);
+    }
+}
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires first<old(work).len(),
     ensures r.is_ok() ==> r.unwrap()<=final(work).len() && final(b).0@.len()<old(b).0@.len()
+        && r.unwrap()<=first+1
+        && final(work).len()==old(work).len()
+        && old(b).0@.skip(old(b).0@.len()-final(b).0@.len())==final(b).0@
+        && token(a@,names@,vars,old(b).0@,old(work)@.skip(first as int),
+            final(b).0@,final(work)@.skip(r.unwrap() as int))
         && (spells(a@,names@,vars,final(b).0@,final(work)@.skip(r.unwrap() as int))
             ==> spells(a@,names@,vars,old(b).0@,old(work)@.skip(first as int))),
 ))]
@@ -221,8 +286,122 @@ fn step(
             }
         }
         join(a@,names@,vars,old(b).0@,todo,b.0@,tail);
+        assert(ext_equal(old(b).0@.skip(old(b).0@.len()-b.0@.len()),b.0@));
     }
     Ok(next)
+}
+
+// Expand the first occurrence normally. Each subsequent sibling has the
+// same spelling and more stack space. Include its trailing separator.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires start+1<old(work).len(),
+    ensures r.is_ok() ==> r.unwrap()<final(work).len() && final(b).0@.len()<old(b).0@.len()
+        && (spells(a@,names@,vars,final(b).0@,final(work)@.skip(r.unwrap() as int))
+            ==> spells(a@,names@,vars,old(b).0@,old(work)@.skip(start as int))),
+))]
+fn siblings(
+    a: &[App],
+    names: &[Cursor],
+    vars: usize,
+    b: &mut Cursor,
+    work: &mut [usize],
+    start: usize,
+) -> Check<usize> {
+    let root = work[start];
+    let mut source = *b;
+    let mut first = start;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(work@.subrange(start as int,start+1),seq![root]));
+        assert(ext_equal(source.0@.take(0),seq![]));
+        assert(ext_equal(source.0@.skip(0),b.0@));
+        assert forall |t:Seq<usize>, r:Seq<u8>| t.len()>0 &&
+            #[trigger] spells(a@,names@,vars,r,seq![root]+t)
+            implies spells(a@,names@,vars,seq![]+r,seq![root]+t) by {
+                assert(ext_equal(seq![]+r,r));
+            }
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant first<=start+1<work.len(),work.len()==old(work).len(),
+            source.0@==old(b).0@,root==old(work)@[start as int],
+            work@.skip(start+1)==old(work)@.skip(start+1),
+            b.0.len()<=source.0.len(),first>start ==> b.0.len()<source.0.len(),
+            source.0@.skip(source.0@.len()-b.0@.len())==b.0@,
+            prefix_ok(a@,names@,vars,source.0@.take(source.0@.len()-b.0@.len()),
+                seq![root],work@.subrange(first as int,start+1)),
+        decreases b.0.len(),
+    ))]
+    while first <= start {
+        #[cfg(verus_keep_ghost)]
+        proof_decl! {
+            let ghost p=first as int;
+            let ghost pre=work@;
+            let ghost bytes=b.0@;
+        }
+        first = step(a, names, vars, b, work, first)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let n=first as int;
+            let end=start+1;
+            let left=pre.skip(p);
+            let right=work@.skip(n);
+            let k=pre.len()-end;
+            prefix_step(a@,names@,vars,bytes,left,b.0@,right,k);
+            assert(ext_equal(left.skip(left.len()-k),pre.skip(end)));
+            assert(ext_equal(right.skip(right.len()-k),work@.skip(end)));
+            let x=pre.subrange(p,end);
+            let y=work@.subrange(n,end);
+            assert(ext_equal(x,left.take(left.len()-k)));
+            assert(ext_equal(y,right.take(right.len()-k)));
+            let l=source.0@.take(source.0@.len()-bytes.len());
+            let m=bytes.take(bytes.len()-b.0@.len());
+            assert(ext_equal(bytes,m+b.0@));
+            assert(ext_equal(source.0@.skip(source.0@.len()-b.0@.len()),b.0@));
+            assert(ext_equal(source.0@.take(source.0@.len()-b.0@.len()),l+m));
+            assert forall |t:Seq<usize>, r:Seq<u8>| t.len()>0 &&
+                #[trigger] spells(a@,names@,vars,r,y+t)
+                implies spells(a@,names@,vars,(l+m)+r,seq![root]+t) by {
+                    assert(spells(a@,names@,vars,m+r,x+t));
+                    assert(spells(a@,names@,vars,l+(m+r),seq![root]+t));
+                    assert(ext_equal((l+m)+r,l+(m+r)));
+                }
+        }
+    }
+    let word = source.take(source.0.len() - b.0.len())?;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(ext_equal(work@.subrange(first as int,start+1),seq![]));
+        let tail=work@.skip(first as int);
+        assert(ext_equal(seq![]+tail,tail));
+        assert(ext_equal(seq![root]+tail,old(work)@.skip(start as int)));
+        assert(ext_equal(word@+b.0@,old(b).0@));
+        if spells(a@,names@,vars,b.0@,tail) {
+            assert(spells(a@,names@,vars,b.0@,seq![]+tail));
+            assert(spells(a@,names@,vars,word@+b.0@,seq![root]+tail));
+        }
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant first<work.len(),b.0.len()<old(b).0.len(),
+            prefix_ok(a@,names@,vars,word@,seq![root],seq![]),
+            spells(a@,names@,vars,b.0@,work@.skip(first as int))
+                ==> spells(a@,names@,vars,old(b).0@,old(work)@.skip(start as int)),
+        decreases work.len()-first,
+    ))]
+    while first + 1 < work.len() && work[first] == root {
+        eat(b, word)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let tail=work@.skip(first+1);
+            assert(ext_equal(seq![]+tail,tail));
+            assert(ext_equal(seq![root]+tail,work@.skip(first as int)));
+            if spells(a@,names@,vars,b.0@,tail) {
+                assert(spells(a@,names@,vars,b.0@,seq![]+tail));
+                assert(spells(a@,names@,vars,word@+b.0@,seq![root]+tail));
+            }
+        }
+        first += 1;
+    }
+    Ok(first)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
@@ -254,7 +433,11 @@ pub fn matches(
         decreases b.0.len(),
     ))]
     while first < work.len() {
-        first = step(a, names, vars, &mut b, work, first)?;
+        if work.len() - first >= 3 && work[first] != VAR && work[first] == work[first + 1] {
+            first = siblings(a, names, vars, &mut b, work, first)?;
+        } else {
+            first = step(a, names, vars, &mut b, work, first)?;
+        }
     }
     if !b.0.is_empty() {
         return Err(MATCH);

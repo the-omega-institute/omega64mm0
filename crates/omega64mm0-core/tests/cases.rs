@@ -186,6 +186,30 @@ fn prefix_text_must_match_order_and_every_byte() {
 }
 
 #[test]
+fn repeated_arguments_preserve_spelling_and_limits() {
+    let names = [Cursor(b"pair"), Cursor(b"row")];
+    let arena = [
+        App { id: VAR, args: vec![] },
+        App { id: VAR, args: vec![] },
+        App { id: 0, args: vec![0, 1] },
+        App { id: 0, args: vec![1, 0] },
+        App { id: 1, args: vec![2, 2, 2, 3] },
+    ];
+    let valid = b"( row ( pair f t ) ( pair f t ) ( pair f t ) ( pair t f ) )";
+    let check = |s: &[u8], capacity| {
+        omega64mm0_core::text::matches(&arena, 4, Cursor(s), &names, 2, &mut vec![0; capacity])
+    };
+    assert_eq!(check(valid, 7), Ok(()));
+    assert_eq!(check(valid, 6), Err(LIMIT));
+    for i in 0..valid.len() {
+        let mut changed = *valid;
+        changed[i] ^= 1;
+        assert_eq!(check(&changed, 7), Err(MATCH), "byte {i}");
+        assert_eq!(check(&valid[..i], 7), Err(MATCH), "truncated at {i}");
+    }
+}
+
+#[test]
 fn normal_forms_are_independent_of_conversion_premises() {
     // A reflexive conversion can also start from a board of bad bits.
     // The fixed-hypothesis match and the ground check both reject it.
