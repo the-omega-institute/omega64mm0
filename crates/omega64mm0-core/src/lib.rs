@@ -31,7 +31,7 @@ const PROOF_LIMIT: usize = 33554432;
     ensures
         r.is_err() ==> forall |j:int| 0<=j<old(src).0.len() ==> old(src).0@[j]!=delimiter,
         r.is_ok() ==> {
-            let n=r.unwrap()@.len();
+            let n=r.unwrap()@.len() as int;
             &&& final(src).0.len()+n+1==old(src).0.len()
             &&& r.unwrap()@==old(src).0@.take(n)
             &&& old(src).0@[n]==delimiter
