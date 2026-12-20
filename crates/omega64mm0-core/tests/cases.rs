@@ -1183,6 +1183,23 @@ fn genesis_reference_checks_each_body_and_its_source() {
         );
         assert_eq!(check(with_label, &proof), expected, "{name}");
     }
+    // A consistent rename of a sum and both callers still selects the
+    // same bit. Reject it at the reference table, before reading the file.
+    for k in 0..8 {
+        let mut renamed = names.clone();
+        let mut calls = bodies.clone();
+        let name = format!("sum{k:03b}");
+        let add = terms.bodies[110 + k].replace(&name, "alt000");
+        let sub = terms.bodies[118 + k].replace(&name, "alt000");
+        renamed[89 + k] = Cursor(b"alt000");
+        calls[110 + k] = Cursor(add.as_bytes());
+        calls[118 + k] = Cursor(sub.as_bytes());
+        assert_eq!(
+            check(Expected { names: &renamed, bodies: &calls, ..t }, &proof),
+            Err("ARITHMETIC_TABLE_MISMATCH"),
+            "name {name}"
+        );
+    }
     for id in (5..89).chain(113..129) {
         let mut renamed = names.clone();
         renamed[id] = Cursor(b"alt000");

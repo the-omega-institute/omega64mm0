@@ -14,6 +14,10 @@ const MISMATCH: &str = "ARITHMETIC_TABLE_MISMATCH";
 
 #[cfg(verus_keep_ghost)]
 verus! {
+pub open spec fn sum_name(k:int)->Seq<u8> {
+    seq![115u8,117u8,109u8]+seq![(48+k/4) as u8,(48+(k/2)%2) as u8,(48+k%2) as u8]
+}
+
 pub open spec fn operation_name(k:int,sub:bool)->Seq<u8> {
     let family=if sub {seq![115u8,117u8,98u8]} else {seq![97u8,100u8,100u8]};
     family+seq![(48+k/4) as u8,(48+(k/2)%2) as u8,(48+k%2) as u8]
@@ -83,6 +87,9 @@ pub open spec fn spelling(t:Expected)->bool {
     &&& forall |id:int| 5<=id<17 ==> #[trigger] logic_row(t,id)
     &&& t.names@.len()>=129
     &&& forall |i:int| 0<=i<8 ==> ({
+        &&& (#[trigger] t.names@[89+i]).0@==sum_name(i)
+    })
+    &&& forall |i:int| 0<=i<8 ==> ({
         &&& (#[trigger] t.names@[113+i]).0@==operation_name(i,false)
         &&& t.names@[121+i].0@==operation_name(i,true)
     })
@@ -91,6 +98,15 @@ pub open spec fn spelling(t:Expected)->bool {
 pub open spec fn established(g:Seq<u8>)->bool {
     &&& g==crate::GENESIS@
     &&& exists |t:Expected| crate::text::canonical_text(t) && #[trigger] table_sources(t) && spelling(t)
+}
+
+pub proof fn selected_sum(t:Expected,k:int)
+    requires established(crate::GENESIS@),crate::text::canonical_text(t),0<=k<8,
+    ensures t.names@.len()>=129,t.names@[89+k].0@==sum_name(k),
+{
+    let u=choose |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u) && spelling(u);
+    crate::text::same_genesis(t,u);
+    assert(u.names@[89+k].0@==sum_name(k));
 }
 
 pub proof fn selected_name(t:Expected,k:int,sub:bool)
@@ -117,6 +133,7 @@ pub proof fn selected_logic(t:Expected,id:int)
 }
 
 spec fn row(t:Expected,k:int)->bool {
+    &&& t.names@[89+k].0@==sum_name(k)
     &&& t.names@[113+k].0@==operation_name(k,false)
     &&& t.names@[121+k].0@==operation_name(k,true)
     &&& t.bodies@[86+k].0@==table_text(t,sum_wire(k))
@@ -323,13 +340,15 @@ fn tables(t: Expected) -> Check<()> {
         let x = b'0' + (k / 4) as u8;
         let y = b'0' + ((k / 2) % 2) as u8;
         let i = b'0' + (k % 2) as u8;
-        if !crate::same(t.names[113 + k].0, &[b'a', b'd', b'd', x, y, i])
+        if !crate::same(t.names[89 + k].0, &[b's', b'u', b'm', x, y, i])
+            || !crate::same(t.names[113 + k].0, &[b'a', b'd', b'd', x, y, i])
             || !crate::same(t.names[121 + k].0, &[b's', b'u', b'b', x, y, i])
         {
             return Err(MISMATCH);
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            assert(ext_equal(t.names@[89+k].0@,sum_name(k as int)));
             assert(ext_equal(t.names@[113+k].0@,operation_name(k as int,false)));
             assert(ext_equal(t.names@[121+k].0@,operation_name(k as int,true)));
         }
@@ -359,6 +378,8 @@ fn tables(t: Expected) -> Check<()> {
     }
     #[cfg(verus_keep_ghost)]
     proof! {
+        assert forall |i:int| 0<=i<8 implies
+            (#[trigger] t.names@[89+i]).0@==sum_name(i) by {assert(row(t,i));}
         assert forall |i:int| 0<=i<8 implies ({
             &&& (#[trigger] t.names@[113+i]).0@==operation_name(i,false)
             &&& t.names@[121+i].0@==operation_name(i,true)
