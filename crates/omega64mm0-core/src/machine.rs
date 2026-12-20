@@ -131,6 +131,25 @@ pub open spec fn bounded_args(s: State) -> bool {
     forall |i:int| 0<=i<s.arena@.len() ==> (#[trigger] s.arena@[i]).args@.len()<=64
 }
 
+// Logical elements only. Vec capacity and allocator metadata are separate.
+pub open spec fn argument_space(s: State) -> bool {
+    arguments_len(s.arena@)<=64*(CAP+1)
+}
+
+proof fn sum_arguments(a:Seq<App>)
+    requires forall |i:int| 0<=i<a.len() ==> (#[trigger] a[i]).args@.len()<=64,
+    ensures arguments_len(a)<=64*a.len(),
+    decreases a.len(),
+{
+    if a.len()>0 {
+        assert forall |i:int| 0<=i<a.len()-1
+            implies (#[trigger] a.drop_last()[i]).args@.len()<=64 by {
+            assert(a.drop_last()[i]==a[i]);
+        }
+        sum_arguments(a.drop_last());
+    }
+}
+
 pub open spec fn initial(s: State, n: int) -> bool {
     &&& s.arena@.len()==n && s.heap@.len()==n
     &&& s.stack@.len()==0 && s.hyp.is_none()
@@ -156,6 +175,7 @@ impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_err() ==> *final(self)==*old(self),
             fresh(*old(self)) && thm ==> r.is_ok() && fresh(*final(self)),
+            fresh(*old(self)) && prior<usize::MAX ==> r.is_ok(),
             r.is_ok() ==> slots(*final(self))<=128 && bounded_args(*final(self))
                 && retained(*final(self))==0,
             r.is_ok() ==> fresh(*old(self)) &&
@@ -193,7 +213,8 @@ impl State {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> applied(*old(self),*final(self),term,prior,save)
+        ensures r.is_err() ==> r.unwrap_err()!="MMB stale reference",
+            r.is_ok() ==> applied(*old(self),*final(self),term,prior,save)
                 && retained(*final(self))==retained(*old(self))+1,
             r.is_err() ==> final(self).arena@==old(self).arena@
                 && final(self).stack@==old(self).stack@ && final(self).heap@==old(self).heap@
@@ -274,7 +295,8 @@ impl State {
     // Use the same final allocation for declaration unification and reduction.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
-            fresh(*old(self)) ==> slots(*final(self))<=CAP+63 && bounded_args(*final(self)),
+            fresh(*old(self)) ==> slots(*final(self))<=CAP+63 && bounded_args(*final(self))
+                && argument_space(*final(self)),
             fresh(*old(self)) ==> retained(*final(self))+*final(fuel)<=*old(fuel)
                 && retained(*final(self))<=input.0@.len()
                 && retained(*final(self))<=tags(input.0@),
@@ -381,6 +403,64 @@ pub open spec fn executes(s:State,b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:
         exists |next:State| #[trigger] transition(s,next,b,tail,thm,defs,None)
             && executes(next,tail,thm,defs,z,e,spent-price(s,b,defs))
     }
+}
+
+// Errors before stack operations. A bad encoding leaves the cursor intact,
+// whereas a decoded but unknown command has already advanced it.
+pub open spec fn unsupported(op:usize,n:usize)->bool {
+    op!=0 && op!=0x10 && op!=0x11 && op!=0x12
+        && (n!=0 || op<0x16 || op==0x1d || op>0x1f)
+}
+
+pub open spec fn dispatch_fault(s:State,b:Seq<u8>,fuel:usize)->Option<&'static str> {
+    if fuel==0 || slots(s)>CAP {Some(LIMIT)}
+    else if !crate::reader::canonical(b) {
+        if b.len()==0 || b.len()<1+crate::reader::width(b[0]) {
+            Some(crate::reader::BOUNDS)
+        } else {Some(CODE)}
+    } else if stale_ref(b,s.heap@.len()) {Some("MMB stale reference")}
+    else if unsupported((b[0]%64) as usize,crate::reader::operand(b) as usize) {Some(CODE)}
+    else {None}
+}
+
+pub open spec fn unread(s:State,b:Seq<u8>,fuel:usize)->Seq<u8> {
+    if fuel==0 || slots(s)>CAP || !crate::reader::canonical(b) {b}
+    else {b.skip(1+crate::reader::width(b[0]))}
+}
+
+pub open spec fn attempted(s:State,b:Seq<u8>,d:Seq<Cursor>,fuel:usize,
+    z:State,err:&'static str,left:usize)->bool {
+    let fault=dispatch_fault(s,b,fuel);
+    &&& z.arena@==s.arena@ && z.heap@==s.heap@ && z.hyp==s.hyp
+    &&& if fuel==0 || slots(s)>CAP {left==fuel} else {
+        &&& left<fuel
+        &&& fuel>left+1 ==> crate::reader::canonical(b) && b[0]%64==0x1b
+            && (exists |i:int| 3<=i<d.len() && fuel<=left+2+tags((#[trigger] d[i]).0@))
+    }
+    &&& err=="MMB stale reference" ==> fuel>0 && slots(s)<=CAP && stale_ref(b,s.heap@.len())
+    &&& fault.is_some() ==> err==fault.unwrap() && s==z
+        && (fuel==0 || slots(s)>CAP || left+1==fuel)
+}
+
+// Every successful prefix is charged at the same price as in executes.
+// The last attempted command may fail inside a definition, or before a read.
+pub open spec fn interrupted(s:State,b:Seq<u8>,thm:bool,d:Seq<Cursor>,fuel:usize,
+    z:State,err:&'static str,left:usize)->bool
+    decreases b.len(),
+{
+    attempted(s,b,d,fuel,z,err,left) || (crate::reader::canonical(b) && b[0]%64!=0 && {
+        let rest=b.skip(1+crate::reader::width(b[0]));
+        let charge=price(s,b,d);
+        &&& 0<charge<=fuel
+        &&& exists |t:State| #[trigger] transition(s,t,b,rest,thm,d,None)
+            && interrupted(t,rest,thm,d,(fuel-charge) as usize,z,err,left)
+    })
+}
+
+pub open spec fn rejected(b:Seq<u8>,thm:bool,d:Seq<Cursor>,fuel:usize,
+    z:State,err:&'static str,left:usize)->bool {
+    exists |s:State| initial(s,if thm {0int} else {arity(d.len() as usize)})
+        && #[trigger] interrupted(s,b,thm,d,fuel,z,err,left)
 }
 
 pub open spec fn checked(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize) -> bool {
@@ -621,6 +701,22 @@ pub(crate) proof fn body_ceiling(st:State,b:Seq<u8>,d:Seq<Cursor>,p:Seq<usize>,
     }
 }
 
+proof fn prepend_failure(s:State,t:State,b:Seq<u8>,rest:Seq<u8>,thm:bool,d:Seq<Cursor>,
+    fuel:usize,next:usize)
+    requires transition(s,t,b,rest,thm,d,None),next<fuel,next+price(s,b,d)==fuel,
+    ensures forall |z:State,err:&'static str,left:usize|
+        #[trigger] interrupted(t,rest,thm,d,next,z,err,left)
+        ==> interrupted(s,b,thm,d,fuel,z,err,left),
+{
+    assert(b[0]%64!=0);
+    assert forall |z:State,err:&'static str,left:usize|
+        #[trigger] interrupted(t,rest,thm,d,next,z,err,left)
+        implies interrupted(s,b,thm,d,fuel,z,err,left) by {
+        assert(exists |mid:State| #[trigger] transition(s,mid,b,rest,thm,d,None)
+            && interrupted(mid,rest,thm,d,next,z,err,left));
+    }
+}
+
 proof fn prepend(s:State,next:State,b:Seq<u8>,rest:Seq<u8>,thm:bool,defs:Seq<Cursor>)
     requires transition(s,next,b,rest,thm,defs,None),
     ensures forall |z:State,e:usize,c:int| #[trigger] executes(next,rest,thm,defs,z,e,c)
@@ -638,13 +734,17 @@ proof fn prepend(s:State,next:State,b:Seq<u8>,rest:Seq<u8>,thm:bool,defs:Seq<Cur
 impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
+            short_definitions(defs@) ==> *old(fuel)<=*final(fuel)+64*tags(input.0@)+1,
+            fresh(*old(self)) && (thm || defs.len()<usize::MAX) && r.is_err() ==>
+                rejected(input.0@,thm,defs@,*old(fuel),*final(self),r.unwrap_err(),*final(fuel)),
             fresh(*old(self)) && thm && stale_ref(input.0@,0) ==>
                 fresh(*final(self)) && ref_failure(r,*old(fuel),*final(fuel)),
             r.is_ok() ==> fresh(*old(self)) && *final(fuel)<*old(fuel)
                 && checked(input.0@,thm,defs@,*final(self),r.unwrap())
                 && paid(input.0@,thm,defs@,*final(self),r.unwrap(),*old(fuel)-*final(fuel))
                 && finished(*final(self),thm,r.unwrap()),
-            fresh(*old(self)) ==> slots(*final(self))<=CAP+63 && bounded_args(*final(self)),
+            fresh(*old(self)) ==> slots(*final(self))<=CAP+63 && bounded_args(*final(self))
+                && argument_space(*final(self)),
             fresh(*old(self)) ==> retained(*final(self))+*final(fuel)<=*old(fuel)
                 && retained(*final(self))<=input.0@.len()
                 && retained(*final(self))<=tags(input.0@),
@@ -668,10 +768,14 @@ impl State {
             invariant *fuel<=*old(fuel), fresh(*old(self)),
                 thm && stale_ref(input.0@,0) ==> p.0@==input.0@ && fresh(*self)
                     && *fuel==*old(fuel),
-                slots(*self)<=CAP+63, bounded_args(*self),
+                slots(*self)<=CAP+63, bounded_args(*self), argument_space(*self),
                 retained(*self)+*fuel<=*old(fuel),
                 retained(*self)+p.0@.len()<=input.0@.len(),
+                short_definitions(defs@) ==> *old(fuel)+64*tags(p.0@)<=*fuel+64*tags(input.0@),
                 retained(*self)+tags(p.0@)<=tags(input.0@),
+                forall |z:State,err:&'static str,left:usize|
+                    #[trigger] interrupted(*self,p.0@,thm,defs@,*fuel,z,err,left)
+                    ==> rejected(input.0@,thm,defs@,*old(fuel),z,err,left),
                 forall |z:State,e:usize,c:int| #[trigger] executes(*self,p.0@,thm,defs@,z,e,c)
                     ==> paid(input.0@,thm,defs@,z,e,c+*old(fuel)-*fuel),
             decreases *fuel,
@@ -710,9 +814,12 @@ pub open spec fn transition(s: State,t:State,b:Seq<u8>,after:Seq<u8>,thm:bool,de
 
 impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> finished(*self,thm,r.unwrap()),
+        ensures r.is_err() ==> r.unwrap_err()!="MMB stale reference",
+            r.is_ok() ==> finished(*self,thm,r.unwrap()),
     ))]
     fn result(&self, thm: bool) -> Check<usize> {
+        #[cfg(verus_keep_ghost)]
+        proof! {crate::unify::distinct_errors();}
         if self.stack.len() != 1 {
             return Err(CODE);
         }
@@ -740,6 +847,18 @@ impl State {
             retained(*final(self))<=retained(*old(self))+1,
             r.is_ok() ==> tags(old(p).0@)==1+tags(final(p).0@),
             retained(*final(self))+final(p).0@.len()<=retained(*old(self))+old(p).0@.len(),
+            short_definitions(defs@) ==> *old(fuel)<=*final(fuel)+64*tags(old(p).0@)+1,
+            short_definitions(defs@) && r.is_ok() ==> *old(fuel)<=*final(fuel)+64,
+            final(p).0@==unread(*old(self),old(p).0@,*old(fuel)),
+            dispatch_fault(*old(self),old(p).0@,*old(fuel)).is_some() ==> r.is_err(),
+            r.is_err() ==> attempted(*old(self),old(p).0@,defs@,*old(fuel),
+                *final(self),r.unwrap_err(),*final(fuel)),
+            r.is_err() ==> interrupted(*old(self),old(p).0@,thm,defs@,*old(fuel),
+                *final(self),r.unwrap_err(),*final(fuel)),
+            r==Ok::<Option<usize>,&'static str>(None) ==>
+                forall |z:State,err:&'static str,left:usize|
+                    #[trigger] interrupted(*final(self),final(p).0@,thm,defs@,*final(fuel),z,err,left)
+                    ==> interrupted(*old(self),old(p).0@,thm,defs@,*old(fuel),z,err,left),
             r.is_err() ==> retained(*final(self))<=retained(*old(self)),
             *old(fuel)==0 || slots(*old(self))>CAP ==>
                 r==Err::<Option<usize>,&'static str>(LIMIT) && *final(self)==*old(self)
@@ -748,6 +867,7 @@ impl State {
                 r==Err::<Option<usize>,&'static str>("MMB stale reference") && *final(self)==*old(self)
                 && *final(fuel)+1==*old(fuel)
                 && final(p).0@==old(p).0@.skip(1+crate::reader::width(old(p).0@[0])),
+            bounded_args(*old(self)) && argument_space(*old(self)) ==> argument_space(*final(self)),
             bounded_args(*old(self)) ==> bounded_args(*final(self)),
             r.is_ok() && r.unwrap().is_some() ==> slots(*final(self))<=CAP,
             r.is_ok() ==> *final(fuel)+price(*old(self),old(p).0@,defs@)==*old(fuel),
@@ -768,6 +888,11 @@ impl State {
         fuel: &mut usize,
         work: &mut [usize],
     ) -> Check<Option<usize>> {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            crate::unify::distinct_errors();
+            crate::unify::nonnegative(p.0@,p.0.len() as int);
+        }
         if *fuel == 0
             || self.arena.len() > CAP
             || self.stack.len() > CAP - self.arena.len()
@@ -776,6 +901,15 @@ impl State {
             return Err(LIMIT);
         }
         *fuel -= 1;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if crate::reader::canonical(p.0@) {
+                let b=p.0@;
+                let len=1+crate::reader::width(b[0]);
+                crate::unify::nonnegative(b.skip(len),b.len()-len);
+                assert(tags(b)>=1);
+            }
+        }
         let (op, n) = p.command()?;
         if op == 0 {
             if n != 0 || !p.0.is_empty() {
@@ -793,10 +927,19 @@ impl State {
         if op == 0x10 || op == 0x11 {
             let size = conversion::arity(n, defs.len()).ok_or("MMB forward reference")?;
             let args = alloc::vec![0usize; size];
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                if bounded_args(*self) {
+                    sum_arguments(self.arena@);
+                    // Includes the scratch vector even if argument checking fails.
+                    assert(arguments_len(self.arena@)+args.len()<=64*(CAP+1));
+                }
+            }
             self.application(n, defs.len(), args, op == 0x11)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 if bounded_args(*old(self)) {
+                    assert(ext_equal(self.arena@.drop_last(),old(self).arena@));
                     assert forall |i:int| 0<=i<self.arena@.len()
                         implies (#[trigger] self.arena@[i]).args@.len()<=64 by {
                         if i<old(self).arena@.len() {
@@ -809,7 +952,10 @@ impl State {
             self.change(op, n, thm, defs, fuel, work)?;
         }
         #[cfg(verus_keep_ghost)]
-        proof! { prepend(*old(self),*self,old(p).0@,p.0@,thm,defs@); }
+        proof! {
+            prepend(*old(self),*self,old(p).0@,p.0@,thm,defs@);
+            prepend_failure(*old(self),*self,old(p).0@,p.0@,thm,defs@,*old(fuel),*fuel);
+        }
         Ok(None)
     }
 }
@@ -890,7 +1036,8 @@ pub open spec fn finished(s: State, thm:bool, e:usize) -> bool {
 
 impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> old(self).stack@.len()>0
+        ensures r.is_err() ==> r.unwrap_err()!="MMB stale reference",
+            r.is_ok() ==> old(self).stack@.len()>0
             && final(self).stack@==old(self).stack@.drop_last()
             && r.unwrap()==old(self).stack@.last(),
             slots(*final(self))<=slots(*old(self)),
@@ -903,7 +1050,8 @@ impl State {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> x<self.arena@.len() && self.arena@[x as int].id==2,
+        ensures r.is_err() ==> r.unwrap_err()!="MMB stale reference",
+            r.is_ok() ==> x<self.arena@.len() && self.arena@[x as int].id==2,
     ))]
     fn check_board(&self, x: usize) -> Check<()> {
         if x >= self.arena.len() || self.arena[x].id != 2 {
@@ -913,13 +1061,16 @@ impl State {
     }
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-        ensures r.is_ok() ==> paired(old(self).arena@,x,y,old(self).stack@,final(self).stack@),
+        ensures r.is_err() ==> r.unwrap_err()!="MMB stale reference",
+            r.is_ok() ==> paired(old(self).arena@,x,y,old(self).stack@,final(self).stack@),
             slots(*final(self))<=slots(*old(self))+64,
             expr_count(final(self).stack@)==expr_count(old(self).stack@),
             final(self).arena@==old(self).arena@,final(self).heap@==old(self).heap@,
             final(self).hyp==old(self).hyp,
     ))]
     fn congruence(&mut self, x: usize, y: usize) -> Check<()> {
+        #[cfg(verus_keep_ghost)]
+        proof! {crate::unify::distinct_errors();}
         if x >= self.arena.len() || y >= self.arena.len() {
             return Err(MATCH);
         }
@@ -963,12 +1114,19 @@ impl State {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
+            r.is_err() ==> final(self).heap@==old(self).heap@ && final(self).hyp==old(self).hyp,
+            unsupported(op,n) ==> r==Err::<(),&'static str>(CODE)
+                && *final(self)==*old(self) && *final(fuel)==*old(fuel),
+            *final(fuel)<*old(fuel) ==> op==0x1b &&
+                (exists |i:int| 3<=i<defs.len() && *old(fuel)<=*final(fuel)+1+tags((#[trigger] defs@[i]).0@)),
             slots(*final(self))<=slots(*old(self))+63,
             expr_count(final(self).stack@)<=expr_count(old(self).stack@)+(if r.is_ok() {1int} else {0int}),
+            r.is_err() && r.unwrap_err()=="MMB stale reference" ==> op==0x12 && n>=old(self).heap@.len(),
             op==0x12 && n>=old(self).heap@.len() ==>
                 r==Err::<(),&'static str>("MMB stale reference")
                 && *final(self)==*old(self) && *final(fuel)==*old(fuel),
             final(self).arena@==old(self).arena@,
+            short_definitions(defs@) && r.is_ok() ==> *old(fuel)<=*final(fuel)+63,
             r.is_ok() ==> *final(fuel)+extra(*old(self),op,defs@)==*old(fuel),
             r.is_ok() ==> changed(*old(self),*final(self),op,n,thm,defs@),
     ))]
@@ -982,6 +1140,8 @@ impl State {
         fuel: &mut usize,
         work: &mut [usize],
     ) -> Check<()> {
+        #[cfg(verus_keep_ghost)]
+        proof! {crate::unify::distinct_errors();}
         match (op, n) {
             (0x12, _) => {
                 if n >= self.heap.len() {

@@ -1205,6 +1205,7 @@ impl<'a, 't> Scan<'a, 't> {
                 <=machine::retained(*old(st))+old(self).file.proofs.0@.len(),
             machine::slots(*old(st))<=crate::unify::CAP ==>
                 machine::slots(*final(st))<=crate::unify::CAP+(if r.is_ok() {0int} else {63int}),
+            machine::argument_space(*old(st)) ==> machine::argument_space(*final(st)),
             machine::bounded_args(*old(st)) ==> machine::bounded_args(*final(st)),
             final(self).defs.len()<=nt,final(self).proj.len()<=nt,
             // A malformed header may fail before reaching the first command.
@@ -1391,6 +1392,7 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
             fuel<=64*bytes.len(),
             machine::retained(st)+fuel<=64*bytes.len(),
             machine::retained(st)+scan.file.proofs.0@.len()<=file.proofs.0@.len()<=bytes.len(),
+            machine::argument_space(st),
             machine::slots(st)<=crate::unify::CAP, machine::bounded_args(st),
             forall |left:usize| #[trigger] remainder(scan,i,nt,total,fuel,left)
                 ==> settled(bytes@,target,left),

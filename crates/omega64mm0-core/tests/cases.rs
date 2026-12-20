@@ -1049,6 +1049,47 @@ fn references_expire_between_successful_theorems() {
     let at = bytes.len() - stream.0.len() - second.0.len();
     assert_eq!(&bytes[at..at + 2], [0x11, 0x12]);
 
+    // The board and its premise have been saved. One Ref follows the
+    // premise, then this fixture saves a new bit with a two-byte command.
+    let defs = vec![Cursor(&[]); names.len()];
+    let offset = 68;
+    assert_eq!(&second.0[offset..offset + 2], [0x51, 1]);
+    for (command, error, read) in [
+        ([0x52, 7], "MMB stale reference", 2),
+        ([0x7f, 7], CODE, 2),
+        ([0x52, 0], CODE, 0),
+    ] {
+        let mut bad = bytes.clone();
+        bad[at + offset..at + offset + 2].copy_from_slice(&command);
+        verify(&bad, Err(error));
+        let body = &bad[at..at + second.0.len()];
+        for budget in [67usize, 68, 69] {
+            let expected = if budget == 67 { LIMIT } else { error };
+            let mut st = State::default();
+            let mut fuel = budget;
+            let mut p = Cursor(body);
+            for _ in 0..67 {
+                assert_eq!(st.step(&mut p, &defs, true, &mut fuel, &mut []), Ok(None));
+            }
+            assert_eq!(st.heap.len(), 2);
+            assert_eq!(p.0, &body[offset..]);
+            let stack = st.stack.clone();
+            assert_eq!(st.step(&mut p, &defs, true, &mut fuel, &mut []), Err(expected));
+            assert_eq!(p.0, &body[offset + usize::from(budget > 67) * read..]);
+            assert_eq!(fuel, budget.saturating_sub(68));
+            assert_eq!(st.stack, stack);
+            let mut replay = State::default();
+            let mut left = budget;
+            assert_eq!(
+                replay.execute(Cursor(body), &defs, true, &mut left, &mut []),
+                Err(expected)
+            );
+            assert_eq!(left, fuel);
+            assert_eq!(replay.heap, st.heap);
+            assert_eq!(replay.stack, stack);
+        }
+    }
+
     // After saving only index 0, index 7 must still be unavailable.
     let mut later = bytes.clone();
     later[at + 1..at + 3].copy_from_slice(&[0x52, 7]);

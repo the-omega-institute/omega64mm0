@@ -11,6 +11,10 @@ pub struct Cursor<'a>(pub &'a [u8]);
 
 #[cfg(verus_keep_ghost)]
 verus! {
+pub(crate) proof fn encoding_errors()
+    ensures CODE!="MMB stale reference", BOUNDS!="MMB stale reference",
+{}
+
 pub open spec fn little(b: Seq<u8>, n: int) -> int {
     (if n>0 { b[0] as int } else { 0 })
     + (if n>1 { 256 * b[1] } else { 0 })
@@ -71,6 +75,7 @@ proof fn split_body(b: Seq<u8>, h: int, end: int)
 impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() == (n <= old(self).0@.len()),
+            r.is_err() ==> r.unwrap_err()==BOUNDS,
             r.is_err() ==> final(self).0@ == old(self).0@,
             r.is_ok() ==> r.unwrap()@ == old(self).0@.take(n as int)
                 && final(self).0@ == old(self).0@.skip(n as int),
@@ -86,6 +91,7 @@ impl<'a> Cursor<'a> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() == (n <= 4 && n <= old(self).0@.len()),
+            r.is_err() ==> r.unwrap_err()==BOUNDS,
             r.is_err() ==> final(self).0@ == old(self).0@,
             r.is_ok() ==> r.unwrap() == little(old(self).0@,n as int)
                 && final(self).0@ == old(self).0@.skip(n as int),
@@ -114,6 +120,8 @@ impl<'a> Cursor<'a> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() == canonical(old(self).0@),
             r.is_err() ==> final(self).0@ == old(self).0@,
+            r.is_err() ==> r.unwrap_err()==if old(self).0@.len()==0
+                || old(self).0@.len()<1+width(old(self).0@[0]) {BOUNDS} else {CODE},
             r.is_ok() ==> r.unwrap().0 == old(self).0@[0] % 64
                 && r.unwrap().1 == operand(old(self).0@)
                 && final(self).0@ == old(self).0@.skip(1+width(old(self).0@[0]))

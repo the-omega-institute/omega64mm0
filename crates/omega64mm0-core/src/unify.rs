@@ -17,6 +17,14 @@ pub proof fn slot_limit()
     ensures CAP==262144,
 {}
 
+// Ref is the only dispatch that may report an expired local index.
+pub(crate) proof fn distinct_errors()
+    ensures CODE!="MMB stale reference", crate::reader::BOUNDS!="MMB stale reference",
+        LIMIT!="MMB stale reference", MATCH!="MMB stale reference",
+{
+    crate::reader::encoding_errors();
+}
+
 pub open spec fn ordered(a: Seq<App>, stack: Seq<Entry>, base: int, args: Seq<usize>, n: int) -> bool {
     forall |j:int| 0<=j<n ==> {
         let e = #[trigger] args[j];
@@ -29,7 +37,8 @@ pub open spec fn ordered(a: Seq<App>, stack: Seq<Entry>, base: int, args: Seq<us
 
 // The stack remains immutable until the entire suffix is accepted.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> term < prior && final(args)@.len() == (
+    ensures r.is_err() ==> r.unwrap_err()!="MMB stale reference",
+        r.is_ok() ==> term < prior && final(args)@.len() == (
             if term < 2 {0int} else if term == 2 || 25<=term<89 {64int}
             else if 113<=term<129 {4int} else {2int})
         && r.unwrap() + final(args)@.len() == stack@.len()
@@ -42,6 +51,8 @@ pub fn arguments(
     prior: usize,
     args: &mut [usize],
 ) -> Check<usize> {
+    #[cfg(verus_keep_ghost)]
+    proof! {distinct_errors();}
     let n = arity(term, prior).ok_or("MMB forward reference")?;
     if args.len() != n {
         return Err(CODE);
@@ -182,7 +193,8 @@ spec fn pending(a: Seq<App>, b: Seq<u8>, work: Seq<usize>, s: Ends, used: int) -
 // Replace the next goal by the children in their original order.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires heap <= next <= old(work).len(),
-    ensures r.is_ok() ==> heap <= r.unwrap() <= final(work).len()
+    ensures r.is_err() ==> r.unwrap_err()!="MMB stale reference",
+        r.is_ok() ==> heap <= r.unwrap() <= final(work).len()
         && final(work).len() == old(work).len()
         && final(work)@.take(heap as int) == old(work)@.take(heap as int)
         && final(work)@.skip(r.unwrap() as int) == args@ + old(work)@.skip(next as int),
@@ -236,7 +248,8 @@ pub(crate) fn prepend(
 // A step discharges the current prefix if the residual problem is solved.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires s.heap <= s.first <= old(work).len(),
-    ensures r.is_ok() ==> {
+    ensures r!=Err::<Option<Ends>,&'static str>("MMB stale reference"),
+        r.is_ok() ==> {
         let b=old(input).0@;
         let n=b.len()-final(input).0@.len();
         &&& n==1+width(b[0]) && b.len()>0 && n>0
@@ -250,6 +263,8 @@ pub(crate) fn prepend(
     },
 ))]
 fn step(arena: &[App], input: &mut Cursor, work: &mut [usize], s: Ends) -> Check<Option<Ends>> {
+    #[cfg(verus_keep_ghost)]
+    proof! {distinct_errors();}
     let (op, x) = input.command()?;
     match (op, x) {
         (0, 0) if s.first == work.len() && s.hyp.is_none() => Ok(None),
@@ -323,7 +338,9 @@ fn step(arena: &[App], input: &mut Cursor, work: &mut [usize], s: Ends) -> Check
 // Only the two live ranges are visible across steps. Every call starts
 // with exactly the supplied parameters and one pending allocation.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures *final(fuel) <= *old(fuel),
+    ensures r.is_err() ==> r.unwrap_err()!="MMB stale reference",
+        *final(fuel) <= *old(fuel),
+        *old(fuel)<=*final(fuel)+commands(input.0@,input.0.len() as int)+1,
         r.is_ok() ==> *final(fuel)+commands(input.0@,r.unwrap() as int)==*old(fuel),
         r.is_ok() ==> 0 < r.unwrap() <= input.0@.len()
             && *final(fuel) < *old(fuel)
@@ -338,6 +355,8 @@ pub fn unify(
     fuel: &mut usize,
     work: &mut [usize],
 ) -> Check<usize> {
+    #[cfg(verus_keep_ghost)]
+    proof! {nonnegative(input.0@,input.0.len() as int);}
     if work.len() > CAP || params.len() >= work.len() {
         return Err(LIMIT);
     }
@@ -367,6 +386,8 @@ pub fn unify(
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant s.heap<=s.first<=work.len(),
+            *old(fuel)+commands(u.0@,u.0.len() as int)
+                ==*fuel+commands(input.0@,input.0.len() as int),
             u.0.len()<=input.0.len(), *fuel<=*old(fuel),
             forall |k:int| 0<k<=u.0.len() ==>
                 *old(fuel)+ (#[trigger] commands(u.0@,k)) ==
@@ -376,6 +397,8 @@ pub fn unify(
         decreases *fuel,
     ))]
     loop {
+        #[cfg(verus_keep_ghost)]
+        proof! {nonnegative(u.0@,u.0.len() as int);}
         if *fuel == 0 {
             return Err(LIMIT);
         }
@@ -394,6 +417,8 @@ pub fn unify(
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            assert(commands(previous.0@,previous.0.len() as int)
+                ==1+commands(u.0@,u.0.len() as int));
             assert forall |k:int| 0<k<=u.0.len() implies
                 *old(fuel)+ (#[trigger] commands(u.0@,k)) ==
                 *fuel+commands(input.0@,k+input.0.len()-u.0.len()) by {
