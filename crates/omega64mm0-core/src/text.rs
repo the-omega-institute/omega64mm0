@@ -1341,7 +1341,7 @@ proof fn same_lines(t:Expected,u:Expected,i:int,b:Seq<u8>,j:int)
 
 proof fn plain_at(t:Expected,i:int,j:int,b:Seq<u8>)
     requires lines(t,i,b),0<=i<=j<t.bodies@.len()+t.rows@.len(),
-    ensures plain(body_at(t,j)),
+    ensures plain(body_at(t,j)),j>=t.bodies@.len() ==> plain(t.hyp.0@),
     decreases j-i,
 {
     let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] line(t,i,b,l,r) && lines(t,i+1,r);
@@ -1692,6 +1692,285 @@ proof fn statement_label(name:Seq<u8>,hyp:Seq<u8>,body:Seq<u8>,rest:Seq<u8>)
     let e=seq![32u8,36u8,59u8,10u8];
     let a=seq![32u8,36u8,32u8]+(hyp+(sep+(body+(e+rest))));
     assert(ext_equal(b.skip(8),name+(seq![58u8]+a)));
+}
+
+// The terminal close of a board lies outside the on-disk dollar field.
+// Recover it, and exclude delimiters, from the token stream alone.
+spec fn printable(b:Seq<u8>)->bool {
+    forall |i:int| 0<=i<b.len() ==> 32<=#[trigger] b[i]<=126 && b[i]!=36 && b[i]!=59
+}
+
+proof fn name_bytes(t:Expected,id:int)
+    requires source(t),0<=id<t.names@.len(),
+    ensures printable(t.names@[id].0@),t.names@[id].0@.len()>0,
+{
+    let b=t.names@[id].0@;
+    if id==0 {assert(b==seq![111u8,107u8]);}
+    else if id==1 {assert(b==seq![98u8,97u8,100u8]);}
+    else if id==2 {assert(b==seq![98u8,111u8,97u8,114u8,100u8]);}
+    else {assert(identifier(b));}
+    assert forall |i:int| 0<=i<b.len() implies
+        32<=#[trigger] b[i]<=126 && b[i]!=36 && b[i]!=59 by {
+        if id<3 {
+            if i==0 {} else if i==1 {} else if i==2 {} else if i==3 {}
+        } else if i>0 {
+            assert(letter(b[i]) || 48<=b[i]<=57);
+        }
+    }
+}
+
+proof fn token_suffix(t:Expected,a:Seq<App>,todo:Seq<usize>,b:Seq<u8>)
+    requires source(t),spells(a,t.names@,0,b,todo),todo.len()>0,todo.last()==VAR,
+    ensures printable(b),b.len()>0,b.last()==41,
+        todo.len()>1 ==> b.len()>=3 && b[b.len()-2]==32,
+    decreases b.len(),
+{
+    let n=t.names@;
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<b.len()
+        && #[trigger] token(a,n,0,b,todo,r,u) && spells(a,n,0,r,u);
+    let j=todo[0];
+    let more=todo.skip(1);
+    let name=if j==VAR {seq![]} else {n[a[j as int].id as int].0@};
+    let call=j!=VAR && a[j as int].args@.len()>0;
+    let front=if j==VAR {seq![41u8]} else if call {seq![40u8,32u8]+name} else {name};
+    if j!=VAR {
+        name_bytes(t,a[j as int].id as int);
+        if call {
+            assert forall |i:int| 0<=i<front.len() implies
+                32<=#[trigger] front[i]<=126 && front[i]!=36 && front[i]!=59 by {
+                if i>=2 {assert(front[i]==name[i-2]);}
+                else if i==0 {} else {}
+            }
+        }
+    } else {assert(printable(front));}
+    assert(printable(front) && front.len()>0);
+    if todo.len()==1 {
+        assert(j==VAR);
+        assert(u.len()==0 && r.len()==0);
+        assert(ext_equal(b,seq![41u8]));
+        return;
+    }
+    assert(more.last()==VAR && more.len()>0);
+    assert(u.len()>0 && u.last()==VAR);
+    token_suffix(t,a,u,r);
+    assert(b==front+(seq![32u8]+r));
+    assert(b.last()==r.last());
+    if u.len()==1 {
+        assert(u[0]==VAR);
+        let (v,w)=choose |v:Seq<u8>,w:Seq<usize>| v.len()<r.len()
+            && #[trigger] token(a,n,0,r,u,v,w) && spells(a,n,0,v,w);
+        assert(w.len()==0 && v.len()==0 && r.len()==1);
+    } else {assert(b[b.len()-2]==r[r.len()-2]);}
+    assert forall |i:int| 0<=i<b.len() implies
+        32<=#[trigger] b[i]<=126 && b[i]!=36 && b[i]!=59 by {
+        if i<front.len() {assert(b[i]==front[i]);}
+        else if i>front.len() {assert(b[i]==r[i-front.len()-1]);}
+    }
+}
+
+pub open spec fn board_field(body:Seq<u8>)->bool {
+    let wire=interior(body);
+    &&& body==seq![40u8,32u8]+wire+seq![32u8,41u8]
+    &&& exists |i:int| 0<=i<wire.len() && #[trigger] wire[i]==32
+    &&& forall |i:int| 0<=i<wire.len() ==> 32<=#[trigger] wire[i]<=126 && wire[i]!=36 && wire[i]!=59
+}
+
+pub proof fn board_bytes(t:Expected,a:Seq<App>,e:usize,b:Seq<u8>)
+    requires source(t),e<a.len()<=usize::MAX,a[e as int].id==2,a[e as int].args@.len()==64,
+        spells(a,t.names@,0,b,seq![e]),
+    ensures board_field(b),interior(t.hyp.0@)==literal_board(64),
+        forall |i:int| 0<=i<literal_board(64).len() ==> #[trigger] literal_board(64)[i]!=36,
+{
+    crate::conversion::formal_marker();
+    let (r,u)=choose |r:Seq<u8>,u:Seq<usize>| r.len()<b.len()
+        && #[trigger] token(a,t.names@,0,b,seq![e],r,u) && spells(a,t.names@,0,r,u);
+    assert(u.len()==65 && u.last()==VAR);
+    token_suffix(t,a,u,r);
+    assert(b==seq![40u8,32u8]+BOARD@+(seq![32u8]+r));
+    assert(b[b.len()-1]==r.last() && b[b.len()-2]==r[r.len()-2]);
+    name_bytes(t,2);
+    assert(BOARD@.len()==5);
+    assert(interior(b)[5]==32);
+    assert(ext_equal(b,seq![40u8,32u8]+interior(b)+seq![32u8,41u8]));
+    assert forall |i:int| 0<=i<interior(b).len() implies
+        32<=#[trigger] interior(b)[i]<=126 && interior(b)[i]!=36 && interior(b)[i]!=59 by {
+        if i<5 {assert(interior(b)[i]==BOARD@[i]);}
+        else if i>5 {assert(interior(b)[i]==r[i-6]);}
+    }
+    premise_text(64);
+    assert(ext_equal(interior(t.hyp.0@),literal_board(64)));
+    plain_at(t,0,t.bodies@.len() as int,t.source.0@.skip(preamble().len() as int));
+    body_delimiter(t.hyp.0@);
+}
+
+// An application uses only the names at its referenced positions.
+// Extra names in the receiving file have no bearing on those positions.
+pub(crate) proof fn move_spelling(a:Seq<App>,t:Expected,u:Expected,prior:int,vars:usize,b:Seq<u8>,todo:Seq<usize>)
+    requires prior<=129,crate::machine::formed(a,prior,vars as int),canonical_text(t),canonical_text(u),
+        spells(a,t.names@,vars,b,todo),
+    ensures spells(a,u.names@,vars,b,todo),
+    decreases b.len(),
+{
+    if todo.len()>0 {
+        let n=t.names@;
+        let (r,v)=choose |r:Seq<u8>,v:Seq<usize>| r.len()<b.len()
+            && #[trigger] token(a,n,vars,b,todo,r,v) && spells(a,n,vars,r,v);
+        move_spelling(a,t,u,prior,vars,r,v);
+        if todo[0]!=VAR && todo[0]>=vars {
+            let id=a[todo[0] as int].id as int;
+            assert(todo[0]<a.len());
+            assert(id<129);
+            same_genesis(t,u);
+            assert(n[id].0@==u.names@[id].0@);
+        }
+        join(a,u.names@,vars,b,todo,r,v);
+    }
+}
+
+pub(crate) proof fn receive_board(t:Expected,u:Expected,k:int,name:Seq<u8>,rest:Seq<u8>,
+    a:Seq<App>,e:usize,b:Seq<u8>)
+    requires canonical_text(t),canonical_text(u),
+        0<=k<u.rows@.len(),k==0 || u.bodies@.len()==126,
+        remaining(u,k,statement(name,literal_board(64),interior(b))+rest),
+        forall |i:int| 0<=i<name.len() ==> #[trigger] name[i]!=58,
+        e<a.len()<=usize::MAX,a[e as int].id==2,a[e as int].args@.len()==64,
+        spells(a,t.names@,0,b,seq![e]),
+    ensures u.bodies@.len()==126,u.labels@[k].0@==name,
+        u.hyp.0@==t.hyp.0@,u.rows@[k].0@==b,remaining(u,k+1,rest),
+{
+    board_bytes(t,a,e,b);
+    read_statement(u,k,name,literal_board(64),interior(b),rest);
+}
+
+// Read two complete declarations from the start of the theorem section.
+// The source may have been parsed, but no accepted MMB is assumed for it.
+pub open spec fn two_statements(first:Seq<u8>,second:Seq<u8>,x:Seq<u8>,y:Seq<u8>)->Seq<u8> {
+    GENESIS@+statement(first,literal_board(64),interior(x))
+        +statement(second,literal_board(64),interior(y))
+}
+
+pub(crate) proof fn read_two(t:Expected,u:Expected,first:Seq<u8>,second:Seq<u8>,
+    a:Seq<App>,e:usize,x:Seq<u8>,c:Seq<App>,f:usize,y:Seq<u8>)
+    requires canonical_text(t),canonical_text(u),
+        u.source.0@==two_statements(first,second,x,y),
+        forall |i:int| 0<=i<first.len() ==> #[trigger] first[i]!=58,
+        forall |i:int| 0<=i<second.len() ==> #[trigger] second[i]!=58,
+        e<a.len()<=usize::MAX,a[e as int].id==2,a[e as int].args@.len()==64,
+        f<c.len()<=usize::MAX,c[f as int].id==2,c[f as int].args@.len()==64,
+        spells(a,t.names@,0,x,seq![e]),spells(c,t.names@,0,y,seq![f]),
+    ensures u.bodies@.len()==126,u.names@.len()==129,u.rows@.len()==2,
+        u.labels@[0].0@==first,u.labels@[1].0@==second,
+        u.hyp.0@==t.hyp.0@,u.rows@[0].0@==x,u.rows@[1].0@==y,
+{
+    begin_rows(u);
+    let b=statement(first,literal_board(64),interior(x));
+    let r=statement(second,literal_board(64),interior(y));
+    assert(ext_equal(u.source.0@.skip(GENESIS@.len() as int),b+r));
+    receive_board(t,u,0,first,r,a,e,x);
+    if u.rows@.len()==1 {
+        assert(lines(u,127,r));
+        assert(r.len()==0);
+    }
+    assert(ext_equal(r+Seq::<u8>::empty(),r));
+    receive_board(t,u,1,second,seq![],c,f,y);
+    if u.rows@.len()>2 {
+        assert(lines(u,128,seq![]));
+        let (l,w)=choose |l:Seq<u8>,w:Seq<u8>| #[trigger] line(u,128,seq![],l,w) && lines(u,129,w);
+        assert(start(u,128).len()==8);
+    }
+}
+
+// Keep the verified declaration section and labels. The two new bodies
+// and the resulting source bytes are the only fields that change.
+pub open spec fn replaced(t:Expected,u:Expected,x:Seq<u8>,y:Seq<u8>)->bool {
+    &&& t.bodies@.len()==126 && t.labels@.len()==2
+    &&& u.names@==t.names@ && u.bodies@==t.bodies@ && u.labels@==t.labels@
+    &&& u.hyp.0@==t.hyp.0@ && u.rows@.len()==2
+    &&& u.rows@[0].0@==x && u.rows@[1].0@==y
+    &&& u.source.0@==two_statements(t.labels@[0].0@,t.labels@[1].0@,x,y)
+}
+
+proof fn prepend_definitions(t:Expected,u:Expected,i:int,p:Seq<u8>,b:Seq<u8>)
+    requires canonical_text(t),t.bodies@.len()==126,
+        u.names@==t.names@,u.bodies@==t.bodies@,
+        0<=i<=126,prefix_lines(t,i,p),lines(u,126,b),
+        u.source.0@.len()==GENESIS@.len()+b.len(),
+    ensures lines(u,i,p+b),
+    decreases 126-i,
+{
+    if i==126 {
+        assert(ext_equal(p+b,b));
+    } else {
+        let (l,r)=choose |l:Seq<u8>,r:Seq<u8>| #[trigger] entry(t,i,p,l,r) && prefix_lines(t,i+1,r);
+        prepend_definitions(t,u,i+1,r,b);
+        assert(ext_equal(p+b,start(u,i)+(l+(seq![36u8,32u8]+
+            (content(u,i)+(seq![32u8,36u8,59u8,10u8]+(r+b)))))));
+        if i==125 {assert(r.len()==0);}
+        add_line(u,i,p+b,l,r+b);
+    }
+}
+
+proof fn prepend_statement(u:Expected,j:int,r:Seq<u8>)
+    requires u.bodies@.len()==126,0<=j<u.rows@.len()==u.labels@.len(),
+        plain(u.hyp.0@),interior(u.hyp.0@)==literal_board(64),
+        board_field(u.rows@[j].0@),lines(u,127+j,r),
+    ensures lines(u,126+j,statement(u.labels@[j].0@,literal_board(64),interior(u.rows@[j].0@))+r),
+{
+    let i=126+j;
+    let s=u.rows@[j].0@;
+    let name=u.labels@[j].0@;
+    let l=name+seq![58u8,32u8];
+    let b=statement(name,literal_board(64),interior(s))+r;
+    assert forall |k:int| 0<=k<s.len() implies
+        32<=#[trigger] s[k]<=126 && s[k]!=36 && s[k]!=59 by {
+        if k<2 {if k==0 {}}
+        else if k<s.len()-2 {assert(s[k]==interior(s)[k-2]);}
+        else if k==s.len()-2 {}
+    }
+    assert(plain(s));
+    assert(ext_equal(b,start(u,i)+(l+(seq![36u8,32u8]+(content(u,i)+(seq![32u8,36u8,59u8,10u8]+r))))));
+    add_line(u,i,b,l,r);
+}
+
+pub(crate) proof fn write_two(t:Expected,u:Expected,a:Seq<App>,e:usize,x:Seq<u8>,
+    c:Seq<App>,f:usize,y:Seq<u8>)
+    requires canonical_text(t),replaced(t,u,x,y),
+        e<a.len()<=usize::MAX,a[e as int].id==2,a[e as int].args@.len()==64,
+        f<c.len()<=usize::MAX,c[f as int].id==2,c[f as int].args@.len()==64,
+        spells(a,t.names@,0,x,seq![e]),spells(c,t.names@,0,y,seq![f]),
+    ensures canonical_text(u),
+        forall |i:int| 0<=i<t.labels@[0].0@.len() ==> #[trigger] t.labels@[0].0@[i]!=58,
+        forall |i:int| 0<=i<t.labels@[1].0@.len() ==> #[trigger] t.labels@[1].0@[i]!=58,
+{
+    board_bytes(t,a,e,x);
+    board_bytes(t,c,f,y);
+    plain_at(t,0,126,t.source.0@.skip(preamble().len() as int));
+    let left=statement(t.labels@[0].0@,literal_board(64),interior(x));
+    let right=statement(t.labels@[1].0@,literal_board(64),interior(y));
+    let b=left+right;
+    prepend_statement(u,1,seq![]);
+    assert(ext_equal(right+Seq::<u8>::empty(),right));
+    prepend_statement(u,0,right);
+    fixed_part(t);
+    let n=preamble().len() as int;
+    let p=GENESIS@.skip(n);
+    prepend_definitions(t,u,0,p,b);
+    source_bytes(t);
+    cut_prefix(t,0,t.source.0@.skip(n));
+    assert(n<=GENESIS@.len());
+    assert(ext_equal(u.source.0@.take(GENESIS@.len() as int),GENESIS@));
+    assert(ext_equal(u.source.0@.take(n),t.source.0@.take(n)));
+    assert(ext_equal(u.source.0@.skip(n),p+b));
+    assert(source(u));
+    assert forall |j:int| 0<=j<u.rows@.len() implies ({
+        let z=(#[trigger] u.rows@[j]).0@;
+        restore(interior(z))==z
+    }) by {
+        if j==0 {assert(spaced(interior(x)));}
+        else {assert(j==1 && spaced(interior(y)));}
+    }
+    no_delimiters(t.labels@[0].0@);
+    no_delimiters(t.labels@[1].0@);
 }
 
 // A definition at this offset would start with 'd'. The initial 't'

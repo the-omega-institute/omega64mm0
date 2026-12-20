@@ -991,11 +991,13 @@ pub open spec fn projections(d:Seq<Definition>,p:Seq<usize>)->bool {
 
 pub proof fn reference_projections(t:Expected,m:Seq<u8>)
     requires crate::file::accepted(m,t),crate::reference::established(crate::GENESIS@),
-    ensures crate::text::source(t),exists |d:Seq<Definition>,p:alloc::vec::Vec<usize>|
+    ensures crate::text::source(t),crate::text::canonical_text(t),
+        exists |d:Seq<Definition>,p:alloc::vec::Vec<usize>|
         #[trigger] fixed_library(t,d) && #[trigger] projections(d,p@),
 {
     crate::file::accepted_source(m,t);
     crate::file::sound(m,t);
+    crate::text::checked_layout(t);
     let (d,p)=choose |d:Seq<Definition>,p:alloc::vec::Vec<usize>| #[trigger] complete_library(t,d)
         && #[trigger] crate::conversion::agrees(d,p@) && p@.len()==d.len()+3;
     fixed_definitions(t,m,d);
@@ -1039,7 +1041,7 @@ pub fn logic_instance(base:usize,x:u64,y:u64,p:&alloc::vec::Vec<usize>,
     Ghost(t):Ghost<Expected>,Ghost(d):Ghost<Seq<Definition>>)->(a:alloc::vec::Vec<App>)
     requires fixed_library(t,d),projections(d,p@),crate::text::source(t),base==5 || base==9 || base==13,
     ensures instance(d,bit_ids(base as int,x,y),a@),
-        written(t,a@,logic_body(t,base as int,x,y)),
+        crate::file::derivation(t,d,logic_body(t,base as int,x,y),a@,66,67),
         forall |j:int| 0<=j<64 ==> ({
             let c=#[trigger] a@[j+2];
             let v=((logic_value(base as int,x,y)>>(j as usize))&1) as int;
@@ -1093,8 +1095,8 @@ pub fn arithmetic_instance(x:u64,y:u64,sub:bool,p:&alloc::vec::Vec<usize>,
         let r=canonical(x,y,sub);
         &&& instance(d,add_ids(r,true),pair.0@)
         &&& instance(d,add_ids(r,false),pair.1@)
-        &&& written(t,pair.0@,call_text(t,2,division::bits(t,division::sum_witness(r),r.value,0)))
-        &&& written(t,pair.1@,board_text(t,r))
+        &&& crate::file::derivation(t,d,call_text(t,2,division::bits(t,division::sum_witness(r),r.value,0)),pair.0@,66,67)
+        &&& crate::file::derivation(t,d,board_text(t,r),pair.1@,66,67)
         &&& wired(pair.1@,67,r) && result(r)
         &&& forall |j:int| 0<=j<64 ==> ({
             let c=#[trigger] pair.0@[j+2];
@@ -1261,16 +1263,10 @@ proof fn write_columns(t:Expected,d:Seq<Definition>,a:Seq<App>,ids:Seq<usize>,i:
     }
 }
 
-pub open spec fn written(t:Expected,a:Seq<App>,body:Seq<u8>)->bool {
-    &&& crate::machine::formed(a,t.names@.len() as int,0)
-    &&& crate::text::spells(a,t.names@,0,t.hyp.0@,seq![66usize])
-    &&& crate::text::spells(a,t.names@,0,body,seq![67usize])
-}
-
 proof fn write_board(t:Expected,d:Seq<Definition>,a:Seq<App>,ids:Seq<usize>)
     requires instance(d,ids,a),crate::text::source(t),129<=t.names@.len(),
         forall |k:int| 0<=k<64 ==> 3<= #[trigger] ids[k]<129,
-    ensures written(t,a,call_text(t,2,column_bytes(t,a,0))),
+    ensures crate::file::derivation(t,d,call_text(t,2,column_bytes(t,a,0)),a,66,67),
 {
     crate::text::names_clean(t);
     assert(crate::machine::formed(a,t.names@.len() as int,0));
@@ -1288,15 +1284,6 @@ proof fn write_board(t:Expected,d:Seq<Definition>,a:Seq<App>,ids:Seq<usize>)
     crate::conversion::formal_marker();
     crate::text::write_application(a,t.names@,67,seq![],column_bytes(t,a,0));
     assert(ext_equal(seq![67usize]+Seq::<usize>::empty(),seq![67usize]));
-}
-
-// Connect the expression built from operands to the existing file judgment
-// when its bytes occupy a declaration. No acceptance assumption is needed.
-pub proof fn written_conclusion(t:Expected,d:Seq<Definition>,ids:Seq<usize>,a:Seq<App>,k:int)
-    requires instance(d,ids,a),0<=k<t.rows@.len(),written(t,a,t.rows@[k].0@),
-    ensures conclusion_at(t,d,k,a,66,67),crate::file::conclusion(t,d,k),
-{
-    crate::conversion::formal_marker();
     assert(expand(d,a,0,0)==Some(0usize));
     assert forall |i:int| 0<=i<64 implies ({
         let x=a[66].args@[i];
@@ -1308,7 +1295,6 @@ pub proof fn written_conclusion(t:Expected,d:Seq<Definition>,ids:Seq<usize>,a:Se
         assert(a[i+2].id==ids[i]);
         assert(a[66].args@[i]==0 && a[67].args@[i]==i+2);
     }
-    assert(conclusion_at(t,d,k,a,66,67));
 }
 
 pub open spec fn logic_body(t:Expected,base:int,x:u64,y:u64)->Seq<u8> {
@@ -1394,6 +1380,70 @@ proof fn spell_arithmetic(t:Expected,d:Seq<Definition>,a:Seq<App>,r:Word,i:int)
         }
         spell_four(t,a,r,i,0,cells_text(t,r,i+1));
     }
+}
+
+// A different two-row target reuses only the fixed definitions. In
+// particular no conclusion of the reference file is copied to the target.
+proof fn transfer_library(t:Expected,u:Expected,d:Seq<Definition>)
+    requires crate::text::canonical_text(t),crate::text::canonical_text(u),
+        t.bodies@.len()==126,u.bodies@.len()==126,complete_library(t,d),
+    ensures crate::file::library(u,d),d.len()==126,
+{
+    crate::text::same_genesis(t,u);
+    assert forall |i:int| 0<=i<d.len() implies #[trigger] crate::file::definition_at(u,d,i) by {
+        let v=d[i];
+        assert(crate::file::definition_at(t,d,i));
+        crate::text::move_spelling(v.arena,t,u,i+3,v.vars,t.bodies@[i].0@,seq![v.root]);
+        assert(t.bodies@[i].0@==u.bodies@[i].0@);
+    }
+}
+
+proof fn transfer_board(t:Expected,u:Expected,d:Seq<Definition>,a:Seq<App>,k:int)
+    requires crate::text::canonical_text(t),crate::text::canonical_text(u),
+        t.names@.len()==129,u.names@.len()==129,t.hyp.0@==u.hyp.0@,0<=k<u.rows@.len(),
+        crate::file::derivation(t,d,u.rows@[k].0@,a,66,67),
+    ensures conclusion_at(u,d,k,a,66,67),crate::file::conclusion(u,d,k),
+{
+    crate::text::move_spelling(a,t,u,129,0,t.hyp.0@,seq![66usize]);
+    crate::text::move_spelling(a,t,u,129,0,u.rows@[k].0@,seq![67usize]);
+    assert(conclusion_at(u,d,k,a,66,67));
+}
+
+pub proof fn transfer_pair(t:Expected,u:Expected,d:Seq<Definition>,first:Seq<u8>,second:Seq<u8>,
+    a:Seq<App>,x:Seq<u8>,b:Seq<App>,y:Seq<u8>)
+    requires crate::text::canonical_text(t),crate::text::canonical_text(u),
+        t.bodies@.len()==126,fixed_library(t,d),
+        u.source.0@==crate::text::two_statements(first,second,x,y),
+        forall |i:int| 0<=i<first.len() ==> #[trigger] first[i]!=58,
+        forall |i:int| 0<=i<second.len() ==> #[trigger] second[i]!=58,
+        crate::file::derivation(t,d,x,a,66,67),crate::file::derivation(t,d,y,b,66,67),
+    ensures u.labels@[0].0@==first,u.labels@[1].0@==second,
+        u.rows@.len()==2,u.rows@[0].0@==x,u.rows@[1].0@==y,
+        fixed_library(u,d),crate::file::expanded(u),
+        conclusion_at(u,d,0,a,66,67),conclusion_at(u,d,1,b,66,67),
+{
+    crate::text::read_two(t,u,first,second,a,67,x,b,67,y);
+    transfer_library(t,u,d);
+    transfer_board(t,u,d,a,0);
+    transfer_board(t,u,d,b,1);
+    assert forall |k:int| 0<=k<u.rows@.len() implies #[trigger] crate::file::conclusion(u,d,k) by {
+        assert(k==0 || k==1);
+    }
+    assert(complete_library(u,d));
+    reveal(crate::file::expanded);
+}
+
+pub proof fn build_pair(t:Expected,u:Expected,d:Seq<Definition>,
+    a:Seq<App>,x:Seq<u8>,b:Seq<App>,y:Seq<u8>)
+    requires crate::text::canonical_text(t),fixed_library(t,d),
+        crate::text::replaced(t,u,x,y),
+        crate::file::derivation(t,d,x,a,66,67),crate::file::derivation(t,d,y,b,66,67),
+    ensures crate::text::canonical_text(u),fixed_library(u,d),crate::file::expanded(u),
+        conclusion_at(u,d,0,a,66,67),conclusion_at(u,d,1,b,66,67),
+        crate::pairing(u.labels@)==crate::pairing(t.labels@),
+{
+    crate::text::write_two(t,u,a,67,x,b,67,y);
+    transfer_pair(t,u,d,t.labels@[0].0@,t.labels@[1].0@,a,x,b,y);
 }
 
 // The receiver fixes the family, both input words and the candidate word.

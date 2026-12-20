@@ -952,8 +952,7 @@ fn fixed_prefix_and_complete_consumption() {
     assert!(verify(&over).is_err());
 }
 
-#[test]
-fn repeated_premise_is_checked_against_the_original_source() {
+fn two_meet_rows() -> (String, Vec<u8>, usize) {
     let (mut text, data, th, proof, statement) = fixture();
     let second = text.len();
     text.push_str(&text[GENESIS.len()..].replacen("example:", "another:", 1));
@@ -972,6 +971,40 @@ fn repeated_premise_is_checked_against_the_original_source() {
     bytes.extend(&data[proof..statement]);
     bytes.extend(data[statement..data.len() - 5].repeat(2));
     bytes.extend([0; 5]);
+    (text, bytes, second)
+}
+
+#[test]
+fn two_row_reference_requires_matching_labels() {
+    use omega64mm0_core::{reference::check, text::Expected};
+    let (text, proof, _) = two_meet_rows();
+    let terms = genesis_terms();
+    let names: Vec<_> = terms.names.iter().map(|s| Cursor(s.as_bytes())).collect();
+    let bodies: Vec<_> = terms.bodies.iter().map(|s| Cursor(s.as_bytes())).collect();
+    let premise = format!("( board{} )", " ok".repeat(64));
+    let conclusion = format!("( board{} )", " ( meet00 ok bad )".repeat(64));
+    let first = text.replacen("example:", "sample_witness:", 1);
+    for (label, expected) in [
+        ("sample_sound", Ok(2)),
+        ("other_sound", Err("MISSING_WITNESS_PROOF")),
+    ] {
+        let source = first.replacen("another:", &format!("{label}:"), 1);
+        let t = Expected {
+            source: Cursor(source.as_bytes()),
+            names: &names,
+            bodies: &bodies,
+            rows: &[Cursor(conclusion.as_bytes()); 2],
+            labels: &[Cursor(b"sample_witness"), Cursor(label.as_bytes())],
+            hyp: Cursor(premise.as_bytes()),
+        };
+        assert_eq!(verify_strict(GENESIS, source.as_bytes(), &proof), expected);
+        assert_eq!(check(t, &proof), expected.map(|_| ()));
+    }
+}
+
+#[test]
+fn repeated_premise_is_checked_against_the_original_source() {
+    let (text, bytes, second) = two_meet_rows();
     assert_eq!(verify_strict(GENESIS, text.as_bytes(), &bytes), Ok(2));
     let dollar = second + text[second..].find("$ board ok").unwrap();
     for i in [dollar, dollar + 8] {

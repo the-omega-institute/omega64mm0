@@ -425,14 +425,13 @@ pub open spec fn library(t:Expected,d:Seq<Definition>)->bool {
     forall |k:int| 0<=k<d.len() ==> #[trigger] definition_at(t,d,k)
 }
 
-// Both boards use the same checked applications. The hypothesis must
-// contain literal ok constants, even if other terms also reduce to ok.
-pub open spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:usize,e:usize)->bool {
-    &&& 0<=k<t.rows@.len()
+// State the conversion before choosing a row. Its only hypothesis is
+// the literal ok board, even if other terms would also reduce to ok.
+pub open spec fn derivation(t:Expected,d:Seq<Definition>,body:Seq<u8>,a:Seq<App>,h:usize,e:usize)->bool {
     &&& a.len()<=usize::MAX
     &&& machine::formed(a,t.names@.len() as int,0)
     &&& crate::text::spells(a,t.names@,0,t.hyp.0@,seq![h])
-    &&& crate::text::spells(a,t.names@,0,t.rows@[k].0@,seq![e])
+    &&& crate::text::spells(a,t.names@,0,body,seq![e])
     &&& h<a.len() && a[h as int].id==2 && a[h as int].args@.len()==64
     &&& e<a.len() && a[e as int].id==2 && a[e as int].args@.len()==64
     &&& forall |w:int| 0<=w<64 ==> ({
@@ -442,6 +441,11 @@ pub open spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:u
         &&& j<e && conversion::expand(d,a,0,j as int)==Some(0usize)
         &&& conversion::expand(d,a,0,x as int)==conversion::expand(d,a,0,j as int)
     })
+}
+
+pub open spec fn conclusion_at(t:Expected,d:Seq<Definition>,k:int,a:Seq<App>,h:usize,e:usize)->bool {
+    &&& 0<=k<t.rows@.len()
+    &&& derivation(t,d,t.rows@[k].0@,a,h,e)
 }
 
 pub open spec fn conclusion(t:Expected,d:Seq<Definition>,k:int)->bool {
