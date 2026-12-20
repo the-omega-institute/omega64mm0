@@ -503,7 +503,7 @@ proof fn pack_columns(t:Expected,d:Seq<Definition>,w:Word,j:int)
     }
 }
 
-pub(super) proof fn replay_columns(t:Expected,d:Seq<Definition>,x:u64,y:u64,sub:bool)
+pub(in crate::columns) proof fn replay_columns(t:Expected,d:Seq<Definition>,x:u64,y:u64,sub:bool)
     requires fixed_library(t,d),
     ensures replay_word(d,x,y,sub)==canonical(x,y,sub),
 {

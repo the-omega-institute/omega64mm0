@@ -116,7 +116,7 @@ pub open spec fn trial_column(n:u64,y:u64,j:u64)->u64 {
         | (if (n & low)<(y & low) {1u64} else {0u64})
 }
 
-proof fn trial_digit(x:u64,j:u64)
+pub(super) proof fn trial_digit(x:u64,j:u64)
     requires j<64,
     ensures high(x as int,j as int)==x>>j,
         (digit(x as int,j as int)==1)==(x & (1u64<<j)!=0),
@@ -714,7 +714,7 @@ proof fn expected_choice(v:Request,k:int)
 
 // Recover the word from the actual application heads. A borrow
 // encodes a quotient bit with the opposite polarity to a sum.
-spec fn read_output(d:Seq<Definition>,a:Seq<App>,xs:Seq<usize>)->int
+pub(super) open spec fn read_output(d:Seq<Definition>,a:Seq<App>,xs:Seq<usize>)->int
     decreases xs.len(),
 {
     if xs.len()==0 {0} else {
@@ -759,14 +759,14 @@ pub open spec fn pair(u:Expected,row:int,s:Seq<int>,v:Request,z:u64)->bool {
     &&& u.rows@[2*row].0@==call_text(u,2,bits(u,v,z,0))
 }
 
-spec fn checked_layout<'a>(target:Seq<u8>,mmb:Seq<u8>,n:usize)->Expected<'a> {
+pub(super) open spec fn checked_layout<'a>(target:Seq<u8>,mmb:Seq<u8>,n:usize)->Expected<'a> {
     choose |t:Expected| t.source.0@==target && t.rows@.len()==n
         && #[trigger] crate::file::accepted(mmb,t) && crate::file::expanded(t)
         && crate::pairing(t.labels@)==Some(None)
         && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@)
 }
 
-spec fn definitions(t:Expected)->Seq<Definition> {
+pub(super) open spec fn definitions(t:Expected)->Seq<Definition> {
     choose |d:Seq<Definition>| #[trigger] complete_library(t,d)
 }
 
@@ -775,6 +775,14 @@ spec fn definitions(t:Expected)->Seq<Definition> {
 pub closed spec fn checked_output(target:Seq<u8>,mmb:Seq<u8>,n:usize,row:int)->int {
     let t=checked_layout(target,mmb,n);
     witness_value(t,definitions(t),2*row)
+}
+
+pub(super) proof fn output_at(target:Seq<u8>,m:Seq<u8>,n:usize,row:int)
+    ensures ({
+        let t=checked_layout(target,m,n);
+        checked_output(target,m,n,row)==witness_value(t,definitions(t),2*row)
+    }),
+{
 }
 
 proof fn open_sound(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<int>)
@@ -806,7 +814,7 @@ proof fn open_sound(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<
     (t,d)
 }
 
-spec fn witness_value(t:Expected,d:Seq<Definition>,k:int)->int {
+pub(super) open spec fn witness_value(t:Expected,d:Seq<Definition>,k:int)->int {
     let (a,h,e)=choose |a:Seq<App>,h:usize,e:usize| #[trigger] conclusion_at(t,d,k,a,h,e);
     read_output(d,a,a[e as int].args@)
 }
@@ -828,6 +836,39 @@ proof fn close_witness(t:Expected,d:Seq<Definition>,u:Expected,k:int,v:Request,z
     read_application(a,t.names@,0,e,seq![],2,bits(t,v,z,0));
     assert(ext_equal(xs+seq![VAR]+seq![],xs+seq![VAR]));
     witness_scan(t,d,a,xs,v,z,0);
+}
+
+// A sum witness uses the final word of a request. There are no division
+// steps or sound-table slots in the direct add/subtract format.
+pub open spec fn sum_witness(w:Word)->Request {
+    Request{x:0,positive:false,quotient:false,gx:seq![],gy:seq![],
+        before:w,after:w,work:Run{n:0,y:0,q:0,r:seq![],sub:seq![]}}
+}
+
+pub(super) proof fn sum_output(t:Expected,m:Seq<u8>,row:int,w:Word,z:u64)
+    requires crate::reference::established(crate::GENESIS@),crate::text::canonical_text(t),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),
+        w==canonical(w.left,w.right,w.sub),0<=2*row<t.rows@.len(),
+        t.rows@[2*row].0@==call_text(t,2,bits(t,sum_witness(w),z,0)),
+    ensures z==w.value,z==checked_output(t.source.0@,m,t.rows@.len() as usize,row),
+{
+    let u=checked_layout(t.source.0@,m,t.rows@.len() as usize);
+    crate::file::accepted_source(m,u);
+    crate::text::checked_layout(u);
+    crate::text::same_text(u,t);
+    crate::text::names_clean(u);
+    let d=definitions(u);
+    let reference=choose |v:Expected| crate::text::canonical_text(v) && #[trigger] table_sources(v)
+        && crate::reference::spelling(v);
+    same_tables(u,reference);
+    crate::file::inspect_expansion(u);
+    tables_from_text(u,d);
+    all_inputs(w.left,w.right,w.sub);
+    assert forall |i:int| 0<=i<64 implies #[trigger] equation(w,i) by {
+        assert(encoded(w,i));
+        column_identity(digit(w.left as int,i),digit(w.right as int,i),w.flags[i],w.sub);
+    }
+    close_witness(u,d,t,2*row,sum_witness(w),z);
 }
 
 pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:Seq<int>,v:Request,z:u64)

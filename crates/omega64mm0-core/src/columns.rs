@@ -896,6 +896,7 @@ proof fn logic_scan(t:Expected,mmb:Seq<u8>,d:Seq<Definition>,r:LogicWord,
         forall |p:int| 0<=p<xs.len() ==> #[trigger] xs[p]<a.len() && expand(d,a,0,xs[p] as int)==Some(0usize),
         crate::text::spells(a,t.names@,0,logic_cells(t,r,i),xs+seq![VAR]),
     ensures i<64 ==> r.value>>(i as usize)==logic_value(r.base,r.x,r.y)>>(i as usize),
+        high(r.value as int,i)==division::read_output(d,a,xs),
     decreases 64-i,
 {
     let x=r.value;
@@ -922,6 +923,11 @@ proof fn logic_scan(t:Expected,mmb:Seq<u8>,d:Seq<Definition>,r:LogicWord,
             assert(xs.skip(1)[k]==xs[k+1]);
         }
         logic_scan(t,mmb,d,r,a,xs.skip(1),i+1);
+        division::trial_digit(x,i as u64);
+        let k=i as u64;
+        assert(((x>>w)&1)==(x>>k)%2u64) by(bit_vector) requires w==k;
+        assert(division::construct::read_slot(d,id)==p);
+        assert(high(x as int,i)==digit(x as int,i)+2*high(x as int,i+1));
         if w==63 {
             assert(x>>w==y>>w) by(bit_vector)
                 requires w==63, (x>>w)&1==(y>>w)&1;
@@ -929,7 +935,7 @@ proof fn logic_scan(t:Expected,mmb:Seq<u8>,d:Seq<Definition>,r:LogicWord,
             assert(x>>w==y>>w) by(bit_vector)
                 requires w<63, x>>((w+1) as usize)==y>>((w+1) as usize), (x>>w)&1==(y>>w)&1;
         }
-    }
+    } else {bound(x,64);}
 }
 
 proof fn same_logic_cells(t:Expected,u:Expected,r:LogicWord,i:int)
@@ -957,11 +963,9 @@ pub proof fn logic_from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,k:
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),logic_request(u,k,r),
     ensures n==u.rows@.len(),r.value==logic_value(r.base,r.x,r.y),
+        k%2==0 ==> r.value==division::checked_output(target,mmb,n,k/2),
 {
-    let t=choose |t:Expected| t.source.0@==target && t.rows@.len()==n
-        && #[trigger] crate::file::accepted(mmb,t) && crate::file::expanded(t)
-        && crate::pairing(t.labels@)==Some(None)
-        && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@);
+    let t=division::checked_layout(target,mmb,n);
     crate::file::accepted_source(mmb,t);
     crate::text::checked_layout(t);
     crate::text::same_text(t,u);
@@ -971,7 +975,7 @@ pub proof fn logic_from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,k:
     assert(t.names@[2].0@==u.names@[2].0@);
     assert(logic_request(t,k,r));
     crate::file::inspect_expansion(t);
-    let d=choose |d:Seq<Definition>| #[trigger] complete_library(t,d);
+    let d=division::definitions(t);
     assert(crate::file::conclusion(t,d,k));
     let (a,h,e)=choose |a:Seq<App>,h:usize,e:usize| #[trigger] conclusion_at(t,d,k,a,h,e);
     crate::conversion::formal_marker();
@@ -980,9 +984,113 @@ pub proof fn logic_from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,k:
     crate::text::read_application(a,t.names@,0,e,seq![],2,logic_cells(t,r,0));
     assert(ext_equal(xs+seq![VAR]+seq![],xs+seq![VAR]));
     logic_scan(t,mmb,d,r,a,xs,0);
+    if k%2==0 {
+        division::output_at(target,mmb,n,k/2);
+        assert(k==2*(k/2));
+        assert(division::witness_value(t,d,k)==r.value);
+    }
     let x=r.value;
     let y=logic_value(r.base,r.x,r.y);
     assert(x>>0usize==x && y>>0usize==y) by(bit_vector);
+}
+
+// Rebuild a bitwise board from its input-selected definition heads.
+// Both theorem bodies use the same 64 calls in this format.
+pub open spec fn logic_pack(d:Seq<Definition>,base:int,x:u64,y:u64,i:int)->int
+    decreases 64-i,
+{
+    if i>=64 {0} else {
+        let id=logic_id(base,x,y,i as usize);
+        division::construct::read_slot(d,id)+2*logic_pack(d,base,x,y,i+1)
+    }
+}
+
+proof fn pack_suffix(t:Expected,d:Seq<Definition>,base:int,x:u64,y:u64,i:int)
+    requires fixed_library(t,d),base==5 || base==9 || base==13,0<=i<=64,
+    ensures logic_pack(d,base,x,y,i)==high(logic_value(base,x,y) as int,i),
+    decreases 64-i,
+{
+    let v=logic_value(base,x,y);
+    if i==64 {bound(v,i);} else {
+        pack_suffix(t,d,base,x,y,i+1);
+        bit_choice(base,x,y,i as usize);
+        let id=logic_id(base,x,y,i as usize);
+        assert(head(d,id)==Some(expected_slot(id) as usize));
+        let w=i as usize;
+        let k=i as u64;
+        division::trial_digit(v,k);
+        assert(((v>>w)&1)==(v>>k)%2u64) by(bit_vector) requires w==k;
+        assert(division::construct::read_slot(d,id)==digit(v as int,i));
+        assert(high(v as int,i)==digit(v as int,i)+2*high(v as int,i+1));
+    }
+}
+
+pub open spec fn logic_pair(t:Expected,row:int,base:int,x:u64,y:u64,z:u64)->bool {
+    let r=LogicWord{base,x,y,value:z};
+    &&& logic_request(t,2*row,r)
+    &&& logic_request(t,2*row+1,r)
+}
+
+pub proof fn replay_logic(t:Expected,m:Seq<u8>,row:int,base:int,x:u64,y:u64)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),base==5 || base==9 || base==13,
+    ensures fixed_library(t,d),({
+        let z=logic_pack(d,base,x,y,0);
+        &&& z==logic_value(base,x,y)
+        &&& logic_pair(t,row,base,x,y,z as u64) <==>
+            (exists |v:u64| #[trigger] logic_pair(t,row,base,x,y,v))
+        &&& forall |v:u64| #[trigger] logic_pair(t,row,base,x,y,v) ==>
+            v==z && v==division::checked_output(t.source.0@,m,t.rows@.len() as usize,row)
+    }),
+{
+    let d=choose |d:Seq<Definition>| #[trigger] fixed_library(t,d);
+    pack_suffix(t,d,base,x,y,0);
+    let z=logic_pack(d,base,x,y,0);
+    assert forall |v:u64| #[trigger] logic_pair(t,row,base,x,y,v) implies
+        v==z && v==division::checked_output(t.source.0@,m,t.rows@.len() as usize,row) by {
+        logic_from_checked(t.source.0@,m,t.rows@.len() as usize,t,2*row,LogicWord{base,x,y,value:v});
+    }
+    if logic_pair(t,row,base,x,y,z as u64) {
+        assert(exists |v:u64| #[trigger] logic_pair(t,row,base,x,y,v));
+    }
+    d
+}
+
+// The family loses the distinction between set intersection and bitwise AND.
+// Only an independently bound source can supply the original opcode and slots.
+pub open spec fn logic_family(op:u64)->int {
+    if op==21 || op==25 {5} else if op==26 {9} else if op==27 {13} else {-1}
+}
+
+pub open spec fn logic_row(t:Expected,row:int,op:u64,refs:u64,x:u64,y:u64,unused:u64,v:u64)->bool {
+    &&& op==21 || 25<=op<=27
+    &&& direct_slots(op,refs,y,unused)
+    &&& logic_pair(t,row,logic_family(op),x,y,v)
+}
+
+pub proof fn direct_logic(t:Expected,m:Seq<u8>,row:int,op:u64,refs:u64,x:u64,y:u64,unused:u64)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),op==21 || 25<=op<=27,
+    ensures fixed_library(t,d),({
+        let base=logic_family(op);
+        let z=logic_pack(d,base,x,y,0);
+        &&& z==if op==26 {x|y} else if op==27 {x^y} else {x&y}
+        &&& logic_row(t,row,op,refs,x,y,unused,z as u64) <==>
+            (exists |v:u64| #[trigger] logic_row(t,row,op,refs,x,y,unused,v))
+        &&& forall |v:u64| #[trigger] logic_row(t,row,op,refs,x,y,unused,v) ==>
+            v==z && v==division::checked_output(t.source.0@,m,t.rows@.len() as usize,row)
+    }),
+{
+    let d=replay_logic(t,m,row,logic_family(op),x,y);
+    let z=logic_pack(d,logic_family(op),x,y,0) as u64;
+    if logic_row(t,row,op,refs,x,y,unused,z) {
+        assert(exists |v:u64| #[trigger] logic_row(t,row,op,refs,x,y,unused,v));
+    }
+    d
 }
 
 proof fn read_combined(t:Expected,d:Seq<Definition>,id:int,s:int,f:int)
@@ -1147,6 +1255,85 @@ pub proof fn from_checked(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,k:int,x:
     assert(t.names@[2].0@==u.names@[2].0@);
     assert(request(t,k,x,y,sub,r));
     from_text(t,mmb,k,r);
+}
+
+// Direct columns take resolved x and y, together with the source's
+// reference mask. An unused position must be a literal zero. Resolving
+// an earlier row to zero cannot discharge that obligation.
+pub open spec fn direct_slots(op:u64,refs:u64,y:u64,z:u64)->bool {
+    &&& z==0
+    &&& if op==32 {refs<2 && y==0} else {refs<4}
+}
+
+pub proof fn unused_slots(op:u64,refs:u64,y:u64,z:u64)
+    ensures direct_slots(op,refs,y,z) <==> (
+        refs<8 && refs&4==0 && z==0 && (op==32 ==> refs&2==0 && y==0)
+    ),
+{
+    assert((refs<4)==(refs<8 && refs&4==0)) by(bit_vector);
+    assert((refs<2)==(refs<4 && refs&2==0)) by(bit_vector);
+}
+
+pub open spec fn arithmetic_pair(t:Expected,row:int,op:u64,refs:u64,x:u64,y:u64,z:u64,
+    w:Word,v:u64)->bool {
+    &&& op==22 || op==24 || op==32
+    &&& direct_slots(op,refs,y,z)
+    &&& 0<=row
+    &&& request(t,2*row+1,if op==32 {0u64} else {x},if op==32 {x} else {y},op!=22,w)
+    &&& t.rows@[2*row].0@==call_text(t,2,division::bits(t,division::sum_witness(w),v,0))
+}
+
+pub open spec fn arithmetic_word(d:Seq<Definition>,op:u64,x:u64,y:u64)->Word {
+    if op==32 {division::construct::replay_word(d,0,x,true)}
+    else {division::construct::replay_word(d,x,y,op==24)}
+}
+
+proof fn arithmetic_unique(t:Expected,m:Seq<u8>,row:int,op:u64,refs:u64,x:u64,y:u64,z:u64,
+    a:Word,v:u64)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        arithmetic_pair(t,row,op,refs,x,y,z,a,v),
+    ensures a==canonical(if op==32 {0u64} else {x},if op==32 {x} else {y},op!=22),
+        v==a.value,v==division::checked_output(t.source.0@,m,t.rows@.len() as usize,row),
+{
+    let l=if op==32 {0u64} else {x};
+    let r=if op==32 {x} else {y};
+    from_checked(t.source.0@,m,t.rows@.len() as usize,t,2*row+1,l,r,op!=22,a);
+    division::sum_output(t,m,row,a,v);
+}
+
+pub proof fn direct_arithmetic(t:Expected,m:Seq<u8>,row:int,op:u64,refs:u64,x:u64,y:u64,z:u64)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),op==22 || op==24 || op==32,
+    ensures fixed_library(t,d),({
+        let w=arithmetic_word(d,op,x,y);
+        &&& links(w) && result(w)
+        &&& w.value==(if op==32 {-(x as int)} else if op==24 {x-y} else {x+y})%18446744073709551616int
+        &&& w.flags[64]==1 <==> (if op==32 {x!=0} else if op==24 {x<y} else {x+y>u64::MAX})
+        &&& forall |j:int| 0<=j<64 ==> #[trigger] encoded(w,j)
+        &&& arithmetic_pair(t,row,op,refs,x,y,z,w,w.value) <==>
+            (exists |a:Word,v:u64| #[trigger] arithmetic_pair(t,row,op,refs,x,y,z,a,v))
+        &&& forall |a:Word,v:u64| #[trigger] arithmetic_pair(t,row,op,refs,x,y,z,a,v) ==>
+            a==w && v==w.value && v==division::checked_output(t.source.0@,m,t.rows@.len() as usize,row)
+    }),
+{
+    let d=choose |d:Seq<Definition>| #[trigger] fixed_library(t,d);
+    let l=if op==32 {0u64} else {x};
+    let r=if op==32 {x} else {y};
+    division::construct::replay_columns(t,d,l,r,op!=22);
+    all_inputs(l,r,op!=22);
+    let w=arithmetic_word(d,op,x,y);
+    assert(w==canonical(l,r,op!=22));
+    assert forall |a:Word,v:u64| #[trigger] arithmetic_pair(t,row,op,refs,x,y,z,a,v) implies
+        a==w && v==w.value && v==division::checked_output(t.source.0@,m,t.rows@.len() as usize,row) by {
+        arithmetic_unique(t,m,row,op,refs,x,y,z,a,v);
+    }
+    if arithmetic_pair(t,row,op,refs,x,y,z,w,w.value) {
+        assert(exists |a:Word,v:u64| #[trigger] arithmetic_pair(t,row,op,refs,x,y,z,a,v));
+    }
+    d
 }
 
 }
