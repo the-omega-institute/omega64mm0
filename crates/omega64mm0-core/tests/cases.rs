@@ -852,6 +852,36 @@ fn fixed_prefix_and_complete_consumption() {
 }
 
 #[test]
+fn repeated_premise_is_checked_against_the_original_source() {
+    let (mut text, data, th, proof, statement) = fixture();
+    let second = text.len();
+    text.push_str(&text[GENESIS.len()..].replacen("example:", "another:", 1));
+    let body = &data[th + 8..proof];
+    let mut bytes = data[..th].to_vec();
+    bytes[12..16].copy_from_slice(&2u32.to_le_bytes());
+    for i in 0..2 {
+        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(((th + 16 + i * body.len().next_multiple_of(8)) as u32).to_le_bytes());
+    }
+    bytes.extend(body);
+    bytes.resize(bytes.len().next_multiple_of(8), 0);
+    bytes.extend(body);
+    let offset = bytes.len() as u32;
+    bytes[24..28].copy_from_slice(&offset.to_le_bytes());
+    bytes.extend(&data[proof..statement]);
+    bytes.extend(data[statement..data.len() - 5].repeat(2));
+    bytes.extend([0; 5]);
+    assert_eq!(verify_strict(GENESIS, text.as_bytes(), &bytes), Ok(2));
+    let dollar = second + text[second..].find("$ board ok").unwrap();
+    for i in [dollar, dollar + 8] {
+        let mut changed = text.as_bytes().to_vec();
+        changed[i] = b'x';
+        assert!(verify_strict(GENESIS, &changed, &bytes).is_err());
+    }
+    assert!(verify_strict(GENESIS, &text.as_bytes()[..dollar + 4], &bytes).is_err());
+}
+
+#[test]
 fn changed_target_cannot_reuse_a_proof() {
     let (target, bytes, ..) = fixture();
     for (from, to) in [

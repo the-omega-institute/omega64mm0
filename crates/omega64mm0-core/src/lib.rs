@@ -44,15 +44,24 @@ fn until<'a>(src: &mut Cursor<'a>, delimiter: u8) -> Check<&'a [u8]> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> r.unwrap().len()>0 && final(line).0.len()+5<=old(line).0.len()
-        && final(line).0.len()+r.unwrap().len()<=old(line).0.len(),
+    ensures r.is_ok() ==> 3<=r.unwrap().len()<=16777216
+        && final(line).0.len()+r.unwrap().len()+2<=old(line).0.len(),
 ))]
-fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
+fn formula_bytes<'a>(line: &mut Cursor<'a>) -> Check<&'a [u8]> {
     until(line, b'$')?;
     let expr = until(line, b'$')?;
     if expr.len() < 3 || expr.len() > 16777216 {
         return Err(MATCH);
     }
+    Ok(expr)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures r.is_ok() ==> r.unwrap().len()>0 && final(line).0.len()+5<=old(line).0.len()
+        && final(line).0.len()+r.unwrap().len()<=old(line).0.len(),
+))]
+fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
+    let expr = formula_bytes(line)?;
     let mut i = 1;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant 1<=i<expr.len(),decreases expr.len()-i,
@@ -234,15 +243,11 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
                 assert(stored(definitions@)+stored(conclusions@)+premise.len()
                     +line.0.len()+src.0.len()+6*definitions.len()+10*labels.len()<=target.len());
             }
-            let h = formula(&mut line)?;
-            #[cfg(verus_keep_ghost)]
-            proof! {
-                // Reserve the entire unparsed tail while both premises can be live.
-                assert(stored(definitions@)+stored(conclusions@)+premise.len()+h.len()
-                    +line.0.len()+src.0.len()+6*definitions.len()+10*labels.len()<=target.len());
-            }
             if conclusions.is_empty() {
-                premise = h;
+                premise = formula(&mut line)?;
+            } else {
+                // check_content compares every occurrence with the first premise.
+                formula_bytes(&mut line)?;
             }
             let result = formula(&mut line)?;
             #[cfg(verus_keep_ghost)]
