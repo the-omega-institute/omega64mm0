@@ -921,6 +921,491 @@ proof fn replay_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64)
     assert(ext_equal(a.carry,b.carry));
 }
 
+// Three expression nodes per product slot. Both additions use the same
+// candidate output. Only the branch selected by the actual AND has to
+// expand to ok. Unused slots and all padding columns point to literal 0.
+spec fn branch(j:int,b:int)->int { 113+4*(j/2%2)+2*b+j%2 }
+
+spec fn placed_add(c:App,j:int,b:int,p:int)->bool {
+    &&& c.id==branch(j,b)
+    &&& c.args@.len()==4
+    &&& forall |k:int| 0<=k<4 ==> #[trigger] c.args@[k]==if k==p {0usize} else {1usize}
+}
+
+spec fn triple(a:Seq<App>,j:int)->bool {
+    let i=2+3*j;
+    &&& placed_add(a[i],j,0,response(j))
+    &&& placed_add(a[i+1],j,1,response(j))
+    &&& binary(a,i+2,5+j/4,i,i+1)
+}
+
+spec fn target(s:Seq<int>,j:int)->int {
+    if j<16 && s[j]>=0 {4+3*j} else {0int}
+}
+
+spec fn nested(a:Seq<App>,s:Seq<int>)->bool {
+    &&& a.len()==68 && leaf(a,0,0) && leaf(a,1,1)
+    &&& forall |j:int| 0<=j<16 ==> #[trigger] triple(a,j)
+    &&& forall |i:int| 50<=i<66 ==> #[trigger] leaf(a,i,0)
+    &&& a[66].id==2 && a[67].id==2
+    &&& a[66].args@.len()==64 && a[67].args@.len()==64
+    &&& forall |j:int| 0<=j<64 ==> #[trigger] a[66].args@[j]==0
+    &&& forall |j:int| 0<=j<64 ==> #[trigger] a[67].args@[j]==target(s,j)
+}
+
+fn addition(j:usize,b:usize,p:usize)->(c:App)
+    requires j<16,b<2,p<4,
+    ensures placed_add(c,j as int,b as int,p as int),
+{
+    let mut args=alloc::vec::Vec::new();
+    while args.len()<4
+        invariant args.len()<=4,forall |k:int| 0<=k<args.len() ==>
+            #[trigger] args@[k]==if k==p {0usize} else {1usize},
+        decreases 4-args.len(),
+    {
+        let lit=if args.len()==p {0usize} else {1usize};
+        args.push(lit);
+    }
+    App{id:113+4*(j/2%2)+2*b+j%2,args}
+}
+
+fn nested_board(p:&alloc::vec::Vec<usize>,used:&[bool;16],
+    Ghost(d):Ghost<Seq<Definition>>,Ghost(s):Ghost<Seq<int>>)->(a:alloc::vec::Vec<App>)
+    requires projections(d,p@),shape(s),
+        forall |j:int| 0<=j<16 ==> (#[trigger] used@[j])==(s[j]>=0),
+        forall |j:int| 0<=j<16 ==> head(d,5+j/4)==Some(#[trigger] selected(j) as usize)
+            && head(d,branch(j,selected(j)))==Some(response(j) as usize)
+            && (s[j]>=0 ==> s[j]==response(j)),
+    ensures nested(a@,s),
+{
+    use alloc::vec::Vec;
+    let mut a=Vec::new();
+    a.push(App{id:0,args:Vec::new()});
+    a.push(App{id:1,args:Vec::new()});
+    let mut hyp=Vec::new();
+    let mut end=Vec::new();
+    let mut j=0usize;
+    while j<64
+        invariant j<=64,hyp.len()==j,end.len()==j,
+            a.len()==if j<=16 {2+3*j} else if j<32 {34+j} else {66int},
+            leaf(a@,0,0),leaf(a@,1,1),projections(d,p@),shape(s),
+            forall |k:int| 0<=k<16 ==> (#[trigger] used@[k])==(s[k]>=0),
+            forall |k:int| 0<=k<16 ==> head(d,5+k/4)==Some(#[trigger] selected(k) as usize)
+                && head(d,branch(k,selected(k)))==Some(response(k) as usize)
+                && (s[k]>=0 ==> s[k]==response(k)),
+            forall |k:int| 0<=k<j && k<16 ==> #[trigger] triple(a@,k),
+            forall |i:int| 50<=i<a.len() ==> #[trigger] leaf(a@,i,0),
+            forall |k:int| 0<=k<j ==> #[trigger] hyp@[k]==0,
+            forall |k:int| 0<=k<j ==> #[trigger] end@[k]==target(s,k),
+        decreases 64-j,
+    {
+        let ghost prev=a@;
+        let mut root=0usize;
+        if j<16 {
+            let h=5+j/4;
+            let b=p[h];
+            assert(head(d,h as int)==Some(selected(j as int) as usize));
+            assert(b==selected(j as int));
+            let id=113+4*(j/2%2)+2*b+j%2;
+            assert(head(d,id as int)==Some(p@[id as int]));
+            let pos=p[id];
+            proof {response_equation(j as int);}
+            assert(pos==response(j as int));
+            let left=addition(j,0,pos);
+            let right=addition(j,1,pos);
+            let mut args=Vec::new();
+            args.push(2+3*j);
+            args.push(3+3*j);
+            a.push(left);
+            a.push(right);
+            a.push(App{id:h,args});
+            if used[j] {root=4+3*j;}
+            assert(triple(a@,j as int));
+        } else if j<32 {
+            a.push(App{id:0,args:Vec::new()});
+        }
+        let ghost old_end=end@;
+        assert(root==target(s,j as int));
+        hyp.push(0usize);
+        end.push(root);
+        assert forall |k:int| 0<=k<j+1 implies #[trigger] end@[k]==target(s,k) by {
+            if k<j {assert(old_end[k]==target(s,k));}
+        }
+        assert forall |k:int| 0<=k<j+1 && k<16 implies #[trigger] triple(a@,k) by {
+            if k<j {assert(triple(prev,k));}
+        }
+        assert forall |i:int| 50<=i<a.len() implies #[trigger] leaf(a@,i,0) by {
+            if i<prev.len() {assert(leaf(prev,i,0));}
+        }
+        j+=1;
+    }
+    assert(a.len()==66 && hyp.len()==64 && end.len()==64);
+    let ghost prev=a@;
+    a.push(App{id:2,args:hyp});
+    a.push(App{id:2,args:end});
+    assert forall |k:int| 0<=k<16 implies #[trigger] triple(a@,k) by {assert(triple(prev,k));}
+    assert forall |i:int| 50<=i<66 implies #[trigger] leaf(a@,i,0) by {assert(leaf(prev,i,0));}
+    assert forall |k:int| 0<=k<64 implies #[trigger] a@[67].args@[k]==target(s,k) by {
+        assert(end@[k]==target(s,k));
+    }
+    a
+}
+
+proof fn nested_shape(a:Seq<App>,s:Seq<int>)
+    requires nested(a,s),
+    ensures formed(a,129,0),
+{
+    assert forall |i:int| 0<=i<a.len() implies ({
+        let x=#[trigger] a[i];
+        &&& x.id<129 && x.args@.len()==crate::machine::arity(x.id)
+        &&& forall |k:int| 0<=k<x.args@.len() ==> ({
+            let p=#[trigger] x.args@[k];
+            p<i && a[p as int].id!=2
+        })
+    }) by {
+        let x=a[i];
+        if 2<=i<50 {
+            let j=(i-2)/3;
+            let b=(i-2)%3;
+            assert(triple(a,j));
+            if b<2 {
+                assert(placed_add(x,j,b,response(j)));
+                assert forall |k:int| 0<=k<x.args@.len() implies ({
+                    let p=#[trigger] x.args@[k];
+                    p<i && a[p as int].id!=2
+                }) by {assert(x.args@[k]<=1);}
+            } else {
+                assert(x.args@[0]==i-2 && x.args@[1]==i-1);
+                assert forall |k:int| 0<=k<x.args@.len() implies ({
+                    let p=#[trigger] x.args@[k];
+                    p<i && a[p as int].id!=2
+                }) by {assert(k==0 || k==1);}
+            }
+        } else if 50<=i<66 {assert(leaf(a,i,0));}
+        else if i>=66 {
+            assert forall |k:int| 0<=k<x.args@.len() implies ({
+                let p=#[trigger] x.args@[k];
+                p<i && a[p as int].id!=2
+            }) by {
+                if i==67 && k<16 {assert(triple(a,k));}
+            }
+        }
+    }
+}
+
+proof fn selected_ok(t:Expected,d:Seq<Definition>,a:Seq<App>,s:Seq<int>,j:int)
+    requires fixed_library(t,d),nested(a,s),0<=j<16,
+    ensures expand(d,a,0,4+3*j)==Some(0usize),
+{
+    crate::conversion::formal_marker();
+    let b=selected(j);
+    let h=5+j/4;
+    let id=branch(j,b);
+    let child=2+3*j+b;
+    assert(triple(a,j));
+    assert(placed_add(a[child],j,b,response(j)));
+    assert(head(d,h)==Some(expected_slot(h) as usize));
+    assert(expected_slot(h)==b);
+    assert(head(d,id)==Some(expected_slot(id) as usize));
+    assert(expected_slot(id)==response(j));
+    assert(crate::file::definition_at(t,d,h-3) && crate::file::definition_at(t,d,id-3));
+    assert(a[child].args@[response(j)]==0);
+    assert(expand(d,a,0,0)==Some(0usize));
+    assert(expand(d,a,0,child)==Some(0usize));
+    assert(a[4+3*j].args@[b]==child);
+    assert(expand(d,a,0,4+3*j)==expand(d,a,0,child));
+}
+
+proof fn branch_text(t:Expected,c:App,j:int,b:int,p:int,tail:Seq<u8>)
+    requires 0<=j<16,0<=b<2,0<=p<4,placed_add(c,j,b,p),
+    ensures call_text(t,c.id as int,literals(t,c.args@,0,tail))==add(t,j,b,p,tail),
+        forall |k:int| 0<=k<4 ==> #[trigger] c.args@[k]<2,
+{
+    let w=local(j,b,p);
+    reveal_with_fuel(high,2);
+    assert(outputs(w,1)==p);
+    division::spell_four_local(t,c.args@,w,p,0,tail);
+}
+
+proof fn write_add(t:Expected,a:Seq<App>,idx:usize,j:int,b:int,p:int,
+    tail:Seq<u8>,rest:Seq<usize>)
+    requires clean_names(t.names@),formed(a,t.names@.len() as int,0),
+        leaf(a,0,0),leaf(a,1,1),idx<a.len()<=usize::MAX,rest.len()>0,
+        0<=j<16,0<=b<2,0<=p<4,placed_add(a[idx as int],j,b,p),
+        spells(a,t.names@,0,tail,rest),
+    ensures spells(a,t.names@,0,add(t,j,b,p,tail),seq![idx]+rest),
+{
+    let c=a[idx as int];
+    branch_text(t,c,j,b,p,tail);
+    write_literals(t,a,c.args@,0,tail,rest);
+    assert(ext_equal(c.args@.skip(0),c.args@));
+    crate::conversion::formal_marker();
+    crate::text::write_application(a,t.names@,idx,rest,literals(t,c.args@,0,tail));
+}
+
+proof fn write_product(t:Expected,a:Seq<App>,s:Seq<int>,j:int)
+    requires shape(s),nested(a,s),clean_names(t.names@),
+        formed(a,t.names@.len() as int,0),0<=j<=64,
+        forall |k:int| 0<=k<16 && #[trigger] s[k]>=0 ==> s[k]==response(k),
+    ensures spells(a,t.names@,0,entries(t,s,j),a[67].args@.skip(j)+seq![VAR]),
+    decreases 64-j,
+{
+    let xs=a[67].args@;
+    if j==64 {
+        crate::text::write_end(a,t.names@);
+        assert(ext_equal(xs.skip(j)+seq![VAR],seq![VAR]));
+    } else {
+        write_product(t,a,s,j+1);
+        let rest=xs.skip(j+1)+seq![VAR];
+        let tail=entries(t,s,j+1);
+        assert(ext_equal(xs.skip(j)+seq![VAR],seq![xs[j]]+rest));
+        assert(xs[j]==target(s,j));
+        if j>=16 || s[j]<0 {
+            crate::text::write_leaf(a,t.names@,xs[j],rest,tail);
+        } else {
+            let c=a[xs[j] as int];
+            let done=seq![VAR]+rest;
+            let end=seq![41u8,32u8]+tail;
+            assert(triple(a,j));
+            let left=c.args@[0];
+            let right=c.args@[1];
+            crate::text::write_close(a,t.names@,rest,tail);
+            write_add(t,a,right,j,1,s[j],end,done);
+            let more=add(t,j,1,s[j],end);
+            write_add(t,a,left,j,0,s[j],more,seq![right]+done);
+            assert(ext_equal(seq![left]+(seq![right]+done),c.args@+seq![VAR]+rest));
+            crate::conversion::formal_marker();
+            crate::text::write_application(a,t.names@,xs[j],rest,add(t,j,0,s[j],more));
+        }
+    }
+}
+
+proof fn write_nested(t:Expected,d:Seq<Definition>,a:Seq<App>,s:Seq<int>)
+    requires fixed_library(t,d),crate::text::source(t),t.names@.len()>=129,
+        shape(s),nested(a,s),
+        forall |j:int| 0<=j<16 && #[trigger] s[j]>=0 ==> s[j]==response(j),
+    ensures crate::file::derivation(t,d,call_text(t,2,entries(t,s,0)),a,66,67),
+{
+    crate::text::names_clean(t);
+    nested_shape(a,s);
+    assert(formed(a,t.names@.len() as int,0));
+    crate::text::write_premise(t,a,66);
+    write_product(t,a,s,0);
+    let xs=a[67].args@;
+    assert(ext_equal(xs.skip(0)+seq![VAR],xs+seq![VAR]+Seq::<usize>::empty()));
+    crate::conversion::formal_marker();
+    crate::text::write_application(a,t.names@,67,seq![],entries(t,s,0));
+    assert(ext_equal(seq![67usize]+Seq::<usize>::empty(),seq![67usize]));
+    assert(expand(d,a,0,0)==Some(0usize));
+    assert forall |i:int| 0<=i<64 implies ({
+        let x=a[66].args@[i];
+        let j=#[trigger] a[67].args@[i];
+        &&& x<66 && a[x as int].id==0 && a[x as int].args@.len()==0
+        &&& j<67 && expand(d,a,0,j as int)==Some(0usize)
+        &&& expand(d,a,0,x as int)==expand(d,a,0,j as int)
+    }) by {
+        if i<16 {selected_ok(t,d,a,s,i);}
+    }
+}
+
+fn append_branch(t:Expected,c:&App,j:usize,b:usize,Ghost(p):Ghost<int>,
+    out:&mut alloc::vec::Vec<u8>)
+    requires t.names@.len()>=129,j<16,b<2,0<=p<4,placed_add(*c,j as int,b as int,p),
+    ensures forall |tail:Seq<u8>| final(out)@+tail==old(out)@+
+        #[trigger] add(t,j as int,b as int,p,tail),
+{
+    proof {branch_text(t,*c,j as int,b as int,p,seq![]);}
+    append_cell(t,c,out);
+    assert forall |tail:Seq<u8>| out@+tail==old(out)@+
+        #[trigger] add(t,j as int,b as int,p,tail) by {
+        branch_text(t,*c,j as int,b as int,p,tail);
+    }
+}
+
+fn append_slot(t:Expected,a:&alloc::vec::Vec<App>,j:usize,out:&mut alloc::vec::Vec<u8>)
+    requires t.names@.len()>=129,j<16,triple(a@,j as int),
+    ensures forall |b:Seq<u8>| final(out)@+b==old(out)@+
+        #[trigger] slot(t,j as int,response(j as int),b),
+{
+    let i=2+3*j;
+    let ghost k=j as int;
+    let ghost p=response(k);
+    proof {response_equation(k);}
+    out.push(b'(');
+    out.push(b' ');
+    append(out,t.names[a[i+2].id].0);
+    out.push(b' ');
+    let ghost start=out@;
+    append_branch(t,&a[i],j,0,Ghost(p),out);
+    let ghost mid=out@;
+    append_branch(t,&a[i+1],j,1,Ghost(p),out);
+    let ghost finish=out@;
+    out.push(b')');
+    out.push(b' ');
+    assert forall |b:Seq<u8>| out@+b==old(out)@+ #[trigger] slot(t,k,p,b) by {
+        let end=seq![41u8,32u8]+b;
+        let right=add(t,k,1,p,end);
+        let both=add(t,k,0,p,right);
+        assert(ext_equal(out@+b,finish+end));
+        assert(finish+end==mid+right);
+        assert(mid+right==start+both);
+        assert(ext_equal(start+both,old(out)@+slot(t,k,p,b)));
+    }
+}
+
+fn product_data(t:Expected,a:&alloc::vec::Vec<App>,Ghost(s):Ghost<Seq<int>>)
+    ->(out:alloc::vec::Vec<u8>)
+    requires t.names@.len()>=129,nested(a@,s),
+        forall |j:int| 0<=j<16 && #[trigger] s[j]>=0 ==> s[j]==response(j),
+    ensures out@==call_text(t,2,entries(t,s,0)),
+{
+    let mut out=alloc::vec::Vec::new();
+    out.push(b'(');
+    out.push(b' ');
+    append(&mut out,t.names[2].0);
+    out.push(b' ');
+    assert(ext_equal(out@+entries(t,s,0),call_text(t,2,entries(t,s,0))));
+    let mut j=0usize;
+    while j<64
+        invariant j<=64,nested(a@,s),t.names@.len()>=129,
+            forall |k:int| 0<=k<16 && #[trigger] s[k]>=0 ==> s[k]==response(k),
+            out@+entries(t,s,j as int)==call_text(t,2,entries(t,s,0)),
+        decreases 64-j,
+    {
+        let ghost prev=out@;
+        let k=a[67].args[j];
+        assert(k==target(s,j as int));
+        if k!=0 {
+            assert(triple(a@,j as int));
+            append_slot(t,a,j,&mut out);
+            assert(out@+entries(t,s,j+1)==prev+slot(t,j as int,response(j as int),entries(t,s,j+1)));
+        } else {
+            append(&mut out,t.names[0].0);
+            out.push(b' ');
+            assert(ext_equal(out@+entries(t,s,j+1),prev+entries(t,s,j as int)));
+        }
+        j+=1;
+    }
+    out.push(b')');
+    assert(ext_equal(out@,call_text(t,2,entries(t,s,0))));
+    out
+}
+
+spec fn sum_ids(w:Wiring)->Seq<usize> {
+    Seq::new(64,|i:int|(89+summand(w,i)) as usize)
+}
+
+proof fn product_bits(t:Expected,d:Seq<Definition>,a:Seq<App>,w:Wiring,i:int)
+    requires fixed_library(t,d),connected(w,table(w)),shape(table(w)),0<=i<=64,
+        instance(d,sum_ids(w),a),forall |j:int| 0<=j<16 ==> #[trigger] correct(table(w),j),
+    ensures column_bytes(t,a,i)==bits(t,w,w.value,i),
+    decreases 64-i,
+{
+    if i<64 {
+        product_bits(t,d,a,w,i+1);
+        diagonal(w,table(w),i);
+        let c=a[i+2];
+        assert(c.id==sum_ids(w)[i] && c.id==89+summand(w,i));
+        assert(head(d,c.id as int)==Some(expected_slot(c.id as int) as usize));
+        assert(c.args@.len()==2 && c.args@[0]<=1 && c.args@[1]<=1);
+        spell_binary(t,c.args@,digit(w.value as int,i),bits(t,w,w.value,i+1));
+    }
+}
+
+pub closed spec fn routed(w:Wiring,ids:[usize;64],used:[bool;16])->bool {
+    &&& ids@==sum_ids(w)
+    &&& forall |j:int| 0<=j<16 ==> (#[trigger] used@[j])==visited(w,j)
+}
+
+proof fn fill_routes(w:Wiring,n:int)->(r:([usize;64],[bool;16]))
+    requires w.subtotal.len()==65,0<=n<=64,
+    ensures forall |i:int| 0<=i<n ==> (#[trigger] r.0@[i])==89+summand(w,i),
+        forall |j:int| 0<=j<n && j<16 ==> (#[trigger] r.1@[j])==visited(w,j),
+    decreases n,
+{
+    if n==0 {
+        (vstd::array::spec_array_fill_for_copy_type::<usize,64>(0usize),
+         vstd::array::spec_array_fill_for_copy_type::<bool,16>(false))
+    } else {
+        let i=n-1;
+        let (a,b)=fill_routes(w,i);
+        (vstd::array::spec_array_update(a,i,(89+summand(w,i)) as usize),
+         if i<16 {vstd::array::spec_array_update(b,i,visited(w,i))} else {b})
+    }
+}
+
+pub proof fn product_routes(t:Expected,d:Seq<Definition>,refs:u64,x:u64,y:u64,z:u64)
+    ->(r:([usize;64],[bool;16]))
+    requires fixed_library(t,d),direct_slots(23,refs,y,z),
+    ensures routed(replay(d,x,y),r.0,r.1),
+        replay(d,x,y).value==(x as int)*(y as int)%18446744073709551616int,
+{
+    replay_matches(t,d,x,y);
+    construct_path(x,y);
+    let w=replay(d,x,y);
+    let (ids,used)=fill_routes(w,64);
+    assert(ext_equal(ids@,sum_ids(w)));
+    (ids,used)
+}
+
+pub fn product_source(t:Expected,p:&alloc::vec::Vec<usize>,ids:&[usize;64],used:&[bool;16],
+    Ghost(d):Ghost<Seq<Definition>>,Ghost(refs):Ghost<u64>,Ghost(x):Ghost<u64>,
+    Ghost(y):Ghost<u64>,Ghost(z):Ghost<u64>)->(src:alloc::vec::Vec<u8>)
+    requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),
+        t.bodies@.len()==126,t.labels@.len()==2,projections(d,p@),
+        direct_slots(23,refs,y,z),routed(replay(d,x,y),*ids,*used),
+    ensures ({
+        let w=replay(d,x,y);
+        &&& w.value==(x as int)*(y as int)%18446744073709551616int
+        &&& exists |u:Expected| #[trigger] constructed(t,u,d,src@) &&
+            bodies(u,0,x,y) && pair(u,0,replay_table(d,w),w,w.value)
+    }),
+{
+    let ghost w=replay(d,x,y);
+    let ghost s=table(w);
+    proof {
+        replay_matches(t,d,x,y);
+        replay_entries(t,d,w);
+        make_board(x,y);
+        product(s,w);
+        assert forall |j:int| 0<=j<16 implies head(d,5+j/4)==Some(#[trigger] selected(j) as usize)
+            && head(d,branch(j,selected(j)))==Some(response(j) as usize)
+            && (s[j]>=0 ==> s[j]==response(j)) by {
+            let h=branch(j,selected(j));
+            assert(head(d,5+j/4)==Some(expected_slot(5+j/4) as usize));
+            assert(head(d,h)==Some(expected_slot(h) as usize));
+        }
+        assert forall |j:int| 0<=j<16 implies (#[trigger] used@[j])==(s[j]>=0) by {
+            response_equation(j);
+        }
+    }
+    let cells=vstd::slice::slice_to_vec(ids.as_slice());
+    assert forall |i:int| 0<=i<64 implies 89<= #[trigger] cells@[i]<97 by {
+        assert(cells@[i]==sum_ids(w)[i]);
+    }
+    let a=select_board(&cells,p,Ghost(t),Ghost(d));
+    let b=nested_board(p,used,Ghost(d),Ghost(s));
+    proof {
+        write_board(t,d,a@,cells@);
+        product_bits(t,d,a@,w,0);
+        write_nested(t,d,b@,s);
+    }
+    let first=board_data(t,&a,Ghost(d),Ghost(cells@));
+    let second=product_data(t,&b,Ghost(s));
+    let src=paired_source(t,first.as_slice(),second.as_slice(),Ghost(d),Ghost(a@),Ghost(b@));
+    proof {
+        let u=choose |u:Expected| #[trigger] crate::text::replaced(t,u,first@,second@)
+            && crate::text::canonical_text(u) && fixed_library(u,d) && crate::file::expanded(u)
+            && crate::pairing(u.labels@)==crate::pairing(t.labels@);
+        assert(constructed(t,u,d,src@));
+        assert(same_names(t,u));
+        same_bits(t,u,w,w.value,0);
+        same_entries(t,u,s,0);
+        assert(bodies(u,0,x,y) && pair(u,0,replay_table(d,w),w,w.value));
+    }
+    src
+}
+
 // Count the positions consumed by the triangular schedule. Each stage
 // also stores its incoming zero before the 64-k outgoing flags.
 pub open spec fn positions(k:int)->int

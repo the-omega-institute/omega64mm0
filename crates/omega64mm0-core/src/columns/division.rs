@@ -325,7 +325,7 @@ proof fn spell_entries(t:Expected,d:Seq<Definition>,s:Seq<int>,a:Seq<App>,j:int)
     }
 }
 
-proof fn spell_four_local(t:Expected,xs:Seq<usize>,w:Word,p:int,k:int,b:Seq<u8>)
+pub(super) proof fn spell_four_local(t:Expected,xs:Seq<usize>,w:Word,p:int,k:int,b:Seq<u8>)
     requires xs.len()==4,outputs(w,1)==p,0<=k<=4,
         forall |j:int| 0<=j<4 ==> #[trigger] xs[j]==if j==p {0usize} else {1usize},
     ensures literals(t,xs,k,b)==args_text(t,w,1,k,b),
