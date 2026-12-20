@@ -606,6 +606,7 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),pair(u,row,s,p,t),
     ensures n==u.rows@.len(),outcome(p,t),t==last(p).after.value,
+        t==checked_output(target,mmb,n,row),
         domain(p.x,p.y,p.z),p==build(p.x,p.y,p.z,p.hit),s==table(p),
         bodies(u,row,p.x,p.y,p.z,p.hit),
         forall |i:int| 0<=i<p.words.len() ==> result(#[trigger] p.words[i]),
@@ -621,5 +622,379 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
     assert(uses(p.words[size(p)-1],s));
     close_witness(v,d,u,2*row,last(p),t);
     recover(p,s,t);
+}
+
+// Rebuild the 26 unconditional words before testing the accumulated miss.
+// Only the selected branch contributes entries to the sound board.
+#[verifier::opaque]
+spec fn column_word(d:Seq<Definition>,x:u64,y:u64,sub:bool)->Word {
+    construct::replay_word(d,x,y,sub)
+}
+
+proof fn column_value(t:Expected,d:Seq<Definition>,x:u64,y:u64,sub:bool)
+    requires fixed_library(t,d),
+    ensures ({
+        let w=column_word(d,x,y,sub);
+        &&& w==canonical(x,y,sub)
+        &&& sub ==> w.flags[64]==if x<y {1int} else {0int}
+        &&& sub && x>=y ==> w.value==x-y
+        &&& !sub && x+y<=u64::MAX ==> w.value==x+y && w.flags[64]==0
+    }),
+{
+    reveal(column_word);
+    construct::replay_columns(t,d,x,y,sub);
+    all_inputs(x,y,sub);
+}
+
+spec fn guard_word(d:Seq<Definition>,x:u64,y:u64,z:u64,j:int)->Word {
+    if j<2 {column_word(d,if j==0 {y} else {z},1152921504606846976,true)}
+    else {
+        let i=(j-2)/4;
+        let a=lane(x,i) as u64;
+        let b=lane(y,i) as u64;
+        let c=lane(z,i) as u64;
+        let k=(j-2)%4;
+        if k==0 {column_word(d,a,512,true)}
+        else if k==1 {column_word(d,b,512,true)}
+        else if k==2 {column_word(d,c,512,true)}
+        else {column_word(d,a,c,true)}
+    }
+}
+
+spec fn formats(w:Seq<Word>)->bool {
+    &&& w[0].flags[64]==1 && w[1].flags[64]==1
+    &&& forall |i:int| 0<=i<6 ==> #[trigger] w[2+4*i].flags[64]==1
+        && w[3+4*i].flags[64]==1 && w[4+4*i].flags[64]==1
+}
+
+spec fn accumulate(d:Seq<Definition>,w:Seq<Word>,n:int)->int
+    decreases n,
+{
+    if n<=0 {0} else {
+        let i=n-1;
+        construct::replay_entry(d,16+2*accumulate(d,w,i)+w[5+4*i].flags[64])
+    }
+}
+
+spec fn increase(d:Seq<Definition>,w:Seq<Word>,j:int)->Word {
+    let i=j/2;
+    let add=column_word(d,w[5+4*i].value,w[3+4*i].left,false);
+    if j%2==0 {add} else {column_word(d,add.value,512,true)}
+}
+
+spec fn fits(a:Seq<Word>)->bool {
+    forall |i:int| 0<=i<6 ==> #[trigger] a[2*i].flags[64]==0 && a[2*i+1].flags[64]==1
+}
+
+spec fn finish(d:Seq<Definition>,p:Path)->Word {
+    let data=if p.miss[6]==1 {(p.x as int)%1152921504606846976} else {low(p,0)};
+    if p.hit {column_word(d,1,p.miss[6] as u64,true)}
+    else {column_word(d,head_bits(p.x) as u64,data as u64,false)}
+}
+
+pub closed spec fn replay(d:Seq<Definition>,x:u64,y:u64,z:u64,hit:bool)->Option<Path> {
+    let w=Seq::new(26,|j:int|guard_word(d,x,y,z,j));
+    let miss=Seq::new(7,|i:int|accumulate(d,w,i));
+    if !formats(w) {None} else {
+        let a=if miss[6]==1 {seq![]} else {Seq::new(12,|j:int|increase(d,w,j))};
+        if miss[6]==0 && !fits(a) {None} else {
+            let p=Path{x,y,z,hit,words:w+a,miss};
+            Some(Path{words:p.words.push(finish(d,p)),..p})
+        }
+    }
+}
+
+spec fn base(d:Seq<Definition>,x:u64,y:u64,z:u64)->Seq<Word> {
+    Seq::new(26,|j:int|guard_word(d,x,y,z,j))
+}
+
+proof fn first_words(t:Expected,d:Seq<Definition>,p:Path)
+    requires fixed_library(t,d),p==build(p.x,p.y,p.z,p.hit),
+    ensures ({
+        let w=base(d,p.x,p.y,p.z);
+        &&& w==p.words.take(26)
+        &&& formats(w)==(p.y<1152921504606846976 && p.z<1152921504606846976 &&
+            forall |i:int| 0<=i<6 ==> #[trigger] format_ok(p,i))
+        &&& forall |i:int| 0<=i<6 ==> ({
+            let v=#[trigger] w[5+4*i];
+            &&& v.flags[64]==if enough(p,i) {0int} else {1int}
+            &&& enough(p,i) ==> v.value==lane(p.x,i)-lane(p.z,i)
+        })
+    }),
+{
+    let w=base(d,p.x,p.y,p.z);
+    let limit=1152921504606846976u64;
+    column_value(t,d,p.y,limit,true);
+    column_value(t,d,p.z,limit,true);
+    assert(w[0]==p.words[0] && w[1]==p.words[1]);
+    assert forall |i:int| 0<=i<6 implies ({
+        let k=2+4*i;
+        let v=#[trigger] w[5+4*i];
+        &&& w[k]==p.words[k] && w[k+1]==p.words[k+1]
+        &&& w[k+2]==p.words[k+2] && v==p.words[k+3]
+        &&& format_ok(p,i)==(w[k].flags[64]==1 && w[k+1].flags[64]==1 && w[k+2].flags[64]==1)
+        &&& v.flags[64]==if enough(p,i) {0int} else {1int}
+        &&& enough(p,i) ==> v.value==lane(p.x,i)-lane(p.z,i)
+    }) by {
+        let a=lane(p.x,i) as u64;
+        let b=lane(p.y,i) as u64;
+        let c=lane(p.z,i) as u64;
+        column_value(t,d,a,512,true);
+        column_value(t,d,b,512,true);
+        column_value(t,d,c,512,true);
+        column_value(t,d,a,c,true);
+    }
+    assert forall |j:int| 0<=j<26 implies #[trigger] w[j]==p.words[j] by {
+        if j>=2 {
+            let i=(j-2)/4;
+            assert(w[5+4*i]==p.words[5+4*i]);
+        }
+    }
+    assert(ext_equal(w,p.words.take(26)));
+    if formats(w) {
+        assert forall |i:int| 0<=i<6 implies #[trigger] format_ok(p,i) by {
+            assert(w[2+4*i].flags[64]==1);
+            assert(w[5+4*i]==p.words[5+4*i]);
+        }
+    } else if p.y<limit && p.z<limit && (forall |i:int| 0<=i<6 ==> #[trigger] format_ok(p,i)) {
+        assert forall |i:int| 0<=i<6 implies #[trigger] w[2+4*i].flags[64]==1
+            && w[3+4*i].flags[64]==1 && w[4+4*i].flags[64]==1 by {
+            assert(w[5+4*i]==p.words[5+4*i]);
+        }
+    }
+}
+
+proof fn misses(t:Expected,d:Seq<Definition>,p:Path,n:int)
+    requires fixed_library(t,d),p==build(p.x,p.y,p.z,p.hit),0<=n<=6,
+    ensures accumulate(d,base(d,p.x,p.y,p.z),n)==p.miss[n],
+    decreases n,
+{
+    let w=base(d,p.x,p.y,p.z);
+    if n>0 {
+        misses(t,d,p,n-1);
+        let i=n-1;
+        prefix(p,i);
+        first_words(t,d,p);
+        let b=w[5+4*i].flags[64];
+        assert(b==if enough(p,i) {0int} else {1int});
+        let id=16+2*p.miss[i]+b;
+        assert(16<=id<20);
+        construct::entry_matches(t,d,id);
+        assert(construct::entry(id)==p.miss[n]);
+    }
+}
+
+spec fn increments_of(d:Seq<Definition>,w:Seq<Word>)->Seq<Word> {
+    Seq::new(12,|j:int|increase(d,w,j))
+}
+
+proof fn one_addition(t:Expected,d:Seq<Definition>,p:Path,i:int)
+    requires fixed_library(t,d),p==build(p.x,p.y,p.z,p.hit),ready(p.x,p.z,6),0<=i<6,
+    ensures ({
+        let w=base(d,p.x,p.y,p.z);
+        let a=increments_of(d,w);
+        let v=a[2*i];
+        &&& v==p.words[26+2*i] && a[2*i+1]==p.words[27+2*i]
+        &&& v.flags[64]==0
+        &&& (a[2*i+1].flags[64]==1)==overflow_free(p,i)
+    }),
+{
+    let w=base(d,p.x,p.y,p.z);
+    let a=increments_of(d,w);
+    first_words(t,d,p);
+    let k=5+4*i;
+    assert(lane(p.x,i)>=lane(p.z,i));
+    assert(w[k].value==lane(p.x,i)-lane(p.z,i));
+    assert(w[k-2].left==lane(p.y,i));
+    column_value(t,d,w[k].value,w[k-2].left,false);
+    assert(a[2*i].value==changed(p,i));
+    column_value(t,d,a[2*i].value,512,true);
+    assert(p.words[26+2*i]==instruction(p.x,p.y,p.z,p.hit,26+2*i));
+    assert(p.words[27+2*i]==instruction(p.x,p.y,p.z,p.hit,27+2*i));
+}
+
+proof fn additions(t:Expected,d:Seq<Definition>,p:Path)
+    requires fixed_library(t,d),p==build(p.x,p.y,p.z,p.hit),ready(p.x,p.z,6),
+    ensures ({
+        let w=base(d,p.x,p.y,p.z);
+        let a=increments_of(d,w);
+        &&& w+a==p.words.take(38)
+        &&& fits(a)==(forall |i:int| 0<=i<6 ==> #[trigger] overflow_free(p,i))
+    }),
+{
+    let w=base(d,p.x,p.y,p.z);
+    let a=increments_of(d,w);
+    first_words(t,d,p);
+    assert forall |i:int| 0<=i<6 implies ({
+        let v=#[trigger] a[2*i];
+        &&& v==p.words[26+2*i] && a[2*i+1]==p.words[27+2*i]
+        &&& v.flags[64]==0
+        &&& (a[2*i+1].flags[64]==1)==overflow_free(p,i)
+    }) by {one_addition(t,d,p,i);}
+    assert forall |j:int| 0<=j<38 implies #[trigger] (w+a)[j]==p.words[j] by {
+        if j>=26 {
+            let i=(j-26)/2;
+            assert(a[2*i]==p.words[26+2*i]);
+        } else {assert(w[j]==p.words.take(26)[j]);}
+    }
+    assert(ext_equal(w+a,p.words.take(38)));
+    if fits(a) {
+        assert forall |i:int| 0<=i<6 implies #[trigger] overflow_free(p,i) by {
+            assert(a[2*i].flags[64]==0);
+        }
+    } else if forall |i:int| 0<=i<6 ==> #[trigger] overflow_free(p,i) {
+        assert forall |i:int| 0<=i<6 implies #[trigger] a[2*i].flags[64]==0
+            && a[2*i+1].flags[64]==1 by {}
+    }
+}
+
+proof fn same_low(a:Path,b:Path,i:int)
+    requires 0<=i<=6,a.words.len()==38,b.words.len()==39,a.words==b.words.take(38),
+    ensures low(a,i)==low(b,i),
+    decreases 6-i,
+{
+    if i<6 {
+        assert(a.words[26+2*i]==b.words[26+2*i]);
+        same_low(a,b,i+1);
+    }
+}
+
+proof fn last_word(t:Expected,d:Seq<Definition>,p:Path,b:Path)
+    requires fixed_library(t,d),domain(b.x,b.y,b.z),b==build(b.x,b.y,b.z,b.hit),
+        p.x==b.x,p.y==b.y,p.z==b.z,p.hit==b.hit,p.miss==b.miss,
+        p.words==b.words.take(size(b)-1),
+    ensures p.words.push(finish(d,p))==b.words,
+{
+    construct_path(b.x,b.y,b.z,b.hit);
+    let v=b.words[size(b)-1];
+    assert(uses(v,table(b)));
+    if b.miss[6]==0 {same_low(p,b,0);}
+    column_value(t,d,v.left,v.right,v.sub);
+    assert(v==instruction(b.x,b.y,b.z,b.hit,size(b)-1));
+    assert(v==canonical(v.left,v.right,v.sub));
+    assert(finish(d,p)==v);
+    assert(ext_equal(p.words.push(v),b.words));
+}
+
+proof fn accepted_inputs(p:Path)
+    requires p==build(p.x,p.y,p.z,p.hit),
+    ensures domain(p.x,p.y,p.z)==(p.y<1152921504606846976 && p.z<1152921504606846976 &&
+        (forall |i:int| 0<=i<6 ==> #[trigger] format_ok(p,i)) &&
+        (ready(p.x,p.z,6) ==> forall |i:int| 0<=i<6 ==> #[trigger] overflow_free(p,i))),
+{
+    if domain(p.x,p.y,p.z) {
+        assert forall |i:int| 0<=i<6 implies #[trigger] format_ok(p,i) by {
+            assert(lane(p.x,i)<512);
+        }
+        if ready(p.x,p.z,6) {
+            assert forall |i:int| 0<=i<6 implies #[trigger] overflow_free(p,i) by {
+                assert(lane(p.x,i)>=lane(p.z,i));
+                assert(lane(p.x,i)-lane(p.z,i)+lane(p.y,i)<512);
+            }
+        }
+    } else if (forall |i:int| 0<=i<6 ==> #[trigger] format_ok(p,i))
+        && (ready(p.x,p.z,6) ==> forall |i:int| 0<=i<6 ==> #[trigger] overflow_free(p,i)) {
+        assert forall |i:int| 0<=i<6 implies #[trigger] lane(p.x,i)<512
+            && lane(p.y,i)<512 && lane(p.z,i)<512 by {
+            assert(format_ok(p,i));
+        }
+        if ready(p.x,p.z,6) {
+            assert forall |i:int| 0<=i<6 implies
+                #[trigger] lane(p.x,i)-lane(p.z,i)+lane(p.y,i)<512 by {
+                assert(overflow_free(p,i));
+            }
+        }
+    }
+}
+
+pub proof fn replay_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64,z:u64,hit:bool)
+    requires fixed_library(t,d),
+    ensures replay(d,x,y,z,hit)==if domain(x,y,z) {Some(build(x,y,z,hit))} else {None},
+{
+    let b=build(x,y,z,hit);
+    let w=base(d,x,y,z);
+    let miss=Seq::new(7,|i:int|accumulate(d,w,i));
+    first_words(t,d,b);
+    assert forall |i:int| 0<=i<=6 implies #[trigger] miss[i]==b.miss[i] by {
+        misses(t,d,b,i);
+    }
+    assert(ext_equal(miss,b.miss));
+    let a=if miss[6]==1 {seq![]} else {increments_of(d,w)};
+    if ready(x,z,6) {
+        additions(t,d,b);
+    } else {
+        assert(ext_equal(w+a,w));
+    }
+    accepted_inputs(b);
+    assert(domain(x,y,z)==(formats(w) && (miss[6]==0 ==> fits(a))));
+    if domain(x,y,z) {
+        let p=Path{x,y,z,hit,words:w+a,miss};
+        assert(p.words==b.words.take(size(b)-1));
+        last_word(t,d,p,b);
+    }
+}
+
+pub open spec fn replay_table(d:Seq<Definition>,p:Path)->Seq<int> {
+    Seq::new(20,|j:int|if touched(p,j) {construct::replay_entry(d,j)} else {-1int})
+}
+
+proof fn table_matches(t:Expected,d:Seq<Definition>,p:Path)
+    requires fixed_library(t,d),
+    ensures replay_table(d,p)==table(p),
+{
+    let s=replay_table(d,p);
+    assert forall |j:int| 0<=j<20 implies #[trigger] s[j]==table(p)[j] by {
+        if touched(p,j) {construct::entry_matches(t,d,j);}
+    }
+    assert(ext_equal(s,table(p)));
+}
+
+pub open spec fn replay_bodies(t:Expected,d:Seq<Definition>,i:int,x:u64,y:u64,z:u64,hit:bool)->bool {
+    match replay(d,x,y,z,hit) {
+        None=>false,
+        Some(p)=>construct::row_matches(t,i,last(p),replay_table(d,p)),
+    }
+}
+
+// The matched boards determine the output for the given operation and
+// resolved arguments. Equality of results cannot recover the source labels.
+pub proof fn replay_checked(t:Expected,m:Seq<u8>,i:int,x:u64,y:u64,z:u64,hit:bool)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),
+    ensures fixed_library(t,d),
+        replay(d,x,y,z,hit).is_some()==domain(x,y,z),
+        replay_bodies(t,d,i,x,y,z,hit) <==> bodies(t,i,x,y,z,hit),
+        replay_bodies(t,d,i,x,y,z,hit) <==> (exists |p:Path,s:Seq<int>,v:u64|
+            p.x==x && p.y==y && p.z==z && p.hit==hit && #[trigger] pair(t,i,s,p,v)),
+        replay_bodies(t,d,i,x,y,z,hit) ==> ({
+            let p=replay(d,x,y,z,hit).unwrap();
+            let v=answer(last(p));
+            &&& pair(t,i,replay_table(d,p),p,v) && outcome(p,v)
+            &&& v==checked_output(t.source.0@,m,t.rows@.len() as usize,i)
+            &&& p.words.len()==if ready(x,z,6) {39nat} else {27nat}
+            &&& forall |j:int| 0<=j<p.words.len() ==> result(#[trigger] p.words[j])
+        }),
+        forall |p:Path,s:Seq<int>,v:u64| p.x==x && p.y==y && p.z==z && p.hit==hit
+            && #[trigger] pair(t,i,s,p,v) ==> replay(d,x,y,z,hit)==Some(p)
+                && s==replay_table(d,p) && v==answer(last(p)),
+{
+    let d=choose |d:Seq<Definition>| #[trigger] fixed_library(t,d);
+    let n=t.rows@.len() as usize;
+    characterize(t,m,n,i,x,y,z,hit);
+    replay_matches(t,d,x,y,z,hit);
+    let p=build(x,y,z,hit);
+    table_matches(t,d,p);
+    assert(replay_bodies(t,d,i,x,y,z,hit) <==> bodies(t,i,x,y,z,hit));
+    if bodies(t,i,x,y,z,hit) {
+        from_pair(t.source.0@,m,n,t,i,table(p),p,answer(last(p)));
+    }
+    assert forall |q:Path,s:Seq<int>,v:u64| q.x==x && q.y==y && q.z==z && q.hit==hit
+        && #[trigger] pair(t,i,s,q,v) implies replay(d,x,y,z,hit)==Some(q)
+            && s==replay_table(d,q) && v==answer(last(q)) by {
+        from_pair(t.source.0@,m,n,t,i,s,q,v);
+    }
+    d
 }
 }
