@@ -623,6 +623,39 @@ proof fn charge_row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,u
     }
 }
 
+// The measures cover disjoint consumed ranges. Directory entries and
+// padding do not need to provide any extra fuel.
+spec fn remaining_bytes(s:Scan)->nat {
+    proof_bytes(s).len() + s.file.terms.body.0@.len() + s.file.theorems.body.0@.len()
+}
+
+proof fn row_ceiling(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize,spent:int)
+    requires row(s,t,i,nt,total,n,u,used,spent),machine::short_definitions(s.defs@),
+    ensures spent<=64*(remaining_bytes(s)-remaining_bytes(t)),
+{
+    let thm=i>=nt;
+    let d=s.defs@;
+    let bytes=reader::operand(proof_bytes(s));
+    assert(body(s).len()+1<=bytes);
+    assert(proof_bytes(t).len()+bytes==proof_bytes(s).len());
+    assert(part(s,thm).body.0@.len()>=u.body.0@.len());
+    assert(part(t,thm).body.0@.len()+used<=u.body.0@.len());
+    if i>=3 {
+        let (st,e,params)=choose |st:State,e:usize,params:Seq<usize>|
+            params.len()==n && #[trigger] machine::bound(st,body(s),u.body.0@,d,thm,
+                params,slots(s.proj@,thm),t.proj@,e,used,spent)
+                && crate::text::corresponds(s.target,i,thm,st,e,n);
+        let p=slots(s.proj@,thm);
+        let matching=crate::unify::commands(u.body.0@,used as int);
+        let reduction=machine::reduction_cost(st,p,thm,e);
+        assert(d.len()==s.defs.len());
+        assert(p.len()==if thm {nt as int} else {i+1});
+        machine::body_ceiling(st,body(s),d,p,thm,e,spent-matching-reduction);
+        crate::unify::at_most_bytes(u.body.0@,used as int);
+        assert(spent<=64*bytes+used);
+    }
+}
+
 // Each entry is the actual charge of one accepted row, in file order.
 spec fn charges(s:Scan,i:usize,nt:usize,total:usize,c:Seq<usize>)->bool
     decreases total-i,
@@ -732,6 +765,107 @@ pub proof fn settle_recorded(b:Seq<u8>,target:Expected,c:Seq<usize>)
     threshold(c,64*b.len());
     threshold(c,total_cost(c));
     if total_cost(c)>0 {threshold(c,(total_cost(c)-1) as nat);}
+}
+
+// Subtract the type records from the distance to the next directory
+// offset. Include any alignment padding, using the section end at the last
+// definition. This sufficient condition does not change file acceptance.
+pub open spec fn compact_directory(dir:Seq<u8>,end:int,i:int,nt:int)->bool
+    decreases nt-i,
+{
+    if i>=nt {i==nt && dir.len()==0} else {
+        let next=if i+1==nt {end} else {reader::little(dir.skip(8).skip(4),4)};
+        &&& dir.len()==8*(nt-i)
+        &&& i<3 || next-reader::little(dir.skip(4),4)-8*(machine::arity(i as usize)+1)<=63
+        &&& compact_directory(dir.skip(8),end,i+1,nt)
+    }
+}
+
+spec fn directory(s:Scan,i:usize,nt:usize)->bool {
+    let b=s.file.terms;
+    compact_directory(b.dir.0@,b.end as int,if i<nt {i as int} else {nt as int},nt as int)
+}
+
+proof fn next_offset(t:Scan,j:usize,nt:usize,total:usize,c:Seq<usize>)
+    requires charges(t,j,nt,total,c),j<=nt<=total,
+    ensures j<nt ==> word(t.file.terms.dir.0@,4)==t.file.terms.end-t.file.terms.body.0@.len(),
+        j==nt ==> t.file.terms.body.0@.len()==0,
+    decreases total-j,
+{
+    if j<total {
+        let (q,n,u,used)=choose |q:Scan,n:usize,u:Block,used:usize|
+            #[trigger] row(t,q,j,nt,total,n,u,used,c[0] as int)
+                && charges(q,(j+1) as usize,nt,total,c.skip(1));
+        if j>=nt {
+            exhausted_terms(q,(j+1) as usize,nt,total,c.skip(1));
+        }
+    }
+}
+
+proof fn exhausted_terms(s:Scan,i:usize,nt:usize,total:usize,c:Seq<usize>)
+    requires charges(s,i,nt,total,c),nt<=i<=total,
+    ensures s.file.terms.body.0@.len()==0,
+    decreases total-i,
+{
+    if i<total {
+        let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
+            #[trigger] row(s,t,i,nt,total,n,u,used,c[0] as int)
+                && charges(t,(i+1) as usize,nt,total,c.skip(1));
+        exhausted_terms(t,(i+1) as usize,nt,total,c.skip(1));
+    }
+}
+
+proof fn charges_ceiling(s:Scan,i:usize,nt:usize,total:usize,c:Seq<usize>)
+    requires charges(s,i,nt,total,c),i<=total,nt<=total,
+        directory(s,i,nt),machine::short_definitions(s.defs@),
+    ensures total_cost(c)<=64*remaining_bytes(s),
+    decreases total-i,
+{
+    if i<total {
+        let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
+            #[trigger] row(s,t,i,nt,total,n,u,used,c[0] as int)
+                && charges(t,(i+1) as usize,nt,total,c.skip(1));
+        row_ceiling(s,t,i,nt,total,n,u,used,c[0] as int);
+        let j=(i+1) as usize;
+        if i<nt {
+            let a=s.file.terms;
+            let b=t.file.terms;
+            assert(b.dir.0@==a.dir.0@.skip(8));
+            next_offset(t,j,nt,total,c.skip(1));
+            if i>=3 {
+                assert(b.end==a.end);
+                assert(b.body.0@.len()+used+8*(n+1)<=a.body.0@.len());
+                assert(used<=63);
+                let decl=t.defs@[i as int].0@;
+                assert(decl.len()==used);
+                crate::unify::at_most_bytes(decl,used as int);
+            }
+            assert forall |k:int| 3<=k<t.defs@.len() implies
+                machine::tags((#[trigger] t.defs@[k]).0@)<=63 by {
+                if k<i {assert(t.defs@[k]==s.defs@[k]);}
+            }
+        }
+        assert(directory(t,j,nt));
+        charges_ceiling(t,j,nt,total,c.skip(1));
+    }
+}
+
+pub proof fn compact_budget(b:Seq<u8>,target:Expected,c:Seq<usize>)
+    requires recorded(b,target,c),
+        compact_directory(b.subrange(48,48+8*(target.names@.len() as int)),reader::little(b.skip(20),4),
+            0,target.names@.len() as int),
+    ensures total_cost(c)<=64*b.len(),accepted(b,target),
+        settled(b,target,(64*b.len()-total_cost(c)) as usize),
+{
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+        && s.defs@.len()==0 && s.proj@.len()==0
+        && #[trigger] charges(s,0,nt,(nt+nh) as usize,c);
+    assert(nt==target.names.len() && nh==target.rows.len());
+    assert(remaining_bytes(s)<=b.len());
+    charges_ceiling(s,0,nt,(nt+nh) as usize,c);
+    settle_recorded(b,target,c);
 }
 
 // Definitions are checked once in place. Only theorem rows may come from

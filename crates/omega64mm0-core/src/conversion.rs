@@ -78,6 +78,74 @@ pub open spec fn board_cost(a: Seq<App>, defs: Seq<usize>, root: int, n: int) ->
     }
 }
 
+// Each nonprimitive application can occur only once along any one
+// decreasing path, even when all 64 columns share that application.
+pub(crate) open spec fn defined_count(a:Seq<App>)->int
+    decreases a.len(),
+{
+    if a.len()==0 {0} else {
+        let id=a.last().id;
+        defined_count(a.drop_last()) + if id>2 && id!=VAR {1int} else {0int}
+    }
+}
+
+pub(crate) proof fn count_prefix(a:Seq<App>,n:int)
+    requires 0<=n<=a.len(),
+    ensures 0<=defined_count(a.take(n))<=defined_count(a),
+    decreases a.len(),
+{
+    if a.len()==0 {
+        assert(ext_equal(a.take(n),a));
+    } else if n==a.len() {
+        count_prefix(a.drop_last(),0);
+        assert(ext_equal(a.take(n),a));
+    } else {
+        count_prefix(a.drop_last(),n);
+        assert(ext_equal(a.take(n),a.drop_last().take(n)));
+    }
+}
+
+proof fn path_ceiling(a:Seq<App>,p:Seq<usize>,i:int)
+    requires 0<=i<a.len(),p.len()<=usize::MAX,
+    ensures path_cost(a,p,i)<=1+defined_count(a.take(i+1)),
+    decreases i,
+{
+    let id=a[i].id;
+    let xs=a[i].args@;
+    count_prefix(a,i+1);
+    if 2<id<p.len() && p[id as int]<xs.len() {
+        let j=xs[p[id as int] as int] as int;
+        if j<i {
+            path_ceiling(a,p,j);
+            assert(id!=VAR);
+            assert(a.take(i+1).last()==a[i]);
+            let shorter=a.take(i+1).drop_last();
+            count_prefix(shorter,j+1);
+            assert(ext_equal(shorter.take(j+1),a.take(j+1)));
+            assert(defined_count(a.take(i+1))==1+defined_count(shorter));
+        }
+    }
+}
+
+pub(crate) proof fn reduction_ceiling(a:Seq<App>,p:Seq<usize>,r:int,n:int)
+    requires 0<=r<a.len(),p.len()<=usize::MAX,0<=n<=a[r].args@.len(),
+        forall |k:int| 0<=k<n ==> #[trigger] a[r].args@[k]<r,
+    ensures board_cost(a,p,r,n)<=n*(1+defined_count(a)),
+        path_cost(a,p,r)<=1+defined_count(a),
+    decreases n,
+{
+    path_ceiling(a,p,r);
+    count_prefix(a,r+1);
+    if n>0 {
+        let j=a[r].args@[n-1] as int;
+        reduction_ceiling(a,p,r,n-1);
+        path_ceiling(a,p,j);
+        count_prefix(a,j+1);
+        assert(n*(1+defined_count(a))==(n-1)*(1+defined_count(a))+1+defined_count(a))
+            by(nonlinear_arith);
+    }
+}
+
 proof fn path_positive(a: Seq<App>, defs: Seq<usize>, i: int)
     requires 0<=i<a.len(),
     ensures path_cost(a,defs,i)>=1,

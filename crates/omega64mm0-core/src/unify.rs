@@ -92,6 +92,17 @@ pub open spec fn commands(b: Seq<u8>, used: int) -> int
     }
 }
 
+pub(crate) proof fn at_most_bytes(b:Seq<u8>,used:int)
+    requires 0<=used<=b.len(),
+    ensures commands(b,used)<=used,
+    decreases used,
+{
+    if used>0 {
+        let n=1+width(b[0]);
+        if used>n {at_most_bytes(b.skip(n),used-n);}
+    }
+}
+
 pub(crate) proof fn nonnegative(b:Seq<u8>,used:int)
     ensures commands(b,used)>=0,
     decreases used,

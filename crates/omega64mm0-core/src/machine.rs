@@ -392,6 +392,71 @@ pub open spec fn paid(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize,spent:
         && #[trigger] executes(start,b,thm,defs,z,e,spent)
 }
 
+// The first byte pays for dispatch and (on Unfold) the saved definition.
+// A nonprimitive application has an operand byte, which can pay for one
+// visit on each of the 64 board paths. Check the actual definition streams.
+pub open spec fn short_definitions(d:Seq<Cursor>)->bool {
+    forall |i:int| 3<=i<d.len() ==> tags((#[trigger] d[i]).0@)<=63
+}
+
+proof fn empty_count(a:Seq<App>)
+    requires forall |i:int| 0<=i<a.len() ==> (#[trigger] a[i]).id==VAR,
+    ensures conversion::defined_count(a)==0,
+    decreases a.len(),
+{
+    if a.len()>0 {
+        assert(a[a.len()-1].id==VAR);
+        assert forall |i:int| 0<=i<a.drop_last().len()
+            implies (#[trigger] a.drop_last()[i]).id==VAR by {
+            assert(a.drop_last()[i]==a[i]);
+        }
+        empty_count(a.drop_last());
+    }
+}
+
+proof fn step_ceiling(s:State,t:State,b:Seq<u8>,tail:Seq<u8>,thm:bool,d:Seq<Cursor>)
+    requires transition(s,t,b,tail,thm,d,None),short_definitions(d),
+    ensures price(s,b,d)+64*conversion::defined_count(t.arena@)
+        <=64*(b.len()-tail.len())+64*conversion::defined_count(s.arena@),
+{
+    let op=(b[0]%64) as usize;
+    let n=crate::reader::operand(b) as usize;
+    if op==0x10 || op==0x11 {
+        assert(applied(s,t,n,d.len() as usize,op==0x11));
+        assert(ext_equal(t.arena@.drop_last(),s.arena@));
+        assert(t.arena@.last().id==n);
+        if n>2 {assert(crate::reader::width(b[0])>=1);}
+    } else {
+        assert(changed(s,t,op,n,thm,d));
+        if op==0x1b {
+            match s.stack@.drop_last().last() {
+                Need(x,_) => {
+                    let id=s.arena@[x as int].id as int;
+                    assert(3<=id<d.len());
+                    assert(tags(d[id].0@)<=63);
+                },
+                _=>{},
+            }
+        }
+        assert(price(s,b,d)<=64);
+    }
+}
+
+proof fn execution_ceiling(s:State,b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,spent:int)
+    requires executes(s,b,thm,d,z,e,spent),short_definitions(d),
+    ensures spent+64*conversion::defined_count(z.arena@)
+        <=64*b.len()+64*conversion::defined_count(s.arena@),
+    decreases b.len(),
+{
+    if b[0]%64!=0 {
+        let tail=b.skip(1+crate::reader::width(b[0]));
+        let t=choose |t:State| #[trigger] transition(s,t,b,tail,thm,d,None)
+            && executes(t,tail,thm,d,z,e,spent-price(s,b,d));
+        step_ceiling(s,t,b,tail,thm,d);
+        execution_ceiling(t,tail,thm,d,z,e,spent-price(s,b,d));
+    }
+}
+
 // Only proof tags occur in the supplied body. An unfold can also spend
 // commands from a different byte stream, the saved definition.
 proof fn proof_tags(s:State,b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,spent:int)
@@ -531,6 +596,29 @@ pub(crate) proof fn checked_shape(b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usi
     let s=choose |s:State| initial(s,v) && #[trigger] executes(s,b,thm,d,z,e,spent);
     assert(initial(s,v));
     execution_shape(s,b,thm,d,z,e,v,spent);
+}
+
+// For a paid proof body, nonprimitive application bytes pay for the
+// repeated projection visits. A header byte covers the 64 final leaves.
+pub(crate) proof fn body_ceiling(st:State,b:Seq<u8>,d:Seq<Cursor>,p:Seq<usize>,
+    thm:bool,e:usize,spent:int)
+    requires paid(b,thm,d,st,e,spent),finished(st,thm,e),short_definitions(d),
+        d.len()<=usize::MAX,p.len()<=usize::MAX,
+    ensures spent+reduction_cost(st,p,thm,e)<=64*(b.len()+1),
+{
+    let v=if thm {0int} else {arity(d.len() as usize)};
+    let start=choose |s:State| initial(s,v) && #[trigger] executes(s,b,thm,d,st,e,spent);
+    empty_count(start.arena@);
+    execution_ceiling(start,b,thm,d,st,e,spent);
+    let a=st.arena@;
+    if thm {
+        execution_shape(start,b,thm,d,st,e,v,spent);
+        assert(a[e as int].id==2 && a[e as int].args@.len()==64);
+        conversion::reduction_ceiling(a,p,e as int,64);
+    } else {
+        conversion::reduction_ceiling(a,p,e as int,0);
+        conversion::count_prefix(a,0);
+    }
 }
 
 proof fn prepend(s:State,next:State,b:Seq<u8>,rest:Seq<u8>,thm:bool,defs:Seq<Cursor>)
