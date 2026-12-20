@@ -1238,6 +1238,20 @@ proof fn body_delimiter(s:Seq<u8>)
     }
 }
 
+proof fn split_terminator(x:Seq<u8>,y:Seq<u8>,r:Seq<u8>,s:Seq<u8>)
+    requires free(x,36),free(y,36),
+        x+(seq![32u8,36u8,59u8,10u8]+r)==y+(seq![32u8,36u8,59u8,10u8]+s),
+    ensures x==y,r==s,
+{
+    let t=seq![59u8,10u8]+r;
+    let u=seq![59u8,10u8]+s;
+    assert(ext_equal(x+(seq![32u8,36u8]+t),x+(seq![32u8,36u8,59u8,10u8]+r)));
+    assert(ext_equal(y+(seq![32u8,36u8]+u),y+(seq![32u8,36u8,59u8,10u8]+s)));
+    split_dollar(x,y,t,u);
+    assert(ext_equal(t.skip(2),r));
+    assert(ext_equal(u.skip(2),s));
+}
+
 proof fn same_expression(x:Seq<u8>,y:Seq<u8>,r:Seq<u8>,s:Seq<u8>)
     requires plain(x),plain(y),restore(interior(x))==x,restore(interior(y))==y,
         interior(x)+(seq![32u8,36u8,59u8,10u8]+r)==interior(y)+(seq![32u8,36u8,59u8,10u8]+s),
@@ -1245,13 +1259,7 @@ proof fn same_expression(x:Seq<u8>,y:Seq<u8>,r:Seq<u8>,s:Seq<u8>)
 {
     body_delimiter(x);
     body_delimiter(y);
-    let t=seq![59u8,10u8]+r;
-    let u=seq![59u8,10u8]+s;
-    assert(ext_equal(interior(x)+(seq![32u8,36u8]+t),interior(x)+(seq![32u8,36u8,59u8,10u8]+r)));
-    assert(ext_equal(interior(y)+(seq![32u8,36u8]+u),interior(y)+(seq![32u8,36u8,59u8,10u8]+s)));
-    split_dollar(interior(x),interior(y),t,u);
-    assert(ext_equal(t.skip(2),r));
-    assert(ext_equal(u.skip(2),s));
+    split_terminator(interior(x),interior(y),r,s);
 }
 
 spec fn body_at(t:Expected,i:int)->Seq<u8> {
