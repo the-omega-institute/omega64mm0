@@ -156,6 +156,18 @@ proof fn joined_values(w:Seq<Word>,x:u64,y:u64,z:u64)
     assert(w[6].value==t && w[9].value==t && w[13].value==t);
 }
 
+// These input positions depend only on the construction. Keep the
+// fourteen canonical arithmetic expansions out of the table proof.
+proof fn input_positions(w:Seq<Word>,x:u64,y:u64,z:u64)
+    requires w==build(x,y,z),
+    ensures w[0].left==x,w[0].right==3,w[1].left==y,w[1].right==4,
+        w[2].left==z,w[2].right==5,w[3].right==60,
+        w[4].left==w[4].right,w[5].right==w[4].left,w[6].right==x,
+        w[7].left==w[7].right,w[8].left==w[8].right,w[9].right==y,
+        w[10].left==w[10].right,w[11].left==w[11].right,
+        w[12].right==w[10].left,w[13].right==z,
+{}
+
 proof fn connect_slots(w:Seq<Word>,s:Seq<int>,x:u64,y:u64,z:u64)
     requires x<3,y<4,z<5,w==build(x,y,z),w.len()==14,
         forall |i:int| 0<=i<14 ==> ({
@@ -167,12 +179,16 @@ proof fn connect_slots(w:Seq<Word>,s:Seq<int>,x:u64,y:u64,z:u64)
             exists |i:int| 0<=i<14 && visits(#[trigger] w[i],id),
     ensures crt_wire(w,x,y,z,s),residues(w[13].value as int,x,y,z),
 {
+    hide(build);
+    input_positions(w,x,y,z);
     joined_values(w,x,y,z);
 }
 
 proof fn length(x:u64,y:u64,z:u64)
     ensures build(x,y,z).len()==14,
-{}
+{
+    hide(canonical);
+}
 
 pub proof fn construct_path(x:u64,y:u64,z:u64)
     requires x<3,y<4,z<5,
