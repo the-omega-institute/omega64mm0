@@ -848,8 +848,8 @@ fn make_board(ids:&alloc::vec::Vec<usize>,slots:&alloc::vec::Vec<usize>,
     requires fixed_library(t,d),ids.len()==64,slots.len()==64,
         forall |i:int| 0<=i<64 ==> ({
             let id=#[trigger] ids@[i] as int;
-            &&& 3<=id<129 && (id<25 || id>=89)
-            &&& head(d,id)==Some(slots@[i])
+            &&& id==0 || (3<=id<129 && (id<25 || id>=89))
+            &&& id!=0 ==> head(d,id)==Some(slots@[i])
         }),
     ensures instance(d,ids@,a@),
 {
@@ -866,8 +866,8 @@ fn make_board(ids:&alloc::vec::Vec<usize>,slots:&alloc::vec::Vec<usize>,
             leaf(a@,0,0),leaf(a@,1,1),
             forall |j:int| 0<=j<64 ==> ({
                 let id=#[trigger] ids@[j] as int;
-                &&& 3<=id<129 && (id<25 || id>=89)
-                &&& head(d,id)==Some(slots@[j])
+                &&& id==0 || (3<=id<129 && (id<25 || id>=89))
+                &&& id!=0 ==> head(d,id)==Some(slots@[j])
             }),
             forall |j:int| 0<=j<i ==>
                 #[trigger] placed(a@[j+2],ids@[j],slots@[j],hyp@[j],end@[j],j),
@@ -875,7 +875,7 @@ fn make_board(ids:&alloc::vec::Vec<usize>,slots:&alloc::vec::Vec<usize>,
     {
         let id=ids[i];
         let slot=slots[i];
-        let n=if id>=113 {4usize} else {2usize};
+        let n=if id==0 {0usize} else if id>=113 {4usize} else {2usize};
         let mut args=Vec::<usize>::new();
         while args.len()<n
             invariant args.len()<=n<=4,
@@ -924,8 +924,8 @@ proof fn finish_board(t:Expected,d:Seq<Definition>,ids:Seq<usize>,slots:Seq<usiz
         a[66].args@.len()==64,a[67].args@.len()==64,
         forall |i:int| 0<=i<64 ==> ({
             let id=#[trigger] ids[i] as int;
-            &&& 3<=id<129 && (id<25 || id>=89)
-            &&& head(d,id)==Some(slots[i])
+            &&& id==0 || (3<=id<129 && (id<25 || id>=89))
+            &&& id!=0 ==> head(d,id)==Some(slots[i])
         }),
         forall |j:int| 0<=j<64 ==>
             #[trigger] placed(a[j+2],ids[j],slots[j],a[66].args@[j],a[67].args@[j],j),
@@ -973,10 +973,12 @@ proof fn finish_board(t:Expected,d:Seq<Definition>,ids:Seq<usize>,slots:Seq<usiz
         let id=c.id as int;
         assert(placed(a[i+2],ids[i],slots[i],a[66].args@[i],a[67].args@[i],i));
         assert(id==ids[i]);
-        assert(head(d,id)==Some(slots[i]));
-        assert(crate::file::definition_at(t,d,id-3));
-        assert(slots[i]<c.args@.len());
-        assert(c.args@[slots[i] as int]==0);
+        if id!=0 {
+            assert(head(d,id)==Some(slots[i]));
+            assert(crate::file::definition_at(t,d,id-3));
+            assert(slots[i]<c.args@.len());
+            assert(c.args@[slots[i] as int]==0);
+        }
         assert(expand(d,a,0,0)==Some(0usize));
         assert(expand(d,a,0,i+2)==expand(d,a,0,0));
     }
@@ -1019,19 +1021,19 @@ pub open spec fn bit_ids(base:int,x:u64,y:u64)->Seq<usize> {
 fn select_board(ids:&alloc::vec::Vec<usize>,p:&alloc::vec::Vec<usize>,
     Ghost(t):Ghost<Expected>,Ghost(d):Ghost<Seq<Definition>>)->(a:alloc::vec::Vec<App>)
     requires fixed_library(t,d),projections(d,p@),ids.len()==64,
-        forall |i:int| 0<=i<64 ==> (3<= #[trigger] ids@[i]<25 || 89<=ids@[i]<129),
+        forall |i:int| 0<=i<64 ==> (#[trigger] ids@[i]==0 || 3<=ids@[i]<25 || 89<=ids@[i]<129),
     ensures instance(d,ids@,a@),
 {
     let mut slots=alloc::vec::Vec::<usize>::new();
     while slots.len()<64
         invariant slots.len()<=64,ids.len()==64,projections(d,p@),
-            forall |i:int| 0<=i<64 ==> (3<= #[trigger] ids@[i]<25 || 89<=ids@[i]<129),
-            forall |i:int| 0<=i<slots.len() ==> head(d,ids@[i] as int)==Some(#[trigger] slots@[i]),
+            forall |i:int| 0<=i<64 ==> (#[trigger] ids@[i]==0 || 3<=ids@[i]<25 || 89<=ids@[i]<129),
+            forall |i:int| 0<=i<slots.len() && ids@[i]!=0 ==> head(d,ids@[i] as int)==Some(#[trigger] slots@[i]),
         decreases 64-slots.len(),
     {
         let id=ids[slots.len()];
         let s=p[id];
-        assert(head(d,id as int)==Some(s));
+        assert(id==0 || head(d,id as int)==Some(s));
         slots.push(s);
     }
     make_board(ids,&slots,Ghost(t),Ghost(d))
@@ -1209,7 +1211,9 @@ spec fn column_bytes(t:Expected,a:Seq<App>,i:int)->Seq<u8>
 {
     if i<0 || i>=64 {seq![41u8]} else {
         let c=a[i+2];
-        call_text(t,c.id as int,literals(t,c.args@,0,column_bytes(t,a,i+1)))
+        let tail=column_bytes(t,a,i+1);
+        if c.id==0 {t.names@[0].0@+seq![32u8]+tail}
+        else {call_text(t,c.id as int,literals(t,c.args@,0,tail))}
     }
 }
 
@@ -1237,7 +1241,7 @@ proof fn write_literals(t:Expected,a:Seq<App>,xs:Seq<usize>,k:int,b:Seq<u8>,rest
 proof fn write_columns(t:Expected,d:Seq<Definition>,a:Seq<App>,ids:Seq<usize>,i:int)
     requires instance(d,ids,a),crate::text::clean_names(t.names@),
         crate::machine::formed(a,t.names@.len() as int,0),0<=i<=64,
-        forall |k:int| 0<=k<64 ==> 3<= #[trigger] ids[k]<129,
+        forall |k:int| 0<=k<64 ==> (#[trigger] ids[k]==0 || 3<=ids[k]<129),
     ensures crate::text::spells(a,t.names@,0,column_bytes(t,a,i),a[67].args@.skip(i)+seq![VAR]),
     decreases 64-i,
 {
@@ -1251,6 +1255,11 @@ proof fn write_columns(t:Expected,d:Seq<Definition>,a:Seq<App>,ids:Seq<usize>,i:
         let more=xs.skip(i+1)+seq![VAR];
         let tail=column_bytes(t,a,i+1);
         assert(c.id==ids[i] && xs[i]==i+2);
+        assert(ext_equal(xs.skip(i)+seq![VAR],seq![xs[i]]+more));
+        if c.id==0 {
+            crate::text::write_leaf(a,t.names@,xs[i],more,tail);
+            return;
+        }
         assert(c.args@.len()>0);
         assert forall |j:int| 0<=j<c.args@.len() implies #[trigger] c.args@[j]<2 by {
             assert(c.args@[j]==if head(d,c.id as int)==Some(j as usize) {0usize} else {1usize});
@@ -1259,13 +1268,12 @@ proof fn write_columns(t:Expected,d:Seq<Definition>,a:Seq<App>,ids:Seq<usize>,i:
         assert(ext_equal(c.args@.skip(0),c.args@));
         crate::conversion::formal_marker();
         crate::text::write_application(a,t.names@,xs[i],more,literals(t,c.args@,0,tail));
-        assert(ext_equal(xs.skip(i)+seq![VAR],seq![xs[i]]+more));
     }
 }
 
 proof fn write_board(t:Expected,d:Seq<Definition>,a:Seq<App>,ids:Seq<usize>)
     requires instance(d,ids,a),crate::text::source(t),129<=t.names@.len(),
-        forall |k:int| 0<=k<64 ==> 3<= #[trigger] ids[k]<129,
+        forall |k:int| 0<=k<64 ==> (#[trigger] ids[k]==0 || 3<=ids[k]<129),
     ensures crate::file::derivation(t,d,call_text(t,2,column_bytes(t,a,0)),a,66,67),
 {
     crate::text::names_clean(t);
@@ -1454,7 +1462,13 @@ fn board_data(t:Expected,a:&alloc::vec::Vec<App>,Ghost(d):Ghost<Seq<Definition>>
         assert forall |j:int| 0<=j<c.args@.len() implies #[trigger] c.args@[j]<2 by {
             assert(c.args@[j]==if head(d,c.id as int)==Some(j as usize) {0usize} else {1usize});
         }
-        append_cell(t,c,&mut out);
+        if c.id==0 {
+            append(&mut out,t.names[0].0);
+            out.push(b' ');
+            assert(ext_equal(out@+column_bytes(t,a@,i+1),call_text(t,2,column_bytes(t,a@,0))));
+        } else {
+            append_cell(t,c,&mut out);
+        }
         assert(out@+column_bytes(t,a@,i+1)==call_text(t,2,column_bytes(t,a@,0)));
         i+=1;
     }

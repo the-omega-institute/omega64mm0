@@ -449,6 +449,31 @@ pub open spec fn replay_bodies(t:Expected,d:Seq<Definition>,i:int,x:u64,y:u64,z:
     }
 }
 
+pub proof fn crt_routes(t:Expected,d:Seq<Definition>,refs:u64,x:u64,y:u64,z:u64)
+    ->(r:([usize;64],[bool;20]))
+    requires fixed_library(t,d),refs<8,x<3,y<4,z<5,
+    ensures ({
+        let w=build(x,y,z);
+        let v=crt_last(w);
+        let s=construct::word_table(w);
+        &&& routed(d,v,s,r.0,r.1)
+        &&& residues(answer(v) as int,x,y,z)
+        &&& forall |u:Expected| #[trigger] construct::row_matches(u,0,v,s) ==>
+            replay_bodies(u,d,0,x,y,z) && crt_pair(u,0,s,w,x,y,z,answer(v))
+    }),
+{
+    construct_path(x,y,z);
+    replay_matches(t,d,x,y,z);
+    let w=build(x,y,z);
+    let s=construct::word_table(w);
+    table_matches(t,d,w);
+    assert forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 implies s[j]==construct::replay_entry(d,j) by {
+        assert(s[j]==replay_table(d,w)[j]);
+    }
+    assert(uses(w[13],s));
+    last_routes(t,d,crt_last(w),s)
+}
+
 // The caller still binds the two labels and the three original slots.
 // Neither a guessed common value nor any proposed quotient is an input.
 pub proof fn replay_checked(t:Expected,m:Seq<u8>,i:int,x:u64,y:u64,z:u64)

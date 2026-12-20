@@ -282,6 +282,88 @@ pub open spec fn entries(t:Expected,s:Seq<int>,j:int)->Seq<u8>
     }
 }
 
+// A sound board has a literal ok exactly where the source trace
+// requires no definition. A used entry with value zero is still a call.
+spec fn sound_ids(s:Seq<int>)->Seq<usize> {
+    Seq::new(64,|j:int| if j>=20 || s[j]<0 {0usize}
+        else if j<16 {(113+j) as usize} else {(9+j-16) as usize})
+}
+
+spec fn replayed_slots(d:Seq<Definition>,s:Seq<int>)->bool {
+    &&& shape(s)
+    &&& forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 ==> s[j]==construct::replay_entry(d,j)
+}
+
+proof fn spell_entries(t:Expected,d:Seq<Definition>,s:Seq<int>,a:Seq<App>,j:int)
+    requires fixed_library(t,d),replayed_slots(d,s),instance(d,sound_ids(s),a),0<=j<=64,
+    ensures column_bytes(t,a,j)==entries(t,s,j),
+    decreases 64-j,
+{
+    if j<64 {
+        spell_entries(t,d,s,a,j+1);
+        let c=a[j+2];
+        let tail=entries(t,s,j+1);
+        assert(c.id==sound_ids(s)[j]);
+        if j>=20 || s[j]<0 {return;}
+        let p=s[j];
+        assert(p==construct::replay_entry(d,j));
+        assert(head(d,c.id as int)==Some(expected_slot(c.id as int) as usize));
+        assert(head(d,c.id as int)==Some(p as usize));
+        if j<16 {
+            let w=local(j,p);
+            reveal_with_fuel(high,2);
+            assert(outputs(w,1)==p && c.args@.len()==4);
+            assert forall |k:int| 0<=k<4 implies #[trigger] c.args@[k]<2 by {
+                assert(c.args@[k]==if k==p {0usize} else {1usize});
+            }
+            spell_four_local(t,c.args@,w,p,0,tail);
+        } else {
+            assert(c.args@.len()==2);
+            assert(c.args@[0]<=1 && c.args@[1]<=1);
+            spell_binary(t,c.args@,p,tail);
+        }
+    }
+}
+
+proof fn spell_four_local(t:Expected,xs:Seq<usize>,w:Word,p:int,k:int,b:Seq<u8>)
+    requires xs.len()==4,outputs(w,1)==p,0<=k<=4,
+        forall |j:int| 0<=j<4 ==> #[trigger] xs[j]==if j==p {0usize} else {1usize},
+    ensures literals(t,xs,k,b)==args_text(t,w,1,k,b),
+    decreases 4-k,
+{
+    if k<4 {spell_four_local(t,xs,w,p,k+1,b);}
+}
+
+fn sound_board(t:Expected,p:&alloc::vec::Vec<usize>,used:&[bool;20],
+    Ghost(d):Ghost<Seq<Definition>>,Ghost(s):Ghost<Seq<int>>)->(a:alloc::vec::Vec<App>)
+    requires fixed_library(t,d),projections(d,p@),crate::text::source(t),replayed_slots(d,s),
+        forall |j:int| 0<=j<20 ==> (#[trigger] used@[j])==(s[j]>=0),
+    ensures instance(d,sound_ids(s),a@),
+        call_text(t,2,column_bytes(t,a@,0))==call_text(t,2,entries(t,s,0)),
+        crate::file::derivation(t,d,call_text(t,2,entries(t,s,0)),a@,66,67),
+{
+    let mut ids=alloc::vec::Vec::new();
+    while ids.len()<64
+        invariant ids.len()<=64,
+            forall |j:int| 0<=j<20 ==> (#[trigger] used@[j])==(s[j]>=0),
+            forall |j:int| 0<=j<ids.len() ==> #[trigger] ids@[j]==sound_ids(s)[j] &&
+                (ids@[j]==0 || 9<=ids@[j]<13 || 113<=ids@[j]<129),
+        decreases 64-ids.len(),
+    {
+        let j=ids.len();
+        let id=if j>=20 || !used[j] {0usize} else if j<16 {113+j} else {9+(j-16)};
+        assert(id==sound_ids(s)[j as int]);
+        ids.push(id);
+    }
+    assert(ext_equal(ids@,sound_ids(s)));
+    let a=select_board(&ids,p,Ghost(t),Ghost(d));
+    proof {
+        write_board(t,d,a@,ids@);
+        spell_entries(t,d,s,a@,0);
+    }
+    a
+}
+
 spec fn correct(s:Seq<int>,j:int)->bool {
     let p=s[j];
     p<0 || (if j<16 {
@@ -710,6 +792,116 @@ proof fn expected_choice(v:Request,k:int)
     } else {
         recover(v.after,k);
     }
+}
+
+// Bind both declarations to one reconstructed request. Only the selected
+// definition numbers and the set of used entries are needed to print it.
+spec fn witness_ids(v:Request)->Seq<usize> {
+    Seq::new(64,|i:int|bit_id(v,i) as usize)
+}
+
+proof fn spell_witness(t:Expected,d:Seq<Definition>,v:Request,a:Seq<App>,i:int)
+    requires fixed_library(t,d),derived(v),instance(d,witness_ids(v),a),0<=i<=64,
+    ensures column_bytes(t,a,i)==bits(t,v,answer(v),i),
+    decreases 64-i,
+{
+    if i<64 {
+        spell_witness(t,d,v,a,i+1);
+        expected_choice(v,i);
+        let c=a[i+2];
+        let p=choice(v,answer(v),i);
+        assert(c.id==witness_ids(v)[i]);
+        assert(c.id==bit_id(v,i));
+        assert(head(d,c.id as int)==Some(expected_slot(c.id as int) as usize));
+        assert(expected_slot(c.id as int)==p);
+        assert(c.args@.len()==2 && c.args@[0]<=1 && c.args@[1]<=1);
+        spell_binary(t,c.args@,p,bits(t,v,answer(v),i+1));
+    }
+}
+
+pub closed spec fn routed(d:Seq<Definition>,v:Request,s:Seq<int>,
+    ids:[usize;64],used:[bool;20])->bool {
+    &&& derived(v) && replayed_slots(d,s)
+    &&& ids@==witness_ids(v)
+    &&& forall |j:int| 0<=j<20 ==> (#[trigger] used@[j])==(s[j]>=0)
+}
+
+proof fn fill_routes(v:Request,s:Seq<int>,n:int)->(r:([usize;64],[bool;20]))
+    requires 0<=n<=64,derived(v),shape(s),
+    ensures forall |i:int| 0<=i<n ==> (#[trigger] r.0@[i])==bit_id(v,i),
+        forall |j:int| 0<=j<n && j<20 ==> (#[trigger] r.1@[j])==(s[j]>=0),
+    decreases n,
+{
+    if n==0 {
+        (vstd::array::spec_array_fill_for_copy_type::<usize,64>(0usize),
+         vstd::array::spec_array_fill_for_copy_type::<bool,20>(false))
+    } else {
+        let i=n-1;
+        let (a,b)=fill_routes(v,s,i);
+        expected_choice(v,i);
+        (vstd::array::spec_array_update(a,i,bit_id(v,i) as usize),
+         if i<20 {vstd::array::spec_array_update(b,i,s[i]>=0)} else {b})
+    }
+}
+
+proof fn routes(d:Seq<Definition>,v:Request,s:Seq<int>)->(r:([usize;64],[bool;20]))
+    requires derived(v),replayed_slots(d,s),
+    ensures routed(d,v,s,r.0,r.1),
+{
+    let (ids,used)=fill_routes(v,s,64);
+    assert(ext_equal(ids@,witness_ids(v)));
+    (ids,used)
+}
+
+// A final sum needs the exact table used by the entire calculation,
+// even if its last word alone would use fewer slots.
+proof fn last_routes(t:Expected,d:Seq<Definition>,v:Request,s:Seq<int>)
+    ->(r:([usize;64],[bool;20]))
+    requires fixed_library(t,d),!v.quotient,uses(v.after,s),replayed_slots(d,s),
+    ensures routed(d,v,s,r.0,r.1),
+{
+    assert forall |j:int| 0<=j<20 implies #[trigger] correct(s,j) by {
+        if s[j]>=0 {
+            construct::entry_matches(t,d,j);
+            if j<16 {construct::entry_correct(j);}
+        }
+    }
+    checked_word(v.after,s);
+    routes(d,v,s)
+}
+
+pub fn table_source(t:Expected,p:&alloc::vec::Vec<usize>,ids:&[usize;64],used:&[bool;20],
+    Ghost(d):Ghost<Seq<Definition>>,Ghost(v):Ghost<Request>,Ghost(s):Ghost<Seq<int>>)
+    ->(src:alloc::vec::Vec<u8>)
+    requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),
+        t.bodies@.len()==126,t.labels@.len()==2,projections(d,p@),routed(d,v,s,*ids,*used),
+    ensures exists |u:Expected| #[trigger] constructed(t,u,d,src@) && construct::row_matches(u,0,v,s),
+{
+    let cells=vstd::slice::slice_to_vec(ids.as_slice());
+    assert forall |i:int| 0<=i<64 implies 89<= #[trigger] cells@[i]<105 by {
+        expected_choice(v,i);
+        assert(cells@[i]==witness_ids(v)[i]);
+    }
+    let a=select_board(&cells,p,Ghost(t),Ghost(d));
+    proof {
+        write_board(t,d,a@,cells@);
+        spell_witness(t,d,v,a@,0);
+    }
+    let b=sound_board(t,p,used,Ghost(d),Ghost(s));
+    let first=board_data(t,&a,Ghost(d),Ghost(cells@));
+    let second=board_data(t,&b,Ghost(d),Ghost(sound_ids(s)));
+    let src=paired_source(t,first.as_slice(),second.as_slice(),Ghost(d),Ghost(a@),Ghost(b@));
+    proof {
+        let u=choose |u:Expected| #[trigger] crate::text::replaced(t,u,first@,second@)
+            && crate::text::canonical_text(u) && fixed_library(u,d) && crate::file::expanded(u)
+            && crate::pairing(u.labels@)==crate::pairing(t.labels@);
+        assert(constructed(t,u,d,src@));
+        assert(prefix_names(t,u));
+        same_bits(t,u,v,answer(v),0);
+        same_entries(t,u,s,0);
+        assert(construct::row_matches(u,0,v,s));
+    }
+    src
 }
 
 // Recover the word from the actual application heads. A borrow

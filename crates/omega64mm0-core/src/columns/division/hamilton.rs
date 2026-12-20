@@ -498,6 +498,29 @@ pub open spec fn original(op:u64,x:u64,y:u64,k:u64)->int {
     if op==9 {dot(x,y)} else {hamilton(x,y,k,op==10)}
 }
 
+pub proof fn component_routes(t:Expected,d:Seq<Definition>,op:u64,refs:u64,x:u64,y:u64,k:u64)
+    ->(r:([usize;64],[bool;20]))
+    requires fixed_library(t,d),allowed(op,refs,k),
+    ensures ({
+        let p=replay(d,x,y,k,op!=33);
+        let v=last(p);
+        let s=replay_table(d,p);
+        &&& routed(d,v,s,r.0,r.1)
+        &&& answer(v) as i64 as int==original(op,x,y,k)
+        &&& forall |u:Expected| #[trigger] construct::row_matches(u,0,v,s) ==>
+            bodies(u,0,x,y,k,op!=33) && pair(u,0,s,p,answer(v))
+    }),
+{
+    construct_path(x,y,k,op!=33);
+    replay_matches(t,d,x,y,k,op!=33);
+    let p=replay(d,x,y,k,op!=33);
+    let s=replay_table(d,p);
+    component_signs(p);
+    assert forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 implies s[j]==construct::replay_entry(d,j) by {}
+    assert(uses(p.words[131],s));
+    last_routes(t,d,last(p),s)
+}
+
 pub proof fn replay_checked(t:Expected,m:Seq<u8>,row:int,op:u64,refs:u64,x:u64,y:u64,k:u64)
     -> (d:Seq<Definition>)
     requires crate::reference::established(crate::GENESIS@),

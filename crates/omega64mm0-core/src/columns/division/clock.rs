@@ -450,6 +450,32 @@ pub open spec fn replay_bodies(t:Expected,d:Seq<Definition>,i:int,x:u64,y:u64)->
     }
 }
 
+pub proof fn clock_routes(t:Expected,d:Seq<Definition>,refs:u64,x:u64,y:u64,z:u64)
+    ->(r:([usize;64],[bool;20]))
+    requires fixed_library(t,d),direct_slots(14,refs,y,z),y>0,
+    ensures ({
+        let c=build_clock(x,y);
+        let v=counter(c);
+        let s=table(c);
+        &&& routed(d,v,s,r.0,r.1)
+        &&& answer(v)==ticks(x,y)
+        &&& forall |u:Expected| #[trigger] row_matches(u,0,v,s) ==>
+            replay_bodies(u,d,0,x,y) && clock_pair(u,0,s,c,answer(v))
+    }),
+{
+    construct(x,y);
+    replay_matches(t,d,x,y);
+    let c=build_clock(x,y);
+    let s=table(c);
+    table_matches(t,d,c);
+    assert forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 implies s[j]==replay_entry(d,j) by {
+        assert(s[j]==replay_table(d,c)[j]);
+    }
+    let k=c.rounds.len()-1;
+    assert(clock_step(c,s,k) && transition(c,k));
+    last_routes(t,d,counter(c),s)
+}
+
 // Compare the two actual theorem bodies. Names still bind the row and
 // the original operands at the receiver.
 pub open spec fn bodies(t:Expected,i:int,x:u64,y:u64)->bool {

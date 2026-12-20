@@ -956,6 +956,31 @@ pub open spec fn replay_bodies(t:Expected,d:Seq<Definition>,i:int,x:u64,y:u64,z:
     }
 }
 
+pub proof fn lane_routes(t:Expected,d:Seq<Definition>,op:u64,refs:u64,x:u64,y:u64,z:u64)
+    ->(r:([usize;64],[bool;20]))
+    requires fixed_library(t,d),op==7 || op==8,refs<8,domain(x,y,z),
+    ensures ({
+        let p=build(x,y,z,op==8);
+        let v=last(p);
+        let s=table(p);
+        &&& routed(d,v,s,r.0,r.1)
+        &&& outcome(p,answer(v))
+        &&& forall |u:Expected| #[trigger] construct::row_matches(u,0,v,s) ==>
+            replay_bodies(u,d,0,x,y,z,op==8) && pair(u,0,s,p,answer(v))
+    }),
+{
+    construct_path(x,y,z,op==8);
+    replay_matches(t,d,x,y,z,op==8);
+    let p=build(x,y,z,op==8);
+    let s=table(p);
+    table_matches(t,d,p);
+    assert forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 implies s[j]==construct::replay_entry(d,j) by {
+        assert(s[j]==replay_table(d,p)[j]);
+    }
+    assert(uses(p.words[size(p)-1],s));
+    last_routes(t,d,last(p),s)
+}
+
 // The matched boards determine the output for the given operation and
 // resolved arguments. Equality of results cannot recover the source labels.
 pub proof fn replay_checked(t:Expected,m:Seq<u8>,i:int,x:u64,y:u64,z:u64,hit:bool)

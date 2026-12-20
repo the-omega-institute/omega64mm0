@@ -707,6 +707,38 @@ pub open spec fn replay_bodies(t:Expected,d:Seq<Definition>,i:int,x:u64,y:u64,p:
     }
 }
 
+// The two division conventions differ before the first trial and in the
+// final remainder. Keep those decisions bound to the original opcode.
+pub proof fn division_routes(t:Expected,d:Seq<Definition>,op:u64,refs:u64,x:u64,y:u64,z:u64)
+    ->(r:([usize;64],[bool;20]))
+    requires fixed_library(t,d),op==11 || op==12 || op==30 || op==31,
+        direct_slots(op,refs,y,z),y>0,op<=12 ==> x>0,
+    ensures ({
+        let p=op<=12;
+        let q=op==11 || op==30;
+        let v=build(x,y,p,q);
+        let s=table(v);
+        &&& routed(d,v,s,r.0,r.1)
+        &&& outcome(v)
+        &&& forall |u:Expected| #[trigger] row_matches(u,0,v,s) ==>
+            replay_bodies(u,d,0,x,y,p,q) && pair(u,0,s,v,answer(v))
+    }),
+{
+    let p=op<=12;
+    let q=op==11 || op==30;
+    let v=build(x,y,p,q);
+    let s=table(v);
+    replay_matches(t,d,x,y,p,q);
+    table_matches(t,d,v);
+    wire(x,y,p,q);
+    checked_entries(v);
+    division(v,s);
+    assert forall |j:int| 0<=j<20 && #[trigger] s[j]>=0 implies s[j]==replay_entry(d,j) by {
+        assert(s[j]==replay_table(d,v)[j]);
+    }
+    routes(d,v,s)
+}
+
 pub open spec fn bodies(t:Expected,i:int,x:u64,y:u64,p:bool,q:bool)->bool {
     let v=build(x,y,p,q);
     y>0 && (p ==> x>0) && row_matches(t,i,v,table(v))
