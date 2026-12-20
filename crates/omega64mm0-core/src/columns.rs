@@ -1729,7 +1729,7 @@ pub proof fn assemble(t:Expected,u:Expected,d:Seq<Definition>,parts:Seq<Expected
     requires crate::text::canonical_text(t),fixed_library(t,d),t.bodies@.len()==126,
         u.names@==t.names@,u.bodies@==t.bodies@,u.hyp.0@==t.hyp.0@,
         0<u.rows@.len()==2*parts.len(),u.labels@.len()==u.rows@.len(),
-        crate::text::unique_names(u.names@+u.labels@),
+        crate::text::unique_names(u.labels@),
         rows.len()==parts.len()<=4096,u.source.0@==join_rows(rows),
         forall |i:int| 0<=i<parts.len() ==> crate::text::at_pair(u,#[trigger] parts[i],i)
             && fixed_library(parts[i],d) && crate::pairing(parts[i].labels@)==Some(None)

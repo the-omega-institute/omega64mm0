@@ -2003,16 +2003,48 @@ proof fn write_tail(u:Expected,j:int)
     }
 }
 
+// Each pair already separates its labels from the same 129 fixed names.
+// Only label-to-label collisions remain for the producer to rule out.
+proof fn joined_names(t:Expected,u:Expected,parts:Seq<Expected>)
+    requires canonical_text(t),t.bodies@.len()==126,u.names@==t.names@,
+        u.labels@.len()==2*parts.len(),unique_names(u.labels@),
+        forall |i:int| 0<=i<parts.len() ==> at_pair(u,#[trigger] parts[i],i),
+    ensures unique_names(u.names@+u.labels@),
+{
+    let n=u.names@.len() as int;
+    let all=u.names@+u.labels@;
+    assert(n==129);
+    assert forall |i:int,j:int| 0<=i<j<all.len() implies
+        #[trigger] all[i].0@!=#[trigger] all[j].0@ by {
+        if j<n {
+            assert(t.names@[i].0@!=t.names@[j].0@);
+        } else if i>=n {
+            assert(u.labels@[i-n].0@!=u.labels@[j-n].0@);
+        } else {
+            let k=j-n;
+            let p=parts[k/2];
+            assert(at_pair(u,p,k/2));
+            same_genesis(t,p);
+            assert(p.names@.len()==n && p.labels@.len()==2);
+            assert(all[i].0@==p.names@[i].0@);
+            assert(all[j].0@==p.labels@[k%2].0@);
+            let local=p.names@+p.labels@;
+            assert(local[i].0@!=local[n+k%2].0@);
+        }
+    }
+}
+
 pub(crate) proof fn write_many(t:Expected,u:Expected,parts:Seq<Expected>)
     requires canonical_text(t),t.bodies@.len()==126,
         u.names@==t.names@,u.bodies@==t.bodies@,u.hyp.0@==t.hyp.0@,
         0<u.rows@.len()==2*parts.len(),u.labels@.len()==u.rows@.len(),
-        unique_names(u.names@+u.labels@),
+        unique_names(u.labels@),
         u.source.0@==GENESIS@+theorems(u,0),
         forall |i:int| 0<=i<parts.len() ==> at_pair(u,#[trigger] parts[i],i),
         forall |k:int| 0<=k<u.rows@.len() ==> board_field(#[trigger] u.rows@[k].0@),
     ensures canonical_text(u),
 {
+    joined_names(t,u,parts);
     assert forall |j:int| 0<=j<u.labels@.len() implies identifier(#[trigger] u.labels@[j].0@) by {
         let p=parts[j/2];
         assert(at_pair(u,p,j/2));
