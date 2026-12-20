@@ -236,6 +236,13 @@ pub open spec fn board_shape(a:Seq<App>,p:int)->bool {
     &&& forall |j:int| 0<=j<64 ==> (#[trigger] a[p].args@[j])<p
 }
 
+// At exhaustion the completed prefix fits but the next visit does not.
+pub open spec fn short_column(a:Seq<App>,p:Seq<usize>,r:int,k:int,budget:int)->bool {
+    &&& 0<=k<64 && all_ok(a,p,r,k)
+    &&& a[r].args@[k]<r
+    &&& board_cost(a,p,r,k)<=budget<board_cost(a,p,r,k+1)
+}
+
 pub open spec fn invalid_column(a:Seq<App>,p:Seq<usize>,r:int,k:int,spent:int)->bool {
     &&& 0<=k<64
     &&& all_ok(a,p,r,k)
@@ -346,6 +353,7 @@ pub fn reduce(
         matches!(r, Err(ReductionError::Invalid)) ==>
             *old(fuel)==*final(fuel) || (normal(arena@,old(defs)@,vars,root as int).is_none()
                 && *old(fuel)==*final(fuel)+path_cost(arena@,old(defs)@,root as int)),
+        !matches!(r, Err(ReductionError::BadBit(_))),
         r.is_err() ==> final(defs)@ == old(defs)@,
         r.is_ok() ==> *final(fuel) + path_cost(arena@,old(defs)@,root as int) == *old(fuel)
             && *final(fuel) < *old(fuel),
@@ -412,7 +420,8 @@ pub fn declare(
         r.is_ok() ==> all_ok(arena@,defs@,root as int,64)
             && *final(fuel) + board_cost(arena@,defs@,root as int,64)==*old(fuel)
             && *final(fuel) + 64 <= *old(fuel),
-        matches!(r, Err(ReductionError::Limit)) ==> *final(fuel)==0,
+        matches!(r, Err(ReductionError::Limit)) ==> *final(fuel)==0 &&
+            exists |k:int| #[trigger] short_column(arena@,defs@,root as int,k,*old(fuel) as int),
         match r {
             Err(ReductionError::BadBit(k)) => first_bad(arena@,defs@,root as int,k as int)
                 && *final(fuel) + board_cost(arena@,defs@,root as int,k+1)==*old(fuel),
@@ -470,6 +479,9 @@ pub fn close_board(
             Err(e) => {
                 #[cfg(verus_keep_ghost)]
                 proof! {
+                    if e==ReductionError::Limit {
+                        assert(short_column(arena@,defs@,root as int,k as int,*old(fuel) as int));
+                    }
                     if e==ReductionError::Invalid {
                         assert(invalid_column(arena@,defs@,root as int,k as int,*old(fuel)-*fuel));
                     }

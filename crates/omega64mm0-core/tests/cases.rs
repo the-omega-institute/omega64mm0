@@ -811,12 +811,26 @@ fn genesis_terms() -> Terms {
 }
 
 fn fixture() -> (String, Vec<u8>, usize, usize, usize) {
-    let genesis = std::str::from_utf8(GENESIS).unwrap();
-    let target = genesis_terms();
+    nested_meet(1)
+}
+
+fn nested_meet(depth: usize) -> (String, Vec<u8>, usize, usize, usize) {
+    let mut genesis = std::str::from_utf8(GENESIS).unwrap().to_string();
+    let mut target = genesis_terms();
+    let term = if depth == 1 {
+        5 // meet00 is low f t
+    } else {
+        let body = format!("{}f{}", "( low ".repeat(depth), " t )".repeat(depth));
+        let inner = &body[2..body.len() - 2];
+        genesis.push_str(&format!("def wide (f t: bit): bit = $ {inner} $;\n"));
+        target.names.push("wide".into());
+        target.bodies.push(body);
+        129
+    };
     let spec = format!(
         "{genesis}theorem example: $ board{} $ > $ board{} $;\n",
         " ok".repeat(64),
-        " ( meet00 ok bad )".repeat(64)
+        format!(" ( {} ok bad )", target.names[term as usize]).repeat(64)
     );
     let mut b = b"MM0B\x01\x02\0\0".to_vec();
     for word in [6u32, 1, 48, 728, 938, 0, 0, 0, 4, 0] {
@@ -847,7 +861,7 @@ fn fixture() -> (String, Vec<u8>, usize, usize, usize) {
     }
     b.extend(0u32.to_le_bytes());
     b.extend(736u32.to_le_bytes());
-    b.extend([0x70, 2, 0x71, 5, 0x31, 0x71, 1]);
+    b.extend([0x70, 2, 0x71, term, 0x31, 0x71, 1]);
     b.extend([0x32; 63]);
     b.extend([0x36, 0x70, 2]);
     b.extend([0x72, 1].repeat(64));
@@ -856,16 +870,24 @@ fn fixture() -> (String, Vec<u8>, usize, usize, usize) {
         0x44, 2, 0x44, 2, 0x45, 2, 0x45, 2, 0x45, 2, 0x45, 4, 0x12, 0,
     ]);
     b.extend([0x45, 5, 0x52, 1, 0, 0x45, 8, 0x12, 0x52, 1, 0x50, 3, 0]);
-    b.extend([0x86, 0x5b, 1, 0x11]);
+    let start = b.len();
+    b.extend([0x86, 0, 0, 0x11]);
     b.extend([0x12; 63]);
-    b.extend([0x50, 2, 0x16, 0x12, 0x51, 1, 0x51, 5]);
+    b.extend([0x50, 2, 0x16, 0x12, 0x51, 1, 0x51, term]);
     b.extend([0x52, 3].repeat(63));
-    b.extend([
-        0x51, 2, 0x52, 1, 0x17, 0x1a, 0x1c, 0x12, 0x52, 2, 0x51, 3, 0x1b, 0x1c, 0x12, 0x1b, 0x18,
-        0x1e, 0x1e,
-    ]);
-    b.extend([0x52, 7].repeat(63));
-    b.extend([0; 6]);
+    b.extend([0x51, 2, 0x52, 1, 0x17, 0x1a, 0x1c, 0x12]);
+    // Save each low application, then unfold from the outside in.
+    b.extend([0x52, 2, 0x51, 3].repeat(depth));
+    b.push(0x1b);
+    for child in (1..depth).rev() {
+        b.extend([0x52, 4 + child as u8, 0x1b]);
+    }
+    b.extend([0x1c, 0x12, 0x1b, 0x18, 0x1e, 0x1e]);
+    b.extend([0x52, 6 + depth as u8].repeat(63));
+    b.push(0);
+    let size = (b.len() - start) as u16;
+    b[start + 1..start + 3].copy_from_slice(&size.to_le_bytes());
+    b.extend([0; 5]);
 
     let (bytes, th, pr, st) = complete_meet(&target, &b);
     (spec, bytes, th, pr, st)
@@ -949,6 +971,38 @@ fn complete_meet(target: &Terms, short: &[u8]) -> (Vec<u8>, usize, usize, usize)
     let statement = b.len();
     b.extend(&short[965..]);
     (b, theorem, proof, statement)
+}
+
+#[test]
+fn noncompact_definition_charges_every_unfold_command() {
+    let (text, mut b, theorem, _, statement) = nested_meet(31);
+    let verify = |bytes: &[u8]| verify_strict(GENESIS, text.as_bytes(), bytes);
+    assert_eq!(verify(&b), Ok(1));
+    let dir = 48 + 8 * 129 + 4;
+    let offset = u32::from_le_bytes(b[dir..dir + 4].try_into().unwrap());
+    let body = offset as usize + 3 * 8;
+    assert_eq!(theorem - body, 128);
+    // 31 low, 32 arguments and end occupy 126 bytes, followed by two pad bytes.
+    let mut defs = [Cursor(&[]); 130];
+    defs[129] = Cursor(&b[body..body + 126]);
+    for (mut fuel, expected, left) in [(64, Err(LIMIT), 0), (65, Ok(None), 0), (66, Ok(None), 1)] {
+        let mut st = State::default();
+        let mut p = Cursor(&b[statement..]).statement(6).unwrap();
+        let mut prefix = b.len();
+        while p.0[0] != 0x1b {
+            assert_eq!(st.step(&mut p, &defs, true, &mut prefix, &mut []), Ok(None));
+        }
+        let rest = &p.0[1..];
+        let result = st.step(&mut p, &defs, true, &mut fuel, &mut [0; 64]);
+        assert_eq!((result, fuel, p.0), (expected, left, rest));
+    }
+    b[theorem - 1] = 1;
+    assert_eq!(verify(&b), Err(BOUNDS));
+    b[theorem - 1] = 0;
+    for wrong in [offset - 8, offset + 8] {
+        b[dir..dir + 4].copy_from_slice(&wrong.to_le_bytes());
+        assert_eq!(verify(&b), Err("invalid MMB signature"));
+    }
 }
 
 #[test]

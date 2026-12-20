@@ -103,6 +103,73 @@ pub open spec fn commands(b: Seq<u8>, used: int) -> int
     }
 }
 
+pub open spec fn boundary(b:Seq<u8>,used:int)->bool
+    decreases used,
+{
+    used==0 || (0<used<=b.len() && canonical(b) && 1+width(b[0])<=used
+        && boundary(b.skip(1+width(b[0])),used-1-width(b[0])))
+}
+
+proof fn next_boundary(b:Seq<u8>,used:int)
+    requires 0<=used<=b.len(),boundary(b,used),canonical(b.skip(used)),
+    ensures {
+        let end=used+1+width(b[used]);
+        &&& used<end<=b.len()
+        &&& boundary(b,end)
+        &&& commands(b,end)==commands(b,used)+1
+    },
+    decreases used,
+{
+    assert(b.skip(used)[0]==b[used]);
+    let end=used+1+width(b[used]);
+    if used==0 {
+        assert(ext_equal(b.skip(0),b));
+        assert(boundary(b.skip(end),0));
+        assert(boundary(b,end));
+        assert(commands(b,end)==1);
+    } else {
+        let n=1+width(b[0]);
+        assert(ext_equal(b.skip(n).skip(used-n),b.skip(used)));
+        next_boundary(b.skip(n),used-n);
+        assert(b.skip(n)[used-n]==b[used]);
+        assert(boundary(b.skip(n),end-n));
+        assert(boundary(b,end));
+        if n==used {assert(commands(b.skip(n),0)==0);}
+        assert(commands(b,used)==1+commands(b.skip(n),used-n));
+        assert(commands(b,end)==1+commands(b.skip(n),end-n));
+        assert(commands(b,end)==commands(b,used)+1);
+    }
+}
+
+// A failed read leaves the cursor unchanged. A failed dispatch has read
+// the whole canonical record, even if the error is a work-space limit.
+pub open spec fn step_error(b:Seq<u8>,err:&str)->bool {
+    if canonical(b) {err==LIMIT || err==MATCH || err==CODE}
+    else {err==if b.len()==0 || b.len()<1+width(b[0]) {crate::reader::BOUNDS} else {CODE}}
+}
+
+pub open spec fn failure_at(b:Seq<u8>,before:int,after:int,err:&str,used:int)->bool {
+    let rest=b.skip(used);
+    &&& 0<=used<=b.len()
+    &&& boundary(b,used)
+    &&& if before-after==commands(b,used) {
+        err==LIMIT && (after==0 || (used==0 && before==after))
+    } else {
+        &&& before-after==commands(b,used)+1
+        &&& step_error(rest,err)
+        &&& canonical(rest) ==> {
+            let end=used+1+width(b[used]);
+            &&& used<end<=b.len()
+            &&& boundary(b,end)
+            &&& before-after==commands(b,end)
+        }
+    }
+}
+
+pub open spec fn failed_charge(b:Seq<u8>,before:int,after:int,err:&str)->bool {
+    exists |used:int| #[trigger] failure_at(b,before,after,err,used)
+}
+
 pub(crate) proof fn at_most_bytes(b:Seq<u8>,used:int)
     requires 0<=used<=b.len(),
     ensures commands(b,used)<=used,
@@ -194,6 +261,7 @@ spec fn pending(a: Seq<App>, b: Seq<u8>, work: Seq<usize>, s: Ends, used: int) -
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires heap <= next <= old(work).len(),
     ensures r.is_err() ==> r.unwrap_err()!="MMB stale reference",
+        r.is_err() ==> r.unwrap_err()==LIMIT,
         r.is_ok() ==> heap <= r.unwrap() <= final(work).len()
         && final(work).len() == old(work).len()
         && final(work)@.take(heap as int) == old(work)@.take(heap as int)
@@ -249,10 +317,14 @@ pub(crate) fn prepend(
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     requires s.heap <= s.first <= old(work).len(),
     ensures r!=Err::<Option<Ends>,&'static str>("MMB stale reference"),
+        match r { Err(err) => step_error(old(input).0@,err), Ok(_) => true },
+        r.is_err() ==> final(input).0@==if canonical(old(input).0@) {
+            old(input).0@.skip(1+width(old(input).0@[0]))
+        } else {old(input).0@},
         r.is_ok() ==> {
         let b=old(input).0@;
         let n=b.len()-final(input).0@.len();
-        &&& n==1+width(b[0]) && b.len()>0 && n>0
+        &&& canonical(b) && n==1+width(b[0]) && b.len()>0 && n>0
         &&& final(input).0@==b.skip(n)
         &&& match r.unwrap() {
             None => pending(arena@,b,old(work)@,s,n),
@@ -339,6 +411,7 @@ fn step(arena: &[App], input: &mut Cursor, work: &mut [usize], s: Ends) -> Check
 // with exactly the supplied parameters and one pending allocation.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_err() ==> r.unwrap_err()!="MMB stale reference",
+        r.is_err() ==> failed_charge(input.0@,*old(fuel) as int,*final(fuel) as int,r.unwrap_err()),
         *final(fuel) <= *old(fuel),
         *old(fuel)<=*final(fuel)+commands(input.0@,input.0.len() as int)+1,
         r.is_ok() ==> *final(fuel)+commands(input.0@,r.unwrap() as int)==*old(fuel),
@@ -358,6 +431,8 @@ pub fn unify(
     #[cfg(verus_keep_ghost)]
     proof! {nonnegative(input.0@,input.0.len() as int);}
     if work.len() > CAP || params.len() >= work.len() {
+        #[cfg(verus_keep_ghost)]
+        proof! {assert(failure_at(input.0@,*old(fuel) as int,*fuel as int,LIMIT,0));}
         return Err(LIMIT);
     }
     let first = work.len() - 1;
@@ -383,9 +458,13 @@ pub fn unify(
     proof! {
         assert(ext_equal(work@.take(params.len() as int),params@));
         assert(ext_equal(work@.skip(first as int),seq![root]));
+        assert(ext_equal(input.0@.skip(0),input.0@));
     }
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant s.heap<=s.first<=work.len(),
+            u.0@==input.0@.skip(input.0.len()-u.0.len()),
+            boundary(input.0@,input.0.len()-u.0.len()),
+            *old(fuel)==*fuel+commands(input.0@,input.0.len()-u.0.len()),
             *old(fuel)+commands(u.0@,u.0.len() as int)
                 ==*fuel+commands(input.0@,input.0.len() as int),
             u.0.len()<=input.0.len(), *fuel<=*old(fuel),
@@ -400,11 +479,25 @@ pub fn unify(
         #[cfg(verus_keep_ghost)]
         proof! {nonnegative(u.0@,u.0.len() as int);}
         if *fuel == 0 {
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(failure_at(input.0@,*old(fuel) as int,*fuel as int,LIMIT,input.0.len()-u.0.len()));
+            }
             return Err(LIMIT);
         }
         *fuel -= 1;
         #[cfg(verus_keep_ghost)]
         let previous = u;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let b=input.0@;
+            let k=b.len()-u.0.len();
+            if canonical(u.0@) {next_boundary(b,k);}
+            assert forall |err:&str| #[trigger] step_error(u.0@,err)
+                implies failed_charge(b,*old(fuel) as int,*fuel as int,err) by {
+                assert(failure_at(b,*old(fuel) as int,*fuel as int,err,k));
+            }
+        }
         match step(arena, &mut u, work, s)? {
             None => {
                 #[cfg(verus_keep_ghost)]
@@ -417,6 +510,9 @@ pub fn unify(
         }
         #[cfg(verus_keep_ghost)]
         proof! {
+            let k=input.0.len()-previous.0.len();
+            assert(previous.0@[0]==input.0@[k]);
+            assert(ext_equal(u.0@,input.0@.skip(input.0.len()-u.0.len())));
             assert(commands(previous.0@,previous.0.len() as int)
                 ==1+commands(u.0@,u.0.len() as int));
             assert forall |k:int| 0<k<=u.0.len() implies

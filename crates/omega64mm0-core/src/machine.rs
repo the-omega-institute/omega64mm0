@@ -274,6 +274,47 @@ pub open spec fn reduction_cost(st:State,p:Seq<usize>,thm:bool,e:usize)->int {
     else { conversion::path_cost(st.arena@,p,e as int) }
 }
 
+// A failed reduction pays for the failing column, or stops inside it
+// when the counter reaches zero. A bad projection header costs nothing.
+pub open spec fn reduce_failure(s:State,p:Seq<usize>,thm:bool,vars:usize,e:usize,
+    before:int,left:int,err:&str)->bool {
+    let a=s.arena@;
+    let r=e as int;
+    let spent=before-left;
+    &&& 0<=left<=before
+    &&& if thm {
+        ||| (err==LIMIT && left==0 && exists |k:int|
+            #[trigger] conversion::short_column(a,p,r,k,before))
+        ||| (err=="MM0 normal form contains bad" && exists |k:int|
+            #[trigger] conversion::first_bad(a,p,r,k) && spent==conversion::board_cost(a,p,r,k+1))
+        ||| (err=="invalid MM0 ground expression" && exists |k:int|
+            #[trigger] conversion::invalid_column(a,p,r,k,spent))
+    } else {
+        ||| (err==LIMIT && left==0 && before<conversion::path_cost(a,p,r))
+        ||| (err=="invalid MM0 projection" && (spent==0
+            || (conversion::normal(a,p,vars,r).is_none() && spent==conversion::path_cost(a,p,r))))
+    }
+}
+
+pub open spec fn after_execution(s:State,decl:Seq<u8>,params:Seq<usize>,p:Seq<usize>,thm:bool,e:usize,
+    before:usize,left:usize,err:&str)->bool {
+    ||| crate::unify::failed_charge(decl,before as int,left as int,err)
+    ||| exists |used:int| 0<used<=decl.len()
+        && #[trigger] accepts(s.arena@,decl,params,seq![e],s.hyp,used)
+        && 0<crate::unify::commands(decl,used)<=before
+        && reduce_failure(s,p,thm,params.len() as usize,e,
+            before-crate::unify::commands(decl,used),left as int,err)
+}
+
+pub open spec fn bind_failure(s:State,b:Seq<u8>,decl:Seq<u8>,d:Seq<Cursor>,
+    thm:bool,params:Seq<usize>,p:Seq<usize>,before:usize,left:usize,err:&str)->bool {
+    ||| (before==left && err==CODE && fresh(s))
+    ||| rejected(b,thm,d,before,s,err,left)
+    ||| exists |e:usize,mid:usize| left<=mid<before && finished(s,thm,e)
+        && #[trigger] paid(b,thm,d,s,e,before-mid)
+        && after_execution(s,decl,params,p,thm,e,mid,left,err)
+}
+
 pub open spec fn bound(st:State,input:Seq<u8>,decl:Seq<u8>,defs:Seq<Cursor>,thm:bool,
     params:Seq<usize>,oldp:Seq<usize>,newp:Seq<usize>,e:usize,used:usize,spent:int)->bool {
     let id=defs.len() as int;
@@ -315,6 +356,9 @@ impl State {
                 && retained(*final(self))<=input.0@.len()
                 && retained(*final(self))<=tags(input.0@),
             r.is_ok() ==> slots(*final(self))<=CAP,
+            fresh(*old(self)) && (thm || defs.len()<usize::MAX) && r.is_err() ==>
+                bind_failure(*final(self),input.0@,decl.0@,defs@,thm,params@,old(projections)@,
+                    *old(fuel),*final(fuel),r.unwrap_err()),
             r.is_err() ==> final(projections)@==old(projections)@,
             fresh(*old(self)) && thm && params.len()==0 && defs.len()==old(projections).len()
                 && stale_ref(input.0@,0) ==>
@@ -374,9 +418,25 @@ impl State {
                 body_ceiling(*self,input.0@,defs@,projections@,thm,e,*old(fuel)-*fuel);
             }
         }
+        #[cfg(verus_keep_ghost)]
+        let after_body = *fuel;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if thm {
+                checked_shape(input.0@,thm,defs@,*self,e);
+                assert(conversion::all_ok(self.arena@,projections@,e as int,0));
+            }
+        }
         let used = unify(&self.arena, decl, params, e, self.hyp, fuel, work)?;
         #[cfg(verus_keep_ghost)]
-        proof! {crate::unify::at_most_bytes(decl.0@,used as int);}
+        proof! {
+            crate::unify::at_most_bytes(decl.0@,used as int);
+            assert forall |left:usize,err:&'static str|
+                #[trigger] reduce_failure(*self,projections@,thm,vars,e,*fuel as int,left as int,err)
+                implies after_execution(*self,decl.0@,params@,projections@,thm,e,after_body,left,err) by {
+                assert(accepts(self.arena@,decl.0@,params@,seq![e],self.hyp,used as int));
+            }
+        }
         if thm {
             match conversion::close_board(&self.arena, projections, e, fuel) {
                 Ok(()) => (),
@@ -457,6 +517,25 @@ pub open spec fn unread(s:State,b:Seq<u8>,fuel:usize)->Seq<u8> {
     else {b.skip(1+crate::reader::width(b[0]))}
 }
 
+// When an unfold spent more than its dispatch, charge the definition
+// selected by the actual conversion on the old stack.
+pub open spec fn unfold_stop(s:State,d:Seq<Cursor>,before:int,left:int,err:&str)->bool {
+    let a=s.arena@;
+    &&& s.stack@.len()>=2
+    &&& match (s.stack@.last(),s.stack@.drop_last().last()) {
+        (Expr(rhs),Need(x,y)) => {
+            let node=a[x as int];
+            let bytes=d[node.id as int].0@;
+            &&& x<a.len() && y<a.len() && rhs<a.len() && 3<=node.id<d.len()
+            &&& crate::unify::failed_charge(bytes,before,left,err)
+                || (err==MATCH && exists |used:int| 0<used<bytes.len()
+                    && #[trigger] accepts(a,bytes,node.args@,seq![rhs],None,used)
+                    && before==left+crate::unify::commands(bytes,used))
+        },
+        _=>false
+    }
+}
+
 pub open spec fn attempted(s:State,b:Seq<u8>,d:Seq<Cursor>,fuel:usize,
     z:State,err:&'static str,left:usize)->bool {
     let fault=dispatch_fault(s,b,fuel);
@@ -464,6 +543,7 @@ pub open spec fn attempted(s:State,b:Seq<u8>,d:Seq<Cursor>,fuel:usize,
     &&& if fuel==0 || slots(s)>CAP {left==fuel} else {
         &&& left<fuel
         &&& fuel>left+1 ==> crate::reader::canonical(b) && b[0]%64==0x1b
+            && crate::reader::operand(b)==0 && unfold_stop(s,d,fuel-1,left as int,err)
             && (exists |i:int| 3<=i<d.len() && fuel<=left+2+tags((#[trigger] d[i]).0@))
     }
     &&& err=="MMB stale reference" ==> fuel>0 && slots(s)<=CAP && stale_ref(b,s.heap@.len())
@@ -1151,6 +1231,8 @@ impl State {
             r.is_err() ==> final(self).heap@==old(self).heap@ && final(self).hyp==old(self).hyp,
             unsupported(op,n) ==> r==Err::<(),&'static str>(CODE)
                 && *final(self)==*old(self) && *final(fuel)==*old(fuel),
+            r.is_err() && *final(fuel)<*old(fuel) ==> op==0x1b && n==0 &&
+                unfold_stop(*old(self),defs@,*old(fuel) as int,*final(fuel) as int,r.unwrap_err()),
             *final(fuel)<*old(fuel) ==> op==0x1b &&
                 (exists |i:int| 3<=i<defs.len() && *old(fuel)<=*final(fuel)+1+tags((#[trigger] defs@[i]).0@)),
             slots(*final(self))<=slots(*old(self))+63,
@@ -1250,7 +1332,10 @@ impl State {
                     return Err(CODE);
                 }
                 let d = defs[a.id];
-                if unify(&self.arena, d, &a.args, rhs, None, fuel, work)? != d.0.len() {
+                let used = unify(&self.arena, d, &a.args, rhs, None, fuel, work)?;
+                if used != d.0.len() {
+                    #[cfg(verus_keep_ghost)]
+                    proof! {assert(accepts(self.arena@,d.0@,a.args@,seq![rhs],None,used as int));}
                     return Err(MATCH);
                 }
                 self.stack.push(Need(rhs, y));

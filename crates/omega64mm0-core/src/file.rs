@@ -470,6 +470,47 @@ spec fn remainder(s:Scan,i:usize,nt:usize,total:usize,fuel:usize,left:usize)->bo
     left<=fuel && checks(s,i,nt,total,(fuel-left) as usize)
 }
 
+// The last declaration may fail in bind, or pass it and then fail
+// comparison, padding or the directory advance. Only bind spends fuel.
+spec fn charged(s:Scan,i:usize,nt:usize,n:usize,u:Block,st:State,params:Seq<usize>,
+    fuel:usize,left:usize,err:&str)->bool {
+    let thm=i>=nt;
+    let p=slots(s.proj@,thm);
+    &&& i>=3 && params.len()==n
+    &&& signature(part(s,thm),i,thm,n,u)
+    &&& reader::declaration(proof_bytes(s),if thm {6usize} else {5usize})
+    &&& machine::bind_failure(st,body(s),u.body.0@,s.defs@,thm,params,p,fuel,left,err)
+        || exists |out:Seq<usize>,e:usize,used:usize|
+            #[trigger] machine::bound(st,body(s),u.body.0@,s.defs@,thm,params,p,out,e,used,fuel-left)
+}
+
+// Prefixes use the same row relation as successful files. At end the
+// counter is unchanged for an uncharged rejection, including the trailer.
+spec fn stops(s:Scan,i:usize,nt:usize,total:usize,fuel:usize,end:usize,left:usize,err:&str)->bool
+    decreases total-i,
+{
+    &&& i<=end<=total && left<=fuel
+    &&& if i==end {
+        left==fuel || (i<total && exists |n:usize,u:Block,st:State,params:Seq<usize>|
+            #[trigger] charged(s,i,nt,n,u,st,params,fuel,left,err))
+    } else {
+        exists |t:Scan,n:usize,u:Block,used:usize,rest:usize| left<=rest<=fuel
+            && #[trigger] row(s,t,i,nt,total,n,u,used,fuel-rest)
+            && stops(t,(i+1) as usize,nt,total,rest,end,left,err)
+    }
+}
+
+pub closed spec fn prefix_debit(b:Seq<u8>,target:Expected,end:usize,left:usize,err:&str)->bool {
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    &&& crate::text::source(target)
+    &&& target.bodies@.len()+3==nt
+    &&& end<=nt+nh<=usize::MAX && left<=64*b.len()<=usize::MAX
+    &&& exists |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+        && s.defs@.len()==0 && s.proj@.len()==0
+        && #[trigger] stops(s,0,nt,(nt+nh) as usize,(64*b.len()) as usize,end,left,err)
+}
+
 pub closed spec fn settled(b:Seq<u8>,target:Expected,left:usize)->bool {
     &&& left<=64*b.len()
     &&& exact_charge(b,target,(64*b.len()-left) as usize)
@@ -500,10 +541,19 @@ proof fn start_scan(b:Seq<u8>,target:Expected,scan:Scan,nt:usize,nh:usize,total:
     requires scan.target==target, layout(b,nt,nh,scan.file),
         scan.defs@.len()==0, scan.proj@.len()==0, crate::text::source(target),
         nt==target.names@.len(), nh==target.rows@.len(),
-        target.bodies@.len()+3==nt, nt+nh==total,
-    ensures forall |left:usize| #[trigger] remainder(scan,0,nt,total,(64*b.len()) as usize,left)
+        target.bodies@.len()+3==nt, nt+nh==total, 64*b.len()<=usize::MAX,
+    ensures forall |end:usize,left:usize,err:&str|
+        #[trigger] stops(scan,0,nt,total,(64*b.len()) as usize,end,left,err)
+        ==> prefix_debit(b,target,end,left,err),
+        forall |left:usize| #[trigger] remainder(scan,0,nt,total,(64*b.len()) as usize,left)
         ==> settled(b,target,left),
 {
+    assert forall |end:usize,left:usize,err:&str|
+        #[trigger] stops(scan,0,nt,total,(64*b.len()) as usize,end,left,err)
+        implies prefix_debit(b,target,end,left,err) by {
+        assert((target.names@.len() as usize)==nt && (target.rows@.len() as usize)==nh);
+        assert((nt+nh) as usize==total);
+    }
     assert forall |left:usize| #[trigger] remainder(scan,0,nt,total,(64*b.len()) as usize,left)
         implies settled(b,target,left) by {
         assert(nt+nh<=usize::MAX);
@@ -731,6 +781,78 @@ pub proof fn threshold(c:Seq<usize>,budget:nat)
     if c.len()>0 && budget>=c[0] {
         threshold(c.skip(1),(budget-c[0]) as nat);
     }
+}
+
+// Include the final attempt (zero on an uncharged header or trailer).
+// The same whole-row payments and the same debit function are used on
+// both sides of the acceptance boundary.
+spec fn partial_charges(s:Scan,i:usize,nt:usize,total:usize,end:usize,left:usize,
+    err:&str,c:Seq<usize>)->bool
+    decreases total-i,
+{
+    &&& i<=end<=total && c.len()==end-i+1
+    &&& if i==end {
+        c[0]==0 || (i<total && c[0]+left<=usize::MAX && exists |n:usize,u:Block,st:State,params:Seq<usize>|
+            #[trigger] charged(s,i,nt,n,u,st,params,(c[0]+left) as usize,left,err))
+    } else {
+        exists |t:Scan,n:usize,u:Block,used:usize|
+            #[trigger] row(s,t,i,nt,total,n,u,used,c[0] as int)
+            && partial_charges(t,(i+1) as usize,nt,total,end,left,err,c.skip(1))
+    }
+}
+
+proof fn account_stop(s:Scan,i:usize,nt:usize,total:usize,fuel:usize,end:usize,left:usize,err:&str)
+    requires stops(s,i,nt,total,fuel,end,left,err),
+    ensures exists |c:Seq<usize>| #[trigger] partial_charges(s,i,nt,total,end,left,err,c)
+        && total_cost(c)+left==fuel,
+    decreases total-i,
+{
+    hide(row);
+    hide(charged);
+    if i==end {
+        let c=seq![(fuel-left) as usize];
+        assert((c[0]+left) as usize==fuel);
+        assert(partial_charges(s,i,nt,total,end,left,err,c));
+        assert(total_cost(c.skip(1))==0);
+        assert(total_cost(c)+left==fuel);
+    } else {
+        let (t,n,u,used,rest)=choose |t:Scan,n:usize,u:Block,used:usize,rest:usize| left<=rest<=fuel
+            && #[trigger] row(s,t,i,nt,total,n,u,used,fuel-rest)
+            && stops(t,(i+1) as usize,nt,total,rest,end,left,err);
+        account_stop(t,(i+1) as usize,nt,total,rest,end,left,err);
+        let tail=choose |c:Seq<usize>| #[trigger] partial_charges(t,(i+1) as usize,nt,total,end,left,err,c)
+            && total_cost(c)+left==rest;
+        let c=seq![(fuel-rest) as usize]+tail;
+        assert(ext_equal(c.skip(1),tail));
+        assert(row(s,t,i,nt,total,n,u,used,c[0] as int));
+        assert(partial_charges(s,i,nt,total,end,left,err,c));
+        assert(total_cost(c)+left==fuel);
+    }
+}
+
+proof fn prefix_account(b:Seq<u8>,target:Expected,end:usize,left:usize,err:&str)
+    requires prefix_debit(b,target,end,left,err),
+    ensures ({
+        let nt=target.names@.len() as usize;
+        let nh=target.rows@.len() as usize;
+        exists |s:Scan,c:Seq<usize>| s.target==target && layout(b,nt,nh,s.file)
+            && s.defs@.len()==0 && s.proj@.len()==0
+            && #[trigger] partial_charges(s,0,nt,(nt+nh) as usize,end,left,err,c)
+            && c.len()==end+1 && total_cost(c)+left==64*b.len()
+            && debit(c,64*b.len())==Some(left as nat)
+    }),
+{
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    let total=(nt+nh) as usize;
+    let fuel=(64*b.len()) as usize;
+    let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+        && s.defs@.len()==0 && s.proj@.len()==0
+        && #[trigger] stops(s,0,nt,total,fuel,end,left,err);
+    account_stop(s,0,nt,total,fuel,end,left,err);
+    let c=choose |c:Seq<usize>| #[trigger] partial_charges(s,0,nt,total,end,left,err,c)
+        && total_cost(c)+left==fuel;
+    threshold(c,64*b.len());
 }
 
 pub closed spec fn recorded(b:Seq<u8>,target:Expected,c:Seq<usize>)->bool {
@@ -1200,9 +1322,19 @@ pub proof fn sound(b:Seq<u8>,target:Expected)
 
 proof fn link(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize,fuel:usize,rest:usize)
     requires row(s,t,i,nt,total,n,u,used,fuel-rest), rest<=fuel,
-    ensures forall |left:usize| #[trigger] remainder(t,(i+1) as usize,nt,total,rest,left)
+    ensures forall |end:usize,left:usize,err:&str|
+        #[trigger] stops(t,(i+1) as usize,nt,total,rest,end,left,err)
+        ==> stops(s,i,nt,total,fuel,end,left,err),
+        forall |left:usize| #[trigger] remainder(t,(i+1) as usize,nt,total,rest,left)
         ==> remainder(s,i,nt,total,fuel,left),
 {
+    assert forall |end:usize,left:usize,err:&str|
+        #[trigger] stops(t,(i+1) as usize,nt,total,rest,end,left,err)
+        implies stops(s,i,nt,total,fuel,end,left,err) by {
+        assert(exists |next:Scan,k:usize,v:Block,j:usize,r:usize| left<=r<=fuel
+            && #[trigger] row(s,next,i,nt,total,k,v,j,fuel-r)
+            && stops(next,(i+1) as usize,nt,total,r,end,left,err));
+    }
     assert forall |left:usize| #[trigger] remainder(t,(i+1) as usize,nt,total,rest,left)
         implies remainder(s,i,nt,total,fuel,left) by {
         let charge=(fuel-left) as usize;
@@ -1246,6 +1378,11 @@ impl<'a, 't> Scan<'a, 't> {
                 } else {
                     machine::fresh(*final(st)) && machine::ref_failure(r,*old(fuel),*final(fuel))
                 }),
+            r.is_err() && i<total ==>
+                stops(*old(self),i,nt,total,*old(fuel),i,*final(fuel),r.unwrap_err()),
+            r.is_ok() ==> (forall |end:usize,left:usize,err:&str|
+                #[trigger] stops(*final(self),(i+1) as usize,nt,total,*final(fuel),end,left,err)
+                ==> stops(*old(self),i,nt,total,*old(fuel),end,left,err)),
             r.is_ok() ==> i<total &&
               (forall |left:usize| #[trigger] remainder(*final(self),(i+1) as usize,nt,total,*final(fuel),left)
                 ==> remainder(*old(self),i,nt,total,*old(fuel),left)),
@@ -1305,7 +1442,7 @@ impl<'a, 't> Scan<'a, 't> {
                 j += 1;
             }
             let (params, _) = indices.split_at(n);
-            let (e, len) = st.bind(
+            let binding = st.bind(
                 stmt,
                 u.body,
                 &self.defs,
@@ -1314,7 +1451,25 @@ impl<'a, 't> Scan<'a, 't> {
                 &mut self.proj,
                 fuel,
                 work,
-            )?;
+            );
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                let s=*old(self);
+                assert(stmt.0@==body(s));
+                if binding.is_err() {
+                    let err=binding.unwrap_err();
+                    assert(charged(s,i,nt,n,u,*st,params@,*old(fuel),*fuel,err));
+                    assert(stops(s,i,nt,total,*old(fuel),i,*fuel,err));
+                } else {
+                    let (e,len)=binding.unwrap();
+                    assert(machine::bound(*st,body(s),u.body.0@,s.defs@,thm,params@,
+                        slots(s.proj@,thm),self.proj@,e,len,*old(fuel)-*fuel));
+                    assert forall |err:&str| #[trigger] stops(s,i,nt,total,*old(fuel),i,*fuel,err) by {
+                        assert(charged(s,i,nt,n,u,*st,params@,*old(fuel),*fuel,err));
+                    }
+                }
+            }
+            let (e, len) = binding?;
             self.target.compare(i, thm, st, e, n, work)?;
             #[cfg(verus_keep_ghost)]
             proof! {
@@ -1441,6 +1596,8 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
             machine::retained(st)+scan.file.proofs.0@.len()<=file.proofs.0@.len()<=bytes.len(),
             machine::argument_space(st),
             machine::slots(st)<=crate::unify::CAP, machine::bounded_args(st),
+            forall |end:usize,left:usize,err:&str| #[trigger] stops(scan,i,nt,total,fuel,end,left,err)
+                ==> prefix_debit(bytes@,target,end,left,err),
             forall |left:usize| #[trigger] remainder(scan,i,nt,total,fuel,left)
                 ==> settled(bytes@,target,left),
         decreases total-i,
@@ -1455,13 +1612,21 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
             // and sort commands' share of the budget untouched.
             #[cfg(verus_keep_ghost)]
             proof! {
+                prefix_account(bytes@,target,i,fuel,err);
                 assert(compact_input(bytes@,nt) ==> 64*(52+8*total)<=fuel);
             }
             return Err(err);
         }
         i += 1;
     }
-    scan.finish(nt)?;
+    if let Err(err) = scan.finish(nt) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(stops(scan,i,nt,total,fuel,i,fuel,err));
+            prefix_account(bytes@,target,i,fuel,err);
+        }
+        return Err(err);
+    }
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(remainder(scan,i,nt,total,fuel,fuel));
