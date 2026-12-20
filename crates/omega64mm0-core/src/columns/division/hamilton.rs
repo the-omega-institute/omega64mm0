@@ -505,6 +505,7 @@ pub proof fn component_routes(t:Expected,d:Seq<Definition>,op:u64,refs:u64,x:u64
         let p=replay(d,x,y,k,op!=33);
         let v=last(p);
         let s=replay_table(d,p);
+        &&& p==build(x,y,k,op!=33) && s==construct::word_table(p.words)
         &&& routed(d,v,s,r.0,r.1)
         &&& answer(v) as i64 as int==original(op,x,y,k)
         &&& forall |u:Expected| #[trigger] construct::row_matches(u,0,v,s) ==>

@@ -1377,9 +1377,11 @@ pub proof fn product_routes(t:Expected,d:Seq<Definition>,refs:u64,x:u64,y:u64,z:
     ->(r:([usize;64],[bool;16]))
     requires fixed_library(t,d),direct_slots(23,refs,y,z),
     ensures routed(replay(d,x,y),r.0,r.1),
+        replay(d,x,y)==build(x,y),replay_table(d,replay(d,x,y))==table(build(x,y)),
         replay(d,x,y).value==(x as int)*(y as int)%18446744073709551616int,
 {
     replay_matches(t,d,x,y);
+    replay_entries(t,d,replay(d,x,y));
     construct_path(x,y);
     let w=replay(d,x,y);
     let (ids,used)=fill_routes(w,64);
