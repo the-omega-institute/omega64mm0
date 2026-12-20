@@ -529,14 +529,7 @@ impl State {
         }
         if op == 0x10 || op == 0x11 {
             let size = conversion::arity(n, defs.len()).ok_or("MMB forward reference")?;
-            let mut args = Vec::new();
-            #[cfg_attr(verus_keep_ghost, verus_spec(
-                invariant args.len() <= size,
-                decreases size - args.len(),
-            ))]
-            while args.len() < size {
-                args.push(0);
-            }
+            let args = alloc::vec![0usize; size];
             self.application(n, defs.len(), args, op == 0x11)?;
             #[cfg(verus_keep_ghost)]
             proof! {

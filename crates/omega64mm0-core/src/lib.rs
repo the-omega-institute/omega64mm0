@@ -28,18 +28,59 @@ const PROOF_LIMIT: usize = 33554432;
 // The views below are candidates. check_source reconstructs all bytes, including
 // delimiters, declarations, signatures and each occurrence of the premise.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> final(src).0.len()+r.unwrap().len()+1==old(src).0.len(),
+    ensures
+        r.is_err() ==> forall |j:int| 0<=j<old(src).0.len() ==> old(src).0@[j]!=delimiter,
+        r.is_ok() ==> {
+            let n=r.unwrap()@.len();
+            &&& final(src).0.len()+n+1==old(src).0.len()
+            &&& r.unwrap()@==old(src).0@.take(n)
+            &&& old(src).0@[n]==delimiter
+            &&& final(src).0@==old(src).0@.skip(n+1)
+            &&& forall |j:int| 0<=j<n ==> old(src).0@[j]!=delimiter
+        },
 ))]
 fn until<'a>(src: &mut Cursor<'a>, delimiter: u8) -> Check<&'a [u8]> {
     let mut i = 0;
+    let b = src.0;
+    // Skip only groups without a match. Scan the first matching group in order.
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=src.0.len(), decreases src.0.len()-i,
+        invariant i<=b.len(), forall |j:int| 0<=j<i ==> b@[j]!=delimiter,
+        decreases b.len()-i,
     ))]
-    while i < src.0.len() && src.0[i] != delimiter {
+    while b.len() - i >= 8 {
+        if (b[i] == delimiter)
+            | (b[i + 1] == delimiter)
+            | (b[i + 2] == delimiter)
+            | (b[i + 3] == delimiter)
+            | (b[i + 4] == delimiter)
+            | (b[i + 5] == delimiter)
+            | (b[i + 6] == delimiter)
+            | (b[i + 7] == delimiter)
+        {
+            break;
+        }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert forall |j:int| 0<=j<i+8 implies b@[j]!=delimiter by {
+                if j>=i {
+                    assert(j==i || j==i+1 || j==i+2 || j==i+3
+                        || j==i+4 || j==i+5 || j==i+6 || j==i+7);
+                }
+            }
+        }
+        i += 8;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant i<=b.len(), forall |j:int| 0<=j<i ==> b@[j]!=delimiter,
+        decreases b.len()-i,
+    ))]
+    while i < b.len() && b[i] != delimiter {
         i += 1;
     }
     let part = src.take(i)?;
     src.take(1)?;
+    #[cfg(verus_keep_ghost)]
+    proof! { assert(ext_equal(src.0@, b@.skip(i+1))); }
     Ok(part)
 }
 
