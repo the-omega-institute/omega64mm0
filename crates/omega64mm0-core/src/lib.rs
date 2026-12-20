@@ -70,23 +70,14 @@ fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
         i += 1;
     }
     let atom = i == expr.len() - 1;
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(if atom { expr.len() - 2 } else { expr.len() + 2 });
     if !atom {
         data.push(b'(');
         data.push(b' ');
     }
-    let mut j = 1;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant 1<=j<expr.len(),
-            data.len()==j-1+(if atom {0int} else {2}),
-            expr.len()+line.0.len()+2<=old(line).0.len(),
-            data.len()<=expr.len(),
-        decreases expr.len()-j,
-    ))]
-    while j < expr.len() - 1 {
-        data.push(expr[j]);
-        j += 1;
-    }
+    let (_, tail) = expr.split_at(1);
+    let (inner, _) = tail.split_at(tail.len() - 1);
+    data.extend_from_slice(inner);
     if !atom {
         data.push(b' ');
         data.push(b')');

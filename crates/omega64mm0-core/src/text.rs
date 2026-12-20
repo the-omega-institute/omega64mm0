@@ -105,17 +105,8 @@ pub(crate) fn eat(b: &mut Cursor, expected: &[u8]) -> Check<()> {
         return Err(MATCH);
     }
     let bytes = b.take(expected.len())?;
-    let mut j = 0;
-    #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant j<=expected.len(),bytes.len()==expected.len(),
-            forall |k:int| 0<=k<j ==> #[trigger] bytes@[k]==expected@[k],
-        decreases expected.len()-j,
-    ))]
-    while j < expected.len() {
-        if bytes[j] != expected[j] {
-            return Err(MATCH);
-        }
-        j += 1;
+    if !crate::same(bytes, expected) {
+        return Err(MATCH);
     }
     #[cfg(verus_keep_ghost)]
     proof! {
