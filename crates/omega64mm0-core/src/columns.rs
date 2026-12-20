@@ -1636,7 +1636,8 @@ pub open spec fn row_template(t:Expected,u:Expected,d:Seq<Definition>,stem:Seq<u
     &&& crate::text::canonical_text(u) && crate::text::source(u)
     &&& u.names@==t.names@ && u.bodies@==t.bodies@ && u.hyp.0@==t.hyp.0@
     &&& u.bodies@.len()==126 && fixed_library(u,d) && sized_reference(u)
-    &&& u.labels@[0].0@==stem+crate::WITNESS@ && u.labels@[1].0@==stem+crate::SOUND@
+    &&& u.labels@[0].0@==stem+seq![95u8,119u8,105u8,116u8,110u8,101u8,115u8,115u8]
+    &&& u.labels@[1].0@==stem+seq![95u8,115u8,111u8,117u8,110u8,100u8]
     &&& crate::pairing(u.labels@)==Some(None)
 }
 
@@ -1688,6 +1689,8 @@ pub fn row_reference(t:Expected,stem:&[u8],Ghost(d):Ghost<Seq<Definition>>)
         }
         assert(complete_library(u,d));
         assert(fixed_library(u,d));
+        assert(ext_equal(crate::WITNESS@,seq![95u8,119u8,105u8,116u8,110u8,101u8,115u8,115u8]));
+        assert(ext_equal(crate::SOUND@,seq![95u8,115u8,111u8,117u8,110u8,100u8]));
         assert(row_template(t,u,d,stem@));
     }
     src
