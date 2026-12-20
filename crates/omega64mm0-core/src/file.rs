@@ -777,6 +777,7 @@ impl<'a, 't> Scan<'a, 't> {
     ))]
     fn next(
         &mut self,
+        st: &mut State,
         i: usize,
         nt: usize,
         total: usize,
@@ -804,12 +805,13 @@ impl<'a, 't> Scan<'a, 't> {
             }
             0
         } else {
-            let mut st = State {
-                arena: Vec::new(),
-                stack: Vec::new(),
-                heap: Vec::new(),
-                hyp: None,
-            };
+            // Keep capacity across declarations. All proof-local references expire here.
+            st.arena.clear();
+            st.stack.clear();
+            st.heap.clear();
+            st.hyp = None;
+            #[cfg(verus_keep_ghost)]
+            proof! { assert(machine::fresh(*st)); }
             let mut indices = [0usize; 64];
             let mut j = 0;
             #[cfg_attr(verus_keep_ghost, verus_spec(
@@ -831,13 +833,13 @@ impl<'a, 't> Scan<'a, 't> {
                 fuel,
                 work,
             )?;
-            self.target.compare(i, thm, &st, e, n, work)?;
+            self.target.compare(i, thm, st, e, n, work)?;
             #[cfg(verus_keep_ghost)]
             proof! {
                 let s=*old(self);
                 let p=s.proj@;
                 assert(stmt.0@==body(s));
-                assert(machine::bound(st,body(s),u.body.0@,s.defs@,thm,params@,
+                assert(machine::bound(*st,body(s),u.body.0@,s.defs@,thm,params@,
                     slots(p,thm),self.proj@,e,len,*old(fuel)-*fuel));
                 assert(evidence(s,i,thm,n,u,len,self.proj@,*old(fuel)-*fuel));
             }
@@ -932,6 +934,12 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
     };
     #[cfg(verus_keep_ghost)]
     proof! {start_scan(bytes@,target,scan,nt,nh,total);}
+    let mut st = State {
+        arena: Vec::new(),
+        stack: Vec::new(),
+        heap: Vec::new(),
+        hyp: None,
+    };
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant i<=total,scan.defs.len()<=nt,scan.proj.len()<=nt,
@@ -941,7 +949,7 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
         decreases total-i,
     ))]
     while i < total {
-        scan.next(i, nt, total, &mut fuel, work)?;
+        scan.next(&mut st, i, nt, total, &mut fuel, work)?;
         i += 1;
     }
     scan.finish(nt)?;
