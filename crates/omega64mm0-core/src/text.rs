@@ -1026,6 +1026,106 @@ pub(crate) proof fn read_close(a:Seq<App>,n:Seq<Cursor>,vars:usize,rest:Seq<usiz
     assert(ext_equal(text.skip(2),r));
 }
 
+// Build expressions against the same token relation used by the reader.
+// The suffix is already spelled, so a missing separator cannot be hidden.
+pub(crate) proof fn write_application(a:Seq<App>,n:Seq<Cursor>,j:usize,rest:Seq<usize>,b:Seq<u8>)
+    requires clean_names(n),j<a.len()<=usize::MAX,crate::machine::formed(a,n.len() as int,0),
+        a[j as int].args@.len()>0,a[j as int].id!=VAR,
+        spells(a,n,0,b,a[j as int].args@+seq![VAR]+rest),
+    ensures spells(a,n,0,seq![40u8,32u8]+n[a[j as int].id as int].0@+seq![32u8]+b,seq![j]+rest),
+{
+    let x=a[j as int];
+    let name=n[x.id as int].0@;
+    let text=seq![40u8,32u8]+name+seq![32u8]+b;
+    let todo=seq![j]+rest;
+    crate::conversion::formal_marker();
+    assert(x.id<n.len() && name.len()>0);
+    assert(ext_equal(todo.skip(1),rest));
+    assert(ext_equal(text,seq![40u8,32u8]+name+(seq![32u8]+b)));
+    join(a,n,0,text,todo,b,x.args@+seq![VAR]+rest);
+}
+
+pub(crate) proof fn write_leaf(a:Seq<App>,n:Seq<Cursor>,j:usize,rest:Seq<usize>,b:Seq<u8>)
+    requires clean_names(n),j<a.len()<=usize::MAX,a[j as int].id<2,
+        a[j as int].args@.len()==0,rest.len()>0,spells(a,n,0,b,rest),
+    ensures spells(a,n,0,n[a[j as int].id as int].0@+seq![32u8]+b,seq![j]+rest),
+{
+    let name=n[a[j as int].id as int].0@;
+    let todo=seq![j]+rest;
+    crate::conversion::formal_marker();
+    assert(name.len()>0);
+    assert(ext_equal(todo.skip(1),rest));
+    assert(ext_equal(name+seq![32u8]+b,name+(seq![32u8]+b)));
+    join(a,n,0,name+seq![32u8]+b,todo,b,rest);
+}
+
+pub(crate) proof fn write_close(a:Seq<App>,n:Seq<Cursor>,rest:Seq<usize>,b:Seq<u8>)
+    requires spells(a,n,0,b,rest),
+    ensures spells(a,n,0,if rest.len()==0 {seq![41u8]} else {seq![41u8,32u8]+b},seq![VAR]+rest),
+{
+    let todo=seq![VAR]+rest;
+    let text=if rest.len()==0 {seq![41u8]} else {seq![41u8,32u8]+b};
+    assert(ext_equal(todo.skip(1),rest));
+    assert(ext_equal(text,seq![41u8]+(if rest.len()==0 {b} else {seq![32u8]+b})));
+    join(a,n,0,text,todo,b,rest);
+}
+
+pub(crate) proof fn write_end(a:Seq<App>,n:Seq<Cursor>)
+    ensures spells(a,n,0,seq![41u8],seq![VAR]),
+{
+    write_close(a,n,seq![],seq![]);
+    assert(ext_equal(seq![VAR]+Seq::<usize>::empty(),seq![VAR]));
+}
+
+proof fn write_premise_bits(t:Expected,a:Seq<App>,xs:Seq<usize>,k:int)
+    requires source(t),clean_names(t.names@),a.len()<=usize::MAX,0<=k<=64,xs.len()==64,
+        forall |i:int| 0<=i<64 ==> (#[trigger] xs[i])<a.len() &&
+            a[xs[i] as int].id==0 && a[xs[i] as int].args@.len()==0,
+    ensures exists |b:Seq<u8>| t.hyp.0@==premise(k)+seq![32u8]+b &&
+        #[trigger] spells(a,t.names@,0,b,xs.skip(k)+seq![VAR]),
+    decreases 64-k,
+{
+    let n=t.names@;
+    if k==64 {
+        write_end(a,n);
+        assert(ext_equal(t.hyp.0@,premise(k)+seq![32u8]+seq![41u8]));
+        assert(ext_equal(xs.skip(k)+seq![VAR],seq![VAR]));
+        assert(spells(a,n,0,seq![41u8],xs.skip(k)+seq![VAR]));
+    } else {
+        write_premise_bits(t,a,xs,k+1);
+        let rest=xs.skip(k+1)+seq![VAR];
+        let tail=choose |b:Seq<u8>| t.hyp.0@==premise(k+1)+seq![32u8]+b &&
+            #[trigger] spells(a,n,0,b,rest);
+        write_leaf(a,n,xs[k],rest,tail);
+        assert(ext_equal(xs.skip(k)+seq![VAR],seq![xs[k]]+rest));
+        let body=n[0].0@+seq![32u8]+tail;
+        assert(premise(k+1)==premise(k)+seq![32u8]+OK@);
+        assert(ext_equal(t.hyp.0@,premise(k)+seq![32u8]+body));
+        assert(spells(a,n,0,body,xs.skip(k)+seq![VAR]));
+    }
+}
+
+pub(crate) proof fn write_premise(t:Expected,a:Seq<App>,h:usize)
+    requires source(t),h<a.len()<=usize::MAX,crate::machine::formed(a,t.names@.len() as int,0),
+        a[h as int].id==2,a[h as int].args@.len()==64,
+        forall |i:int| 0<=i<64 ==> ({
+            let x=#[trigger] a[h as int].args@[i];
+            x<a.len() && a[x as int].id==0 && a[x as int].args@.len()==0
+        }),
+    ensures spells(a,t.names@,0,t.hyp.0@,seq![h]),
+{
+    names_clean(t);
+    let xs=a[h as int].args@;
+    write_premise_bits(t,a,xs,0);
+    let tail=choose |b:Seq<u8>| t.hyp.0@==premise(0)+seq![32u8]+b &&
+        #[trigger] spells(a,t.names@,0,b,xs.skip(0)+seq![VAR]);
+    crate::conversion::formal_marker();
+    assert(ext_equal(xs.skip(0)+seq![VAR],xs+seq![VAR]+Seq::<usize>::empty()));
+    write_application(a,t.names@,h,seq![],tail);
+    assert(ext_equal(t.hyp.0@,seq![40u8,32u8]+t.names@[2].0@+seq![32u8]+tail));
+    assert(ext_equal(seq![h]+Seq::<usize>::empty(),seq![h]));
+}
+
 // A dollar-delimited expression omits the outer parentheses. The first
 // space in the interior distinguishes an application from an atom.
 spec fn spaced(b:Seq<u8>)->bool {

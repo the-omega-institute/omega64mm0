@@ -991,9 +991,10 @@ pub open spec fn projections(d:Seq<Definition>,p:Seq<usize>)->bool {
 
 pub proof fn reference_projections(t:Expected,m:Seq<u8>)
     requires crate::file::accepted(m,t),crate::reference::established(crate::GENESIS@),
-    ensures exists |d:Seq<Definition>,p:alloc::vec::Vec<usize>|
+    ensures crate::text::source(t),exists |d:Seq<Definition>,p:alloc::vec::Vec<usize>|
         #[trigger] fixed_library(t,d) && #[trigger] projections(d,p@),
 {
+    crate::file::accepted_source(m,t);
     crate::file::sound(m,t);
     let (d,p)=choose |d:Seq<Definition>,p:alloc::vec::Vec<usize>| #[trigger] complete_library(t,d)
         && #[trigger] crate::conversion::agrees(d,p@) && p@.len()==d.len()+3;
@@ -1036,8 +1037,9 @@ fn select_board(ids:&alloc::vec::Vec<usize>,p:&alloc::vec::Vec<usize>,
 
 pub fn logic_instance(base:usize,x:u64,y:u64,p:&alloc::vec::Vec<usize>,
     Ghost(t):Ghost<Expected>,Ghost(d):Ghost<Seq<Definition>>)->(a:alloc::vec::Vec<App>)
-    requires fixed_library(t,d),projections(d,p@),base==5 || base==9 || base==13,
+    requires fixed_library(t,d),projections(d,p@),crate::text::source(t),base==5 || base==9 || base==13,
     ensures instance(d,bit_ids(base as int,x,y),a@),
+        written(t,a@,logic_body(t,base as int,x,y)),
         forall |j:int| 0<=j<64 ==> ({
             let c=#[trigger] a@[j+2];
             let v=((logic_value(base as int,x,y)>>(j as usize))&1) as int;
@@ -1074,6 +1076,9 @@ pub fn logic_instance(base:usize,x:u64,y:u64,p:&alloc::vec::Vec<usize>,
             assert(c.args@.len()==2);
             assert(c.args@[0]<=1 && c.args@[1]<=1);
         }
+        write_board(t,d,a@,ids@);
+        let r=LogicWord{base:base as int,x,y,value:logic_value(base as int,x,y)};
+        spell_logic(t,d,a@,r,0);
     }
     a
 }
@@ -1083,11 +1088,13 @@ pub fn logic_instance(base:usize,x:u64,y:u64,p:&alloc::vec::Vec<usize>,
 pub fn arithmetic_instance(x:u64,y:u64,sub:bool,p:&alloc::vec::Vec<usize>,
     Ghost(t):Ghost<Expected>,Ghost(d):Ghost<Seq<Definition>>)
     ->(pair:(alloc::vec::Vec<App>,alloc::vec::Vec<App>))
-    requires fixed_library(t,d),projections(d,p@),
+    requires fixed_library(t,d),projections(d,p@),crate::text::source(t),
     ensures ({
         let r=canonical(x,y,sub);
         &&& instance(d,add_ids(r,true),pair.0@)
         &&& instance(d,add_ids(r,false),pair.1@)
+        &&& written(t,pair.0@,call_text(t,2,division::bits(t,division::sum_witness(r),r.value,0)))
+        &&& written(t,pair.1@,board_text(t,r))
         &&& wired(pair.1@,67,r) && result(r)
         &&& forall |j:int| 0<=j<64 ==> ({
             let c=#[trigger] pair.0@[j+2];
@@ -1136,7 +1143,13 @@ pub fn arithmetic_instance(x:u64,y:u64,sub:bool,p:&alloc::vec::Vec<usize>,
     assert(ext_equal(ops@,add_ids(r,false)));
     let a=select_board(&sums,p,Ghost(t),Ghost(d));
     let b=select_board(&ops,p,Ghost(t),Ghost(d));
-    proof {check_add_boards(t,d,r,a@,b@);}
+    proof {
+        check_add_boards(t,d,r,a@,b@);
+        write_board(t,d,a@,sums@);
+        write_board(t,d,b@,ops@);
+        spell_sum(t,d,a@,r,0);
+        spell_arithmetic(t,d,b@,r,0);
+    }
     (a,b)
 }
 
@@ -1177,6 +1190,209 @@ proof fn check_add_boards(t:Expected,d:Seq<Definition>,r:Word,a:Seq<App>,b:Seq<A
         }) by {
             assert(c.args@[k]==if k==outputs(r,j) {0usize} else {1usize});
         }
+    }
+}
+
+// Serialize just the closed board. The reference supplies names and the
+// fixed premise. No row for the requested arguments needs to exist yet.
+spec fn literals(t:Expected,xs:Seq<usize>,k:int,b:Seq<u8>)->Seq<u8>
+    decreases xs.len()-k,
+{
+    if k<0 || k>=xs.len() {seq![41u8,32u8]+b}
+    else {t.names@[xs[k] as int].0@+seq![32u8]+literals(t,xs,k+1,b)}
+}
+
+spec fn column_bytes(t:Expected,a:Seq<App>,i:int)->Seq<u8>
+    decreases 64-i,
+{
+    if i<0 || i>=64 {seq![41u8]} else {
+        let c=a[i+2];
+        call_text(t,c.id as int,literals(t,c.args@,0,column_bytes(t,a,i+1)))
+    }
+}
+
+proof fn write_literals(t:Expected,a:Seq<App>,xs:Seq<usize>,k:int,b:Seq<u8>,rest:Seq<usize>)
+    requires crate::text::clean_names(t.names@),a.len()<=usize::MAX,
+        leaf(a,0,0),leaf(a,1,1),0<=k<=xs.len(),rest.len()>0,
+        forall |j:int| 0<=j<xs.len() ==> #[trigger] xs[j]<2,
+        crate::text::spells(a,t.names@,0,b,rest),
+    ensures crate::text::spells(a,t.names@,0,literals(t,xs,k,b),xs.skip(k)+seq![VAR]+rest),
+    decreases xs.len()-k,
+{
+    if k==xs.len() {
+        crate::text::write_close(a,t.names@,rest,b);
+        assert(ext_equal(xs.skip(k)+seq![VAR]+rest,seq![VAR]+rest));
+    } else {
+        write_literals(t,a,xs,k+1,b,rest);
+        let tail=xs.skip(k+1)+seq![VAR]+rest;
+        assert(ext_equal(xs.skip(k)+seq![VAR]+rest,seq![xs[k]]+tail));
+        assert(xs[k]==0 || xs[k]==1);
+        assert(a[xs[k] as int].id==xs[k]);
+        crate::text::write_leaf(a,t.names@,xs[k],tail,literals(t,xs,k+1,b));
+    }
+}
+
+proof fn write_columns(t:Expected,d:Seq<Definition>,a:Seq<App>,ids:Seq<usize>,i:int)
+    requires instance(d,ids,a),crate::text::clean_names(t.names@),
+        crate::machine::formed(a,t.names@.len() as int,0),0<=i<=64,
+        forall |k:int| 0<=k<64 ==> 3<= #[trigger] ids[k]<129,
+    ensures crate::text::spells(a,t.names@,0,column_bytes(t,a,i),a[67].args@.skip(i)+seq![VAR]),
+    decreases 64-i,
+{
+    let xs=a[67].args@;
+    if i==64 {
+        crate::text::write_end(a,t.names@);
+        assert(ext_equal(xs.skip(i)+seq![VAR],seq![VAR]));
+    } else {
+        write_columns(t,d,a,ids,i+1);
+        let c=a[i+2];
+        let more=xs.skip(i+1)+seq![VAR];
+        let tail=column_bytes(t,a,i+1);
+        assert(c.id==ids[i] && xs[i]==i+2);
+        assert(c.args@.len()>0);
+        assert forall |j:int| 0<=j<c.args@.len() implies #[trigger] c.args@[j]<2 by {
+            assert(c.args@[j]==if head(d,c.id as int)==Some(j as usize) {0usize} else {1usize});
+        }
+        write_literals(t,a,c.args@,0,tail,more);
+        assert(ext_equal(c.args@.skip(0),c.args@));
+        crate::conversion::formal_marker();
+        crate::text::write_application(a,t.names@,xs[i],more,literals(t,c.args@,0,tail));
+        assert(ext_equal(xs.skip(i)+seq![VAR],seq![xs[i]]+more));
+    }
+}
+
+pub open spec fn written(t:Expected,a:Seq<App>,body:Seq<u8>)->bool {
+    &&& crate::machine::formed(a,t.names@.len() as int,0)
+    &&& crate::text::spells(a,t.names@,0,t.hyp.0@,seq![66usize])
+    &&& crate::text::spells(a,t.names@,0,body,seq![67usize])
+}
+
+proof fn write_board(t:Expected,d:Seq<Definition>,a:Seq<App>,ids:Seq<usize>)
+    requires instance(d,ids,a),crate::text::source(t),129<=t.names@.len(),
+        forall |k:int| 0<=k<64 ==> 3<= #[trigger] ids[k]<129,
+    ensures written(t,a,call_text(t,2,column_bytes(t,a,0))),
+{
+    crate::text::names_clean(t);
+    assert(crate::machine::formed(a,t.names@.len() as int,0));
+    assert forall |i:int| 0<=i<64 implies ({
+        let x=#[trigger] a[66].args@[i];
+        x<a.len() && a[x as int].id==0 && a[x as int].args@.len()==0
+    }) by {
+        assert(a[i+2].id==ids[i]);
+        assert(a[66].args@[i]==0);
+    }
+    crate::text::write_premise(t,a,66);
+    write_columns(t,d,a,ids,0);
+    let xs=a[67].args@;
+    assert(ext_equal(xs.skip(0)+seq![VAR],xs+seq![VAR]+Seq::<usize>::empty()));
+    crate::conversion::formal_marker();
+    crate::text::write_application(a,t.names@,67,seq![],column_bytes(t,a,0));
+    assert(ext_equal(seq![67usize]+Seq::<usize>::empty(),seq![67usize]));
+}
+
+// Connect the expression built from operands to the existing file judgment
+// when its bytes occupy a declaration. No acceptance assumption is needed.
+pub proof fn written_conclusion(t:Expected,d:Seq<Definition>,ids:Seq<usize>,a:Seq<App>,k:int)
+    requires instance(d,ids,a),0<=k<t.rows@.len(),written(t,a,t.rows@[k].0@),
+    ensures conclusion_at(t,d,k,a,66,67),crate::file::conclusion(t,d,k),
+{
+    crate::conversion::formal_marker();
+    assert(expand(d,a,0,0)==Some(0usize));
+    assert forall |i:int| 0<=i<64 implies ({
+        let x=a[66].args@[i];
+        let j=#[trigger] a[67].args@[i];
+        &&& x<66 && a[x as int].id==0 && a[x as int].args@.len()==0
+        &&& j<67 && expand(d,a,0,j as int)==Some(0usize)
+        &&& expand(d,a,0,x as int)==expand(d,a,0,j as int)
+    }) by {
+        assert(a[i+2].id==ids[i]);
+        assert(a[66].args@[i]==0 && a[67].args@[i]==i+2);
+    }
+    assert(conclusion_at(t,d,k,a,66,67));
+}
+
+pub open spec fn logic_body(t:Expected,base:int,x:u64,y:u64)->Seq<u8> {
+    let r=LogicWord{base,x,y,value:logic_value(base,x,y)};
+    call_text(t,2,logic_cells(t,r,0))
+}
+
+proof fn spell_binary(t:Expected,xs:Seq<usize>,p:int,b:Seq<u8>)
+    requires xs.len()==2,xs[0]==p,xs[1]==1-p,
+    ensures literals(t,xs,0,b)==logic_args(t,p,b),
+{
+    reveal_with_fuel(literals,3);
+}
+
+proof fn spell_logic(t:Expected,d:Seq<Definition>,a:Seq<App>,r:LogicWord,i:int)
+    requires instance(d,bit_ids(r.base,r.x,r.y),a),0<=i<=64,
+        r.base==5 || r.base==9 || r.base==13,
+        forall |j:int| 0<=j<64 ==> ({
+            let c=#[trigger] a[j+2];
+            let v=((r.value>>(j as usize))&1) as int;
+            &&& c.args@.len()==2 && c.args@[0]==v && c.args@[1]==1-v
+        }),
+    ensures column_bytes(t,a,i)==logic_cells(t,r,i),
+    decreases 64-i,
+{
+    if i<64 {
+        spell_logic(t,d,a,r,i+1);
+        let c=a[i+2];
+        let p=((r.value>>(i as usize))&1) as int;
+        bit_choice(r.base,r.x,r.y,i as usize);
+        assert(c.id==logic_id(r.base,r.x,r.y,i as usize));
+        spell_binary(t,c.args@,p,logic_cells(t,r,i+1));
+    }
+}
+
+proof fn spell_sum(t:Expected,d:Seq<Definition>,a:Seq<App>,r:Word,i:int)
+    requires instance(d,add_ids(r,true),a),links(r),0<=i<=64,
+        forall |j:int| 0<=j<64 ==> ({
+            let c=#[trigger] a[j+2];
+            let v=digit(r.value as int,j);
+            &&& c.args@.len()==2 && c.args@[0]==v && c.args@[1]==1-v
+        }),
+    ensures column_bytes(t,a,i)==division::bits(t,division::sum_witness(r),r.value,i),
+    decreases 64-i,
+{
+    if i<64 {
+        spell_sum(t,d,a,r,i+1);
+        let c=a[i+2];
+        let w=division::sum_witness(r);
+        assert(0<=inputs(r,i)<8);
+        assert(c.id==division::bit_id(w,i));
+        spell_binary(t,c.args@,digit(r.value as int,i),division::bits(t,w,r.value,i+1));
+    }
+}
+
+proof fn spell_four(t:Expected,a:Seq<App>,r:Word,i:int,k:int,b:Seq<u8>)
+    requires 0<=k<=4,cell(a,i+2,r,i),leaf(a,0,0),leaf(a,1,1),
+        forall |j:int| 0<=j<4 ==> #[trigger] a[i+2].args@[j]<2,
+    ensures literals(t,a[i+2].args@,k,b)==args_text(t,r,i,k,b),
+    decreases 4-k,
+{
+    if k<4 {
+        spell_four(t,a,r,i,k+1,b);
+        let x=a[i+2].args@[k] as int;
+        assert(x==0 || x==1);
+        assert(leaf(a,x,if k==outputs(r,i){0int}else{1int}));
+        assert(x==if k==outputs(r,i){0int}else{1int});
+    }
+}
+
+proof fn spell_arithmetic(t:Expected,d:Seq<Definition>,a:Seq<App>,r:Word,i:int)
+    requires instance(d,add_ids(r,false),a),wired(a,67,r),0<=i<=64,
+    ensures column_bytes(t,a,i)==cells_text(t,r,i),
+    decreases 64-i,
+{
+    if i<64 {
+        spell_arithmetic(t,d,a,r,i+1);
+        let c=a[i+2];
+        assert(c.id==add_ids(r,false)[i] && a[67].args@[i]==i+2);
+        assert(cell(a,a[67].args@[i] as int,r,i));
+        assert forall |j:int| 0<=j<4 implies #[trigger] c.args@[j]<2 by {
+            assert(c.args@[j]==if head(d,c.id as int)==Some(j as usize) {0usize} else {1usize});
+        }
+        spell_four(t,a,r,i,0,cells_text(t,r,i+1));
     }
 }
 
