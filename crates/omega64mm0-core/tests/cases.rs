@@ -589,6 +589,35 @@ fn declaration_binding_preserves_the_parameter_order() {
 }
 
 #[test]
+fn binding_charges_through_the_first_failed_stage() {
+    // Two proof commands produce a constant. It can match its declaration,
+    // but cannot serve as a projection of either parameter.
+    for (decl, spent, error) in [
+        (&[0x32, 0][..], 3, MATCH),
+        (&[0x30][..], 4, BOUNDS),
+        (&[0x30, 0][..], 5, "invalid MM0 projection"),
+    ] {
+        for budget in [spent - 1, spent, spent + 1] {
+            let mut fuel = budget;
+            let mut projections = [VAR; 4];
+            let result = State::default().bind(
+                Cursor(&[0x10, 0]),
+                Cursor(decl),
+                &[Cursor(&[]); 3],
+                false,
+                &[0, 1],
+                &mut projections,
+                &mut fuel,
+                &mut [0; 8],
+            );
+            assert_eq!(result, Err(if budget < spent { LIMIT } else { error }));
+            assert_eq!(fuel, budget.saturating_sub(spent));
+            assert_eq!(projections, [VAR; 4]);
+        }
+    }
+}
+
+#[test]
 fn binding_checks_the_same_root_even_for_reflexive_proofs() {
     let check = |bad, params: &[usize], mut fuel| {
         let mut stmt = if bad { vec![0x51, 1] } else { vec![0x11] };

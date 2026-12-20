@@ -786,52 +786,34 @@ spec fn directory(s:Scan,i:usize,nt:usize)->bool {
     compact_directory(b.dir.0@,b.end as int,if i<nt {i as int} else {nt as int},nt as int)
 }
 
-proof fn next_offset(t:Scan,j:usize,nt:usize,total:usize,c:Seq<usize>)
-    requires charges(t,j,nt,total,c),j<=nt<=total,
-    ensures j<nt ==> word(t.file.terms.dir.0@,4)==t.file.terms.end-t.file.terms.body.0@.len(),
-        j==nt ==> t.file.terms.body.0@.len()==0,
-    decreases total-j,
-{
-    if j<total {
-        let (q,n,u,used)=choose |q:Scan,n:usize,u:Block,used:usize|
-            #[trigger] row(t,q,j,nt,total,n,u,used,c[0] as int)
-                && charges(q,(j+1) as usize,nt,total,c.skip(1));
-        if j>=nt {
-            exhausted_terms(q,(j+1) as usize,nt,total,c.skip(1));
-        }
-    }
+// A forged next offset can make a definition look shorter than it is.
+// In that case the next header fails before the definition can be used.
+spec fn ready(s:Scan,i:usize,nt:usize)->bool {
+    let b=s.file.terms;
+    i>=nt || word(b.dir.0@,4)==b.end-b.body.0@.len()
 }
 
-proof fn exhausted_terms(s:Scan,i:usize,nt:usize,total:usize,c:Seq<usize>)
-    requires charges(s,i,nt,total,c),nt<=i<=total,
-    ensures s.file.terms.body.0@.len()==0,
-    decreases total-i,
-{
-    if i<total {
-        let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
-            #[trigger] row(s,t,i,nt,total,n,u,used,c[0] as int)
-                && charges(t,(i+1) as usize,nt,total,c.skip(1));
-        exhausted_terms(t,(i+1) as usize,nt,total,c.skip(1));
-    }
+spec fn compact_scan(s:Scan,i:usize,nt:usize)->bool {
+    directory(s,i,nt) && (ready(s,i,nt) ==> machine::short_definitions(s.defs@))
 }
 
-proof fn charges_ceiling(s:Scan,i:usize,nt:usize,total:usize,c:Seq<usize>)
-    requires charges(s,i,nt,total,c),i<=total,nt<=total,
-        directory(s,i,nt),machine::short_definitions(s.defs@),
-    ensures total_cost(c)<=64*remaining_bytes(s),
-    decreases total-i,
+spec fn compact_input(b:Seq<u8>,nt:usize)->bool {
+    compact_directory(b.subrange(48,48+8*nt),word(b,20),0,nt as int)
+}
+
+proof fn compact_row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,used:usize,spent:int)
+    requires row(s,t,i,nt,total,n,u,used,spent),compact_scan(s,i,nt),
+    ensures compact_scan(t,(i+1) as usize,nt),
+        spent<=64*(remaining_bytes(s)-remaining_bytes(t)),
 {
-    if i<total {
-        let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
-            #[trigger] row(s,t,i,nt,total,n,u,used,c[0] as int)
-                && charges(t,(i+1) as usize,nt,total,c.skip(1));
-        row_ceiling(s,t,i,nt,total,n,u,used,c[0] as int);
-        let j=(i+1) as usize;
-        if i<nt {
-            let a=s.file.terms;
-            let b=t.file.terms;
-            assert(b.dir.0@==a.dir.0@.skip(8));
-            next_offset(t,j,nt,total,c.skip(1));
+    assert(ready(s,i,nt));
+    row_ceiling(s,t,i,nt,total,n,u,used,spent);
+    let j=(i+1) as usize;
+    if i<nt {
+        let a=s.file.terms;
+        let b=t.file.terms;
+        assert(b.dir.0@==a.dir.0@.skip(8));
+        if ready(t,j,nt) {
             if i>=3 {
                 assert(b.end==a.end);
                 assert(b.body.0@.len()+used+8*(n+1)<=a.body.0@.len());
@@ -845,8 +827,22 @@ proof fn charges_ceiling(s:Scan,i:usize,nt:usize,total:usize,c:Seq<usize>)
                 if k<i {assert(t.defs@[k]==s.defs@[k]);}
             }
         }
-        assert(directory(t,j,nt));
-        charges_ceiling(t,j,nt,total,c.skip(1));
+    }
+    assert(directory(t,j,nt));
+}
+
+proof fn charges_ceiling(s:Scan,i:usize,nt:usize,total:usize,c:Seq<usize>)
+    requires charges(s,i,nt,total,c),i<=total,nt<=total,
+        compact_scan(s,i,nt),
+    ensures total_cost(c)<=64*remaining_bytes(s),
+    decreases total-i,
+{
+    if i<total {
+        let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
+            #[trigger] row(s,t,i,nt,total,n,u,used,c[0] as int)
+                && charges(t,(i+1) as usize,nt,total,c.skip(1));
+        compact_row(s,t,i,nt,total,n,u,used,c[0] as int);
+        charges_ceiling(t,(i+1) as usize,nt,total,c.skip(1));
     }
 }
 
@@ -1197,6 +1193,12 @@ impl<'a, 't> Scan<'a, 't> {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         requires old(self).defs.len()<=nt,old(self).proj.len()<=nt,
         ensures *final(fuel)<=*old(fuel),
+            compact_scan(*old(self),i,nt) ==>
+                *old(fuel)<=*final(fuel)+64*remaining_bytes(*old(self)),
+            compact_scan(*old(self),i,nt) && r.is_ok() ==>
+                compact_scan(*final(self),(i+1) as usize,nt)
+                && *old(fuel)+64*remaining_bytes(*final(self))
+                    <=*final(fuel)+64*remaining_bytes(*old(self)),
             machine::retained(*final(st))+*final(fuel)
                 <=machine::retained(*old(st))+*old(fuel),
             // A declaration consumes its body even if a later check rejects it.
@@ -1242,6 +1244,13 @@ impl<'a, 't> Scan<'a, 't> {
         };
         let (n, u) = header(block, i, thm)?;
         let stmt = self.file.proofs.statement(if thm { 6 } else { 5 })?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            let s=*old(self);
+            assert(ready(s,i,nt));
+            assert(stmt.0@.len()+1<=reader::operand(proof_bytes(s)));
+            assert(u.body.0@.len()<=part(s,thm).body.0@.len());
+        }
         if !thm {
             self.proj.push(VAR);
         }
@@ -1312,6 +1321,9 @@ impl<'a, 't> Scan<'a, 't> {
                 assert(evidence(*old(self),i,thm,n,u,used,self.proj@,*old(fuel)-*fuel));
             }
             link(*old(self),*self,i,nt,total,n,u,used,*old(fuel),*fuel);
+            if compact_scan(*old(self),i,nt) {
+                compact_row(*old(self),*self,i,nt,total,n,u,used,*old(fuel)-*fuel);
+            }
         }
         Ok(())
     }
@@ -1379,7 +1391,10 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
         proj: order,
     };
     #[cfg(verus_keep_ghost)]
-    proof! {start_scan(bytes@,target,scan,nt,nh,total);}
+    proof! {
+        start_scan(bytes@,target,scan,nt,nh,total);
+        assert(remaining_bytes(scan)+52+8*total==bytes.len());
+    }
     let mut st = State {
         arena: Vec::new(),
         stack: Vec::new(),
@@ -1390,6 +1405,8 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant i<=total,scan.defs.len()<=nt,scan.proj.len()<=nt,
             fuel<=64*bytes.len(),
+            compact_input(bytes@,nt) ==> compact_scan(scan,i,nt)
+                && 64*(remaining_bytes(scan)+52+8*total)<=fuel,
             machine::retained(st)+fuel<=64*bytes.len(),
             machine::retained(st)+scan.file.proofs.0@.len()<=file.proofs.0@.len()<=bytes.len(),
             machine::argument_space(st),
@@ -1399,7 +1416,15 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
         decreases total-i,
     ))]
     while i < total {
-        scan.next(&mut st, i, nt, total, &mut fuel, work)?;
+        if let Err(err) = scan.next(&mut st, i, nt, total, &mut fuel, work) {
+            // Even a malformed declaration leaves the header, directories
+            // and sort commands' share of the budget untouched.
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(compact_input(bytes@,nt) ==> 64*(52+8*total)<=fuel);
+            }
+            return Err(err);
+        }
         i += 1;
     }
     scan.finish(nt)?;

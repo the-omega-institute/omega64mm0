@@ -130,16 +130,18 @@ proof fn path_ceiling(a:Seq<App>,p:Seq<usize>,i:int)
 pub(crate) proof fn reduction_ceiling(a:Seq<App>,p:Seq<usize>,r:int,n:int)
     requires 0<=r<a.len(),p.len()<=usize::MAX,0<=n<=a[r].args@.len(),
         forall |k:int| 0<=k<n ==> #[trigger] a[r].args@[k]<r,
-    ensures board_cost(a,p,r,n)<=n*(1+defined_count(a)),
-        path_cost(a,p,r)<=1+defined_count(a),
+    ensures n<=board_cost(a,p,r,n)<=n*(1+defined_count(a)),
+        1<=path_cost(a,p,r)<=1+defined_count(a),
     decreases n,
 {
     path_ceiling(a,p,r);
+    path_positive(a,p,r);
     count_prefix(a,r+1);
     if n>0 {
         let j=a[r].args@[n-1] as int;
         reduction_ceiling(a,p,r,n-1);
         path_ceiling(a,p,j);
+        path_positive(a,p,j);
         count_prefix(a,j+1);
         assert(n*(1+defined_count(a))==(n-1)*(1+defined_count(a))+1+defined_count(a))
             by(nonlinear_arith);
@@ -227,6 +229,23 @@ pub open spec fn first_bad(a: Seq<App>, defs: Seq<usize>, root: int, k: int) -> 
     &&& normal(a,defs,0,a[root].args@[k] as int)==Some(1usize)
 }
 
+// Only shape is needed for the charge bound. A child can still be
+// malformed, normalize to bad, or consume the last unit of fuel.
+pub open spec fn board_shape(a:Seq<App>,p:int)->bool {
+    &&& 0<=p<a.len() && a[p].id==2 && a[p].args@.len()==64
+    &&& forall |j:int| 0<=j<64 ==> (#[trigger] a[p].args@[j])<p
+}
+
+pub open spec fn invalid_column(a:Seq<App>,p:Seq<usize>,r:int,k:int,spent:int)->bool {
+    &&& 0<=k<64
+    &&& all_ok(a,p,r,k)
+    &&& if a[r].args@[k]>=r {
+        spent==board_cost(a,p,r,k)
+    } else {
+        normal(a,p,0,a[r].args@[k] as int).is_none() && spent==board_cost(a,p,r,k+1)
+    }
+}
+
 proof fn bad_prefix(a: Seq<App>, defs: Seq<usize>, root: int, k: int, bad: int)
     requires first_bad(a,defs,root,bad), all_ok(a,defs,root,k), 0<=k<=64,
     ensures k<=bad,
@@ -244,6 +263,14 @@ proof fn bad_prefix(a: Seq<App>, defs: Seq<usize>, root: int, k: int, bad: int)
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         *final(fuel) <= *old(fuel),
+        // A missing root is rejected before a charge. A malformed node
+        // encountered along a path costs one visit, just like a leaf.
+        *old(fuel) <= *final(fuel) + path_cost(arena@,defs@,root as int),
+        matches!(r, Err(ReductionError::Invalid)) ==>
+            normal(arena@,defs@,vars,root as int).is_none()
+            && *old(fuel) == *final(fuel) + path_cost(arena@,defs@,root as int),
+        matches!(r, Err(ReductionError::Limit)) ==>
+            *old(fuel) < path_cost(arena@,defs@,root as int),
         !matches!(r, Err(ReductionError::BadBit(_))),
         normal(arena@,defs@,vars,root as int).is_some() ==>
             if path_cost(arena@,defs@,root as int) <= *old(fuel) { r.is_ok() }
@@ -281,6 +308,11 @@ pub fn reduce(
         *fuel -= 1;
         let node = &arena[i];
         let id = node.id;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(defs.len()<=usize::MAX);
+            if id==VAR || id<2 {assert(path_cost(arena@,defs@,i as int)==1);}
+        }
         if id == VAR || id < 2 {
             if !node.args.is_empty() {
                 return Err(ReductionError::Invalid);
@@ -308,6 +340,12 @@ pub fn reduce(
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         *final(fuel) <= *old(fuel),
+        *old(fuel) <= *final(fuel) + path_cost(arena@,old(defs)@,root as int),
+        matches!(r, Err(ReductionError::Limit)) ==> *final(fuel)==0
+            && *old(fuel)<path_cost(arena@,old(defs)@,root as int),
+        matches!(r, Err(ReductionError::Invalid)) ==>
+            *old(fuel)==*final(fuel) || (normal(arena@,old(defs)@,vars,root as int).is_none()
+                && *old(fuel)==*final(fuel)+path_cost(arena@,old(defs)@,root as int)),
         r.is_err() ==> final(defs)@ == old(defs)@,
         r.is_ok() ==> *final(fuel) + path_cost(arena@,old(defs)@,root as int) == *old(fuel)
             && *final(fuel) < *old(fuel),
@@ -328,6 +366,8 @@ pub fn declare(
     root: usize,
     fuel: &mut usize,
 ) -> Result<(), ReductionError> {
+    #[cfg(verus_keep_ghost)]
+    proof! {if root<arena.len() { path_positive(arena@,defs@,root as int); }}
     if term < 3
         || term >= defs.len()
         || term + 1 != defs.len()
@@ -358,6 +398,10 @@ pub fn declare(
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         *final(fuel) <= *old(fuel),
+        board_shape(arena@,root as int) ==>
+            *old(fuel)<=*final(fuel)+board_cost(arena@,defs@,root as int,64),
+        matches!(r, Err(ReductionError::Invalid)) && all_ok(arena@,defs@,root as int,0) ==>
+            exists |k:int| #[trigger] invalid_column(arena@,defs@,root as int,k,*old(fuel)-*final(fuel)),
         forall |j:int| #[trigger] first_bad(arena@,defs@,root as int,j) ==>
             if board_cost(arena@,defs@,root as int,j+1) <= *old(fuel) {
                 r == Err::<(),ReductionError>(ReductionError::BadBit(j as usize))
@@ -400,6 +444,15 @@ pub fn close_board(
                 board_cost(arena@,defs@,root as int,k+1)<=board_cost(arena@,defs@,root as int,j+1)
             by { bad_prefix(arena@,defs@,root as int,k as int,j); }
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if board_shape(arena@,root as int) {
+                prefix_cost(arena@,defs@,root as int,k+1,64);
+            }
+            if bit>=root {
+                assert(invalid_column(arena@,defs@,root as int,k as int,*old(fuel)-*fuel));
+            }
+        }
         if bit >= root {
             return Err(ReductionError::Invalid);
         }
@@ -414,7 +467,15 @@ pub fn close_board(
         }
         let value = match reduce(arena, defs, 0, bit, fuel) {
             Ok(v) => v,
-            Err(e) => return Err(e),
+            Err(e) => {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    if e==ReductionError::Invalid {
+                        assert(invalid_column(arena@,defs@,root as int,k as int,*old(fuel)-*fuel));
+                    }
+                }
+                return Err(e);
+            }
         };
         if value != 0 {
             return Err(ReductionError::BadBit(k));

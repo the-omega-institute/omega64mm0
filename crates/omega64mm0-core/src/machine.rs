@@ -295,6 +295,8 @@ impl State {
     // Use the same final allocation for declaration unification and reduction.
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
+            short_definitions(defs@) ==>
+                *old(fuel)<=*final(fuel)+64*(input.0@.len()+1)+decl.0@.len(),
             fresh(*old(self)) ==> slots(*final(self))<=CAP+63 && bounded_args(*final(self))
                 && argument_space(*final(self)),
             fresh(*old(self)) ==> retained(*final(self))+*final(fuel)<=*old(fuel)
@@ -346,8 +348,23 @@ impl State {
             }
             j += 1;
         }
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            crate::unify::at_most_bytes(input.0@,input.0@.len() as int);
+            crate::unify::at_most_bytes(decl.0@,decl.0@.len() as int);
+        }
         let e = self.execute(input, defs, thm, fuel, work)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            if short_definitions(defs@) {
+                assert(defs.len()<=usize::MAX);
+                assert(projections.len()<=usize::MAX);
+                body_ceiling(*self,input.0@,defs@,projections@,thm,e,*old(fuel)-*fuel);
+            }
+        }
         let used = unify(&self.arena, decl, params, e, self.hyp, fuel, work)?;
+        #[cfg(verus_keep_ghost)]
+        proof! {crate::unify::at_most_bytes(decl.0@,used as int);}
         if thm {
             match conversion::close_board(&self.arena, projections, e, fuel) {
                 Ok(()) => (),
@@ -685,6 +702,8 @@ pub(crate) proof fn body_ceiling(st:State,b:Seq<u8>,d:Seq<Cursor>,p:Seq<usize>,
     requires paid(b,thm,d,st,e,spent),finished(st,thm,e),short_definitions(d),
         d.len()<=usize::MAX,p.len()<=usize::MAX,
     ensures spent+reduction_cost(st,p,thm,e)<=64*(b.len()+1),
+        1<=reduction_cost(st,p,thm,e),
+        thm ==> conversion::board_shape(st.arena@,e as int),
 {
     let v=if thm {0int} else {arity(d.len() as usize)};
     let start=choose |s:State| initial(s,v) && #[trigger] executes(s,b,thm,d,st,e,spent);
