@@ -328,6 +328,8 @@ proof fn chain(w:Wiring,s:Seq<int>,k:int)->(q:int)
         bound(w.y,64);
         assert(radix(0)==1);
         assert(high(w.value as int,64)==0 && high(w.y as int,64)==0);
+        assert((w.x as int)*high(w.y as int,64)==0) by(nonlinear_arith)
+            requires high(w.y as int,64)==0;
         assert(gap(w,64)==w.subtotal[64] as int);
         w.subtotal[64] as int
     } else {
