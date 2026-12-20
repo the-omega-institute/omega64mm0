@@ -5,6 +5,7 @@ use crate::file::{complete_library, conclusion_at};
 use crate::text::Expected;
 use vstd::prelude::*;
 
+pub mod boards;
 pub mod inline_product;
 pub mod division;
 
