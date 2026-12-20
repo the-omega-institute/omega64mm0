@@ -467,6 +467,61 @@ pub open spec fn address_pair(t:Expected,row:int,op:u64,refs:u64,x:u64,y:u64,z:u
     &&& logic_pair(t,row,base,a,b,v)
 }
 
+// Resolve the two column words from raw operands. Only the checked
+// column constructor below this step supplies the literal arguments.
+fn exchange_bits(x:u64,n:u64,mask:u64)->(v:u64)
+    requires n<64,
+    ensures v==exchange(x,n,mask),
+{
+    let d=(x^(x>>n))&mask;
+    x^(d^(d<<n))
+}
+
+fn axis_word(j:u64)->(a:u64)
+    requires j<6,
+    ensures a==axis(j),
+{
+    let words=[0xaaaaaaaaaaaaaaaau64,0xcccccccccccccccc,0xf0f0f0f0f0f0f0f0,
+        0xff00ff00ff00ff00,0xffff0000ffff0000,0xffffffff00000000];
+    if j==0 {} else if j==1 {} else if j==2 {} else if j==3 {} else if j==4 {}
+    words[j as usize]
+}
+
+fn plane_axis(x:u64,y:u64,j:u64)->(a:u64)
+    requires j<6,
+    ensures a==clause(x,y,j),
+{
+    if (x>>j)&1==0 {u64::MAX} else if (y>>j)&1==0 {!axis_word(j)} else {axis_word(j)}
+}
+
+pub(super) fn route(op:u64,x:u64,y:u64,Ghost(refs):Ghost<u64>,Ghost(z):Ghost<u64>)
+    ->(v:(usize,u64,u64))
+    requires logic_slots(op,refs,x,y,z),
+    ensures (v.0 as int,v.1,v.2)==logic_inputs(op,x,y),
+{
+    if op==1 {(5,x,9241421688590303745)}
+    else if op==2 {(5,x,9205322385119247870)}
+    else if op==20 {(5,x,1024819115206086200)}
+    else if op==3 {
+        let a=exchange_bits(x,7,47851476196393130);
+        let b=exchange_bits(a,14,225176545447116);
+        (5,exchange_bits(b,28,4042322160),u64::MAX)
+    } else if op==28 || op==29 {
+        let a=if y==0 {x} else if op==28 {(x<<y)|(x>>(64-y))} else {(x>>y)|(x<<(64-y))};
+        (5,a,if op==28 {u64::MAX<<y} else {u64::MAX>>y})
+    } else if op==5 {
+        (13,(x&17293822569102704640)|((x&18014398509481983)<<6),9223372036854775808|y)
+    } else if op==15 {
+        (5,plane_axis(x,y,0)&plane_axis(x,y,1)&plane_axis(x,y,2),
+            plane_axis(x,y,3)&plane_axis(x,y,4)&plane_axis(x,y,5))
+    } else if op==16 {(13,x|(x<<3),y<<3)}
+    else if op==18 {(13,x,x>>3)}
+    else if op==19 {
+        (5,!((axis_word(0)&axis_word(1))|(axis_word(1)&axis_word(2))|(axis_word(2)&axis_word(3))),
+            !((axis_word(3)&axis_word(4))|(axis_word(4)&axis_word(5))))
+    } else {(if op==26 {9} else if op==27 {13} else {5},x,y)}
+}
+
 pub proof fn reject_address(t:Expected,row:int,op:u64,refs:u64,x:u64,y:u64,z:u64)
     requires refs>=4 || z!=0 || (op==5 && y>=64) ||
         (op==15 && (x>=64 || y>=64 || x&y!=y)) ||

@@ -1382,6 +1382,146 @@ proof fn spell_arithmetic(t:Expected,d:Seq<Definition>,a:Seq<App>,r:Word,i:int)
     }
 }
 
+// Materialize the spelling in the proof build. Neither a row supplied by
+// the caller nor a numeric answer is used to obtain the literal arguments.
+fn append(dst:&mut alloc::vec::Vec<u8>,src:&[u8])
+    ensures final(dst)@==old(dst)@+src@,
+{
+    dst.extend_from_slice(src);
+    assert(ext_equal(dst@,old(dst)@+src@));
+}
+
+fn append_cell(t:Expected,c:&App,out:&mut alloc::vec::Vec<u8>)
+    requires c.id<t.names@.len(),t.names@.len()>=2,
+        forall |j:int| 0<=j<c.args@.len() ==> #[trigger] c.args@[j]<2,
+    ensures forall |b:Seq<u8>| final(out)@+b==old(out)@+
+        #[trigger] call_text(t,c.id as int,literals(t,c.args@,0,b)),
+{
+    out.push(b'(');
+    out.push(b' ');
+    append(out,t.names[c.id].0);
+    out.push(b' ');
+    assert forall |b:Seq<u8>| out@+b==old(out)@+
+        #[trigger] call_text(t,c.id as int,b) by {
+        assert(ext_equal(out@+b,old(out)@+call_text(t,c.id as int,b)));
+    }
+    let mut j=0usize;
+    while j<c.args.len()
+        invariant j<=c.args.len(),t.names@.len()>=2,
+            forall |k:int| 0<=k<c.args@.len() ==> #[trigger] c.args@[k]<2,
+            forall |b:Seq<u8>| out@+literals(t,c.args@,j as int,b)==old(out)@+
+                #[trigger] call_text(t,c.id as int,literals(t,c.args@,0,b)),
+        decreases c.args.len()-j,
+    {
+        let ghost before=out@;
+        let id=c.args[j];
+        append(out,t.names[id].0);
+        out.push(b' ');
+        assert forall |b:Seq<u8>| out@+literals(t,c.args@,j+1,b)==old(out)@+
+            #[trigger] call_text(t,c.id as int,literals(t,c.args@,0,b)) by {
+            assert(ext_equal(out@+literals(t,c.args@,j+1,b),before+literals(t,c.args@,j as int,b)));
+        }
+        j+=1;
+    }
+    let ghost before=out@;
+    out.push(b')');
+    out.push(b' ');
+    assert forall |b:Seq<u8>| out@+b==old(out)@+
+        #[trigger] call_text(t,c.id as int,literals(t,c.args@,0,b)) by {
+        assert(ext_equal(out@+b,before+literals(t,c.args@,j as int,b)));
+    }
+}
+
+fn board_data(t:Expected,a:&alloc::vec::Vec<App>,Ghost(d):Ghost<Seq<Definition>>,
+    Ghost(ids):Ghost<Seq<usize>>)->(out:alloc::vec::Vec<u8>)
+    requires instance(d,ids,a@),t.names@.len()>=129,
+    ensures out@==call_text(t,2,column_bytes(t,a@,0)),
+{
+    let mut out=alloc::vec::Vec::new();
+    out.push(b'(');
+    out.push(b' ');
+    append(&mut out,t.names[2].0);
+    out.push(b' ');
+    assert(ext_equal(out@+column_bytes(t,a@,0),call_text(t,2,column_bytes(t,a@,0))));
+    let mut i=0usize;
+    while i<64
+        invariant i<=64,instance(d,ids,a@),t.names@.len()>=129,
+            out@+column_bytes(t,a@,i as int)==call_text(t,2,column_bytes(t,a@,0)),
+        decreases 64-i,
+    {
+        let c=&a[i+2];
+        assert(c.id==ids[i as int]);
+        assert forall |j:int| 0<=j<c.args@.len() implies #[trigger] c.args@[j]<2 by {
+            assert(c.args@[j]==if head(d,c.id as int)==Some(j as usize) {0usize} else {1usize});
+        }
+        append_cell(t,c,&mut out);
+        assert(out@+column_bytes(t,a@,i+1)==call_text(t,2,column_bytes(t,a@,0)));
+        i+=1;
+    }
+    out.push(b')');
+    assert(ext_equal(out@,call_text(t,2,column_bytes(t,a@,0))));
+    out
+}
+
+fn append_statement(out:&mut alloc::vec::Vec<u8>,label:&[u8],hyp:&[u8],body:&[u8])
+    requires hyp@.len()==201,crate::text::interior(hyp@)==crate::text::literal_board(64),
+        hyp@[0]==40,crate::text::board_field(body@),body@.len()>=5,
+    ensures final(out)@==old(out)@+crate::text::statement(label@,crate::text::literal_board(64),
+        crate::text::interior(body@)),
+{
+    let (_,h)=hyp.split_at(2);
+    let (h,_)=h.split_at(h.len()-2);
+    let (_,r)=body.split_at(2);
+    let (r,_)=r.split_at(r.len()-2);
+    assert(ext_equal(h@,crate::text::interior(hyp@)));
+    assert(body@[0]==40);
+    assert(ext_equal(r@,crate::text::interior(body@)));
+    append(out,&[116u8,104u8,101u8,111u8,114u8,101u8,109u8,32u8]);
+    append(out,label);
+    append(out,&[58u8,32u8,36u8,32u8]);
+    append(out,h);
+    append(out,&[32u8,36u8,32u8,62u8,32u8,36u8,32u8]);
+    append(out,r);
+    append(out,&[32u8,36u8,59u8,10u8]);
+    assert(ext_equal(out@,old(out)@+crate::text::statement(label@,crate::text::literal_board(64),
+        crate::text::interior(body@))));
+}
+
+fn paired_source(t:Expected,x:&[u8],y:&[u8],Ghost(d):Ghost<Seq<Definition>>,
+    Ghost(a):Ghost<Seq<App>>,Ghost(b):Ghost<Seq<App>>)->(src:alloc::vec::Vec<u8>)
+    requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),
+        t.bodies@.len()==126,t.labels@.len()==2,
+        crate::file::derivation(t,d,x@,a,66,67),crate::file::derivation(t,d,y@,b,66,67),
+    ensures src@==crate::text::two_statements(t.labels@[0].0@,t.labels@[1].0@,x@,y@),
+        exists |u:Expected| #[trigger] crate::text::replaced(t,u,x@,y@) &&
+            crate::text::canonical_text(u) && fixed_library(u,d) && crate::file::expanded(u)
+            && crate::pairing(u.labels@)==crate::pairing(t.labels@),
+{
+    proof {
+        crate::text::board_bytes(t,a,67,x@);
+        crate::text::board_bytes(t,b,67,y@);
+        crate::text::source_bytes(t);
+        assert(x@.len()>=5 && y@.len()>=5);
+        crate::text::board_bytes(t,a,66,t.hyp.0@);
+        assert(t.hyp.0@[0]==40);
+    }
+    let mut src=alloc::vec::Vec::new();
+    append(&mut src,crate::GENESIS.as_slice());
+    append_statement(&mut src,t.labels[0].0,t.hyp.0,x);
+    append_statement(&mut src,t.labels[1].0,t.hyp.0,y);
+    let rows=[crate::reader::Cursor(x),crate::reader::Cursor(y)];
+    let u=Expected{source:crate::reader::Cursor(src.as_slice()),names:t.names,bodies:t.bodies,
+        labels:t.labels,hyp:t.hyp,rows:rows.as_slice()};
+    proof {
+        assert(crate::text::replaced(t,u,x@,y@));
+        build_pair(t,u,d,a,x@,b,y@);
+        assert(exists |v:Expected| #[trigger] crate::text::replaced(t,v,x@,y@) &&
+            crate::text::canonical_text(v) && fixed_library(v,d) && crate::file::expanded(v)
+            && crate::pairing(v.labels@)==crate::pairing(t.labels@));
+    }
+    src
+}
+
 // A different two-row target reuses only the fixed definitions. In
 // particular no conclusion of the reference file is copied to the target.
 proof fn transfer_library(t:Expected,u:Expected,d:Seq<Definition>)
@@ -1444,6 +1584,113 @@ pub proof fn build_pair(t:Expected,u:Expected,d:Seq<Definition>,
 {
     crate::text::write_two(t,u,a,67,x,b,67,y);
     transfer_pair(t,u,d,t.labels@[0].0@,t.labels@[1].0@,a,x,b,y);
+}
+
+// All rows here use two applications of the same logic board. The
+// caller binds the source opcode and the original, resolved operands.
+pub open spec fn logic_slots(op:u64,refs:u64,x:u64,y:u64,z:u64)->bool {
+    ||| boards::valid(op,refs,y,z)
+    ||| boards::address_domain(op,refs,x,y,z)
+    ||| (op==21 || 25<=op<=27) && direct_slots(op,refs,y,z)
+}
+
+pub open spec fn logic_inputs(op:u64,x:u64,y:u64)->(int,u64,u64) {
+    if boards::supported(op) {(5int,boards::source(op,x,y),boards::mask(op,y))}
+    else if op==21 || 25<=op<=27 {(logic_family(op),x,y)}
+    else {boards::address_inputs(op,x,y)}
+}
+
+pub open spec fn constructed(t:Expected,u:Expected,d:Seq<Definition>,s:Seq<u8>)->bool {
+    &&& u.source.0@==s && crate::text::canonical_text(u)
+    &&& u.rows@.len()==2 && crate::pairing(u.labels@)==crate::pairing(t.labels@)
+    &&& fixed_library(u,d) && crate::file::expanded(u)
+}
+
+pub fn logic_source(t:Expected,p:&alloc::vec::Vec<usize>,op:u64,x:u64,y:u64,
+    Ghost(d):Ghost<Seq<Definition>>,Ghost(refs):Ghost<u64>,Ghost(z):Ghost<u64>)
+    ->(src:alloc::vec::Vec<u8>)
+    requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),
+        t.bodies@.len()==126,t.labels@.len()==2,projections(d,p@),
+        logic_slots(op,refs,x,y,z),
+    ensures ({
+        let (h,a,b)=logic_inputs(op,x,y);
+        let out=logic_value(h,a,b);
+        &&& logic_pack(d,h,a,b,0)==out
+        &&& exists |u:Expected| #[trigger] constructed(t,u,d,src@) && (
+            if boards::supported(op) {boards::pair(u,0,op,refs,x,y,z,out)}
+            else if op==21 || 25<=op<=27 {logic_row(u,0,op,refs,x,y,z,out)}
+            else {boards::address_pair(u,0,op,refs,x,y,z,out)})
+    }),
+{
+    let (base,a,b)=boards::route(op,x,y,Ghost(refs),Ghost(z));
+    let ghost h=base as int;
+    assert(base==5 || base==9 || base==13);
+    let cells=logic_instance(base,a,b,p,Ghost(t),Ghost(d));
+    let body=board_data(t,&cells,Ghost(d),Ghost(bit_ids(h,a,b)));
+    let ghost out=logic_value(h,a,b);
+    proof {
+        spell_logic(t,d,cells@,LogicWord{base:h,x:a,y:b,value:out},0);
+        pack_suffix(t,d,h,a,b,0);
+    }
+    let src=paired_source(t,body.as_slice(),body.as_slice(),Ghost(d),Ghost(cells@),Ghost(cells@));
+    proof {
+        let u=choose |u:Expected| #[trigger] crate::text::replaced(t,u,body@,body@)
+            && crate::text::canonical_text(u) && fixed_library(u,d) && crate::file::expanded(u)
+            && crate::pairing(u.labels@)==crate::pairing(t.labels@);
+        assert(constructed(t,u,d,src@));
+        same_logic_cells(t,u,LogicWord{base:h,x:a,y:b,value:out},0);
+        assert(logic_pair(u,0,h,a,b,out));
+        assert(if boards::supported(op) {boards::pair(u,0,op,refs,x,y,z,out)}
+            else if op==21 || 25<=op<=27 {logic_row(u,0,op,refs,x,y,z,out)}
+            else {boards::address_pair(u,0,op,refs,x,y,z,out)});
+    }
+    src
+}
+
+pub fn arithmetic_source(t:Expected,p:&alloc::vec::Vec<usize>,op:u64,x:u64,y:u64,
+    Ghost(d):Ghost<Seq<Definition>>,Ghost(refs):Ghost<u64>,Ghost(z):Ghost<u64>)
+    ->(src:alloc::vec::Vec<u8>)
+    requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),
+        t.bodies@.len()==126,t.labels@.len()==2,projections(d,p@),
+        op==22 || op==24 || op==32,direct_slots(op,refs,y,z),
+    ensures ({
+        let w=canonical(if op==32 {0u64} else {x},if op==32 {x} else {y},op!=22);
+        &&& result(w)
+        &&& exists |u:Expected| #[trigger] constructed(t,u,d,src@)
+            && arithmetic_pair(u,0,op,refs,x,y,z,w,w.value)
+    }),
+{
+    let l=if op==32 {0u64} else {x};
+    let r=if op==32 {x} else {y};
+    let sub=op!=22;
+    let ghost w=canonical(l,r,sub);
+    let (a,b)=arithmetic_instance(l,r,sub,p,Ghost(t),Ghost(d));
+    let first=board_data(t,&a,Ghost(d),Ghost(add_ids(w,true)));
+    let second=board_data(t,&b,Ghost(d),Ghost(add_ids(w,false)));
+    proof {
+        spell_sum(t,d,a@,w,0);
+        spell_arithmetic(t,d,b@,w,0);
+    }
+    let src=paired_source(t,first.as_slice(),second.as_slice(),Ghost(d),Ghost(a@),Ghost(b@));
+    proof {
+        let u=choose |u:Expected| #[trigger] crate::text::replaced(t,u,first@,second@)
+            && crate::text::canonical_text(u) && fixed_library(u,d) && crate::file::expanded(u)
+            && crate::pairing(u.labels@)==crate::pairing(t.labels@);
+        assert(constructed(t,u,d,src@));
+        same_cells(t,u,w,0);
+        same_sum_text(t,u,w,0);
+        assert(arithmetic_pair(u,0,op,refs,x,y,z,w,w.value));
+    }
+    src
+}
+
+proof fn same_sum_text(t:Expected,u:Expected,w:Word,i:int)
+    requires t.names@==u.names@,0<=i<=64,
+    ensures division::bits(t,division::sum_witness(w),w.value,i)
+        ==division::bits(u,division::sum_witness(w),w.value,i),
+    decreases 64-i,
+{
+    if i<64 {same_sum_text(t,u,w,i+1);}
 }
 
 // The receiver fixes the family, both input words and the candidate word.
