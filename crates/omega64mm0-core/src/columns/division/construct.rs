@@ -433,11 +433,276 @@ proof fn active_bits(t:Expected,v:Request,b:Request,z:u64,k:int)
     if k<64 {active_bits(t,v,b,z,k+1);}
 }
 
+pub open spec fn read_slot(d:Seq<Definition>,id:int)->int {
+    match head(d,id) {Some(k)=>k as int,None=>-1}
+}
+
+// Reconstruct a trace from the selected arguments of the actual MM0
+// definitions. The caller supplies neither flags nor a candidate result.
+// A combined column returns (bit, flag) as the index 2*bit+flag.
+pub open spec fn selected(d:Seq<Definition>,x:u64,y:u64,sub:bool,j:int)->int
+    decreases j+1,
+{
+    if j<0 {0} else {
+        let c=selected(d,x,y,sub,j-1)%2;
+        let k=4*digit(x as int,j)+2*digit(y as int,j)+c;
+        read_slot(d,pair_id(k,sub))
+    }
+}
+
+pub open spec fn packed(d:Seq<Definition>,x:u64,y:u64,sub:bool,j:int)->int
+    decreases 64-j,
+{
+    if j>=64 {0} else {
+        selected(d,x,y,sub,j)/2+2*packed(d,x,y,sub,j+1)
+    }
+}
+
+pub open spec fn replay_word(d:Seq<Definition>,x:u64,y:u64,sub:bool)->Word {
+    Word{left:x,right:y,sub,value:packed(d,x,y,sub,0) as u64,
+        flags:Seq::new(65,|i:int|selected(d,x,y,sub,i-1)%2)}
+}
+
+proof fn select_column(t:Expected,d:Seq<Definition>,w:Word,j:int)
+    requires fixed_library(t,d),w==canonical(w.left,w.right,w.sub),0<=j<64,
+    ensures selected(d,w.left,w.right,w.sub,j)==outputs(w,j),
+        head(d,pair_id(inputs(w,j),w.sub))==Some(outputs(w,j) as usize),
+    decreases j,
+{
+    let x=w.left;
+    let y=w.right;
+    let sub=w.sub;
+    all_inputs(x,y,sub);
+    if j>0 {
+        select_column(t,d,w,j-1);
+        assert(0<=w.flags[j]<2);
+    }
+    assert(selected(d,x,y,sub,j-1)%2==w.flags[j]);
+    assert(encoded(w,j));
+    let k=inputs(w,j);
+    let id=pair_id(k,sub);
+    assert((id-113)%8==k);
+    assert(head(d,id)==Some(expected_slot(id) as usize));
+    assert(expected_slot(id)==outputs(w,j));
+    assert(read_slot(d,id)==outputs(w,j));
+    assert(selected(d,x,y,sub,j)==read_slot(d,id));
+}
+
+proof fn pack_columns(t:Expected,d:Seq<Definition>,w:Word,j:int)
+    requires fixed_library(t,d),w==canonical(w.left,w.right,w.sub),0<=j<=64,
+    ensures packed(d,w.left,w.right,w.sub,j)==high(w.value as int,j),
+    decreases 64-j,
+{
+    if j==64 {bound(w.value,64);} else {
+        pack_columns(t,d,w,j+1);
+        select_column(t,d,w,j);
+        canonical_links(w.left,w.right,w.sub);
+        assert(0<=w.flags[j+1]<2);
+        assert(outputs(w,j)/2==digit(w.value as int,j));
+        assert(high(w.value as int,j)==2*high(w.value as int,j+1)+digit(w.value as int,j));
+    }
+}
+
+proof fn replay_columns(t:Expected,d:Seq<Definition>,x:u64,y:u64,sub:bool)
+    requires fixed_library(t,d),
+    ensures replay_word(d,x,y,sub)==canonical(x,y,sub),
+{
+    let w=canonical(x,y,sub);
+    let u=replay_word(d,x,y,sub);
+    pack_columns(t,d,w,0);
+    canonical_links(x,y,sub);
+    assert forall |i:int| 0<=i<=64 implies #[trigger] u.flags[i]==w.flags[i] by {
+        if i>0 {
+            select_column(t,d,w,i-1);
+            assert(0<=w.flags[i]<2);
+        }
+    }
+    assert(ext_equal(u.flags,w.flags));
+}
+
+// Bring down the next bit only after the preceding remainder is known.
+// The high part of the pair is the accumulated quotient.
+pub open spec fn replay_prefix(d:Seq<Definition>,x:u64,y:u64,i:int)->(u64,u64)
+    decreases 64-i,
+{
+    if i>=64 {(0u64,0u64)} else {
+        let (q,r)=replay_prefix(d,x,y,i+1);
+        let a=(2*r+digit(x as int,i)) as u64;
+        let w=replay_word(d,a,y,true);
+        let take=w.flags[64]==0;
+        ((2*q+(if take {1int} else {0int})) as u64,if take {w.value} else {a})
+    }
+}
+
+pub open spec fn replay_trial(d:Seq<Definition>,x:u64,y:u64,i:int)->Word {
+    let r=replay_prefix(d,x,y,i+1).1;
+    replay_word(d,(2*r+digit(x as int,i)) as u64,y,true)
+}
+
+proof fn prefix_matches(t:Expected,d:Seq<Definition>,w:Run,i:int)
+    requires fixed_library(t,d),run(w),trials(w),0<=i<=64,
+    ensures replay_prefix(d,w.n,w.y,i).0==high(w.q as int,i),
+        replay_prefix(d,w.n,w.y,i).1==w.r[i],
+        i<64 ==> replay_trial(d,w.n,w.y,i)==w.sub[i],
+        i<64 ==> w.sub[i].left==2*w.r[i+1]+digit(w.n as int,i),
+    decreases 64-i,
+{
+    if i==64 {bound(w.q,64);} else {
+        prefix_matches(t,d,w,i+1);
+        assert forall |j:int| 0<=j<64 implies #[trigger] valid_word(w.sub[j]) by {
+            assert(trial(w,j));
+        }
+        restore_all(w,i+1);
+        restore(w,i);
+        assert(trial(w,i));
+        let u=w.sub[i];
+        let a=u.left;
+        replay_columns(t,d,a,w.y,true);
+        let v=canonical(a,w.y,true);
+        all_inputs(a,w.y,true);
+        assert forall |j:int| 0<=j<64 implies #[trigger] equation(v,j) by {
+            assert(encoded(v,j));
+            column_identity(digit(a as int,j),digit(w.y as int,j),v.flags[j],true);
+        }
+        same_word(u,v);
+        assert(replay_trial(d,w.n,w.y,i)==u);
+        assert(0<=u.flags[64]<2);
+        assert(high(w.q as int,i)==2*high(w.q as int,i+1)+digit(w.q as int,i));
+        bounded_prefix(w.q,i);
+    }
+}
+
+pub open spec fn replay_run(d:Seq<Definition>,x:u64,y:u64)->Run {
+    Run{n:x,y,q:replay_prefix(d,x,y,0).0,
+        r:Seq::new(65,|i:int|replay_prefix(d,x,y,i).1),
+        sub:Seq::new(64,|i:int|replay_trial(d,x,y,i))}
+}
+
+proof fn run_matches(t:Expected,d:Seq<Definition>,w:Run)
+    requires fixed_library(t,d),run(w),trials(w),
+    ensures replay_run(d,w.n,w.y)==w,
+{
+    let v=replay_run(d,w.n,w.y);
+    prefix_matches(t,d,w,0);
+    assert forall |i:int| 0<=i<=64 implies #[trigger] v.r[i]==w.r[i] by {
+        prefix_matches(t,d,w,i);
+    }
+    assert forall |i:int| 0<=i<64 implies #[trigger] v.sub[i]==w.sub[i] by {
+        prefix_matches(t,d,w,i);
+    }
+    assert(ext_equal(v.r,w.r));
+    assert(ext_equal(v.sub,w.sub));
+}
+
+// The guard uses the four union definitions of the same prefix.
+pub open spec fn replay_guard(d:Seq<Definition>,x:u64,i:int)->int
+    decreases i,
+{
+    if i<=0 {0} else {
+        let id=9+2*replay_guard(d,x,i-1)+digit(x as int,i-1);
+        read_slot(d,id)
+    }
+}
+
+proof fn guard_matches(t:Expected,d:Seq<Definition>,x:u64,i:int)
+    requires fixed_library(t,d),0<=i<=64,
+    ensures replay_guard(d,x,i)==scan(x)[i],
+        x==0 ==> replay_guard(d,x,i)==0 && high(x as int,i)==0,
+    decreases i,
+{
+    if i>0 {
+        guard_matches(t,d,x,i-1);
+        let id=9+2*replay_guard(d,x,i-1)+digit(x as int,i-1);
+        assert(9<=id<13);
+        assert(head(d,id)==Some(expected_slot(id) as usize));
+        assert((id-5)%4==id-9);
+        assert(seen(x,i)==(seen(x,i-1) || digit(x as int,i-1)==1));
+        if x==0 {assert(digit(x as int,i-1)==0);}
+    }
+}
+
+proof fn guard_word(t:Expected,d:Seq<Definition>,x:u64)
+    requires fixed_library(t,d),
+    ensures Seq::new(65,|i:int|replay_guard(d,x,i))==scan(x),
+        (replay_guard(d,x,64)==1)==(x>0),
+{
+    let g=Seq::new(65,|i:int|replay_guard(d,x,i));
+    assert forall |i:int| 0<=i<=64 implies #[trigger] g[i]==scan(x)[i] by {
+        guard_matches(t,d,x,i);
+    }
+    assert(ext_equal(g,scan(x)));
+    guard_matches(t,d,x,64);
+    bound(x,64);
+    if !seen(x,64) {unseen(x,64);}
+}
+
+pub open spec fn replay(d:Seq<Definition>,x:u64,y:u64,p:bool,q:bool)->Option<Request> {
+    if replay_guard(d,y,64)!=1 || (p && replay_guard(d,x,64)!=1) {None}
+    else {
+        let before=replay_word(d,x,1,true);
+        let work=replay_run(d,if p {before.value} else {x},y);
+        let last=work.sub[0];
+        let after=if p {replay_word(d,work.r[0],1,false)}
+            else {replay_word(d,last.left,if last.flags[64]==1 {0u64} else {y},true)};
+        Some(Request{x,positive:p,quotient:q,before,work,after,
+            gx:Seq::new(65,|i:int|replay_guard(d,x,i)),
+            gy:Seq::new(65,|i:int|replay_guard(d,y,i))})
+    }
+}
+
+pub proof fn replay_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64,p:bool,q:bool)
+    requires fixed_library(t,d),
+    ensures replay(d,x,y,p,q)==if y>0 && (!p || x>0) {Some(build(x,y,p,q))} else {None},
+{
+    guard_word(t,d,y);
+    guard_word(t,d,x);
+    if y>0 && (!p || x>0) {
+        replay_columns(t,d,x,1,true);
+        let v=build(x,y,p,q);
+        construct(x,y,p,q);
+        restore_steps(v.work.n,y);
+        run_matches(t,d,v.work);
+        replay_columns(t,d,v.after.left,v.after.right,v.after.sub);
+    }
+}
+
+pub open spec fn replay_table(d:Seq<Definition>,v:Request)->Seq<int> {
+    Seq::new(20,|j:int| if visited(v,j) {
+        read_slot(d,if j<16 {113+j} else {9+j-16})
+    } else {-1int})
+}
+
+proof fn table_matches(t:Expected,d:Seq<Definition>,v:Request)
+    requires fixed_library(t,d),
+    ensures replay_table(d,v)==table(v),
+{
+    let s=replay_table(d,v);
+    assert forall |j:int| 0<=j<20 implies #[trigger] s[j]==table(v)[j] by {
+        if visited(v,j) {
+            let id=if j<16 {113+j} else {9+j-16};
+            assert(head(d,id)==Some(expected_slot(id) as usize));
+            assert(expected_slot(id)==entry(j));
+        }
+    }
+    assert(ext_equal(s,table(v)));
+}
+
+pub open spec fn row_matches(t:Expected,i:int,v:Request,s:Seq<int>)->bool {
+    &&& 0<=i && 2*i+1<t.rows@.len()
+    &&& t.rows@[2*i].0@==call_text(t,2,bits(t,v,answer(v),0))
+    &&& t.rows@[2*i+1].0@==call_text(t,2,entries(t,s,0))
+}
+
+pub open spec fn replay_bodies(t:Expected,d:Seq<Definition>,i:int,x:u64,y:u64,p:bool,q:bool)->bool {
+    match replay(d,x,y,p,q) {
+        None=>false,
+        Some(v)=>row_matches(t,i,v,replay_table(d,v)),
+    }
+}
+
 pub open spec fn bodies(t:Expected,i:int,x:u64,y:u64,p:bool,q:bool)->bool {
     let v=build(x,y,p,q);
-    &&& y>0 && (p ==> x>0) && 0<=i && 2*i+1<t.rows@.len()
-    &&& t.rows@[2*i].0@==call_text(t,2,bits(t,v,answer(v),0))
-    &&& t.rows@[2*i+1].0@==call_text(t,2,entries(t,table(v),0))
+    y>0 && (p ==> x>0) && row_matches(t,i,v,table(v))
 }
 
 // Only compare fields read by this operation. In particular a quotient
@@ -481,6 +746,47 @@ pub proof fn characterize(t:Expected,m:Seq<u8>,n:usize,i:int,x:u64,y:u64,p:bool,
             v.x==x && v.work.y==y && v.positive==p && v.quotient==q && #[trigger] pair(t,i,s,v,z);
         recover(t,m,n,i,v,s,z);
     }
+}
+
+// Use the facts returned by reference::check. The row and the original
+// operands/mode still come from the question, not from the theorem names.
+pub proof fn replay_checked(t:Expected,m:Seq<u8>,i:int,x:u64,y:u64,p:bool,q:bool)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),
+    ensures fixed_library(t,d),
+        replay(d,x,y,p,q).is_some()==(y>0 && (!p || x>0)),
+        replay_bodies(t,d,i,x,y,p,q) <==> bodies(t,i,x,y,p,q),
+        replay_bodies(t,d,i,x,y,p,q) <==> (exists |v:Request,s:Seq<int>,z:u64|
+            v.x==x && v.work.y==y && v.positive==p && v.quotient==q && #[trigger] pair(t,i,s,v,z)),
+        replay_bodies(t,d,i,x,y,p,q) ==> ({
+            let r=replay(d,x,y,p,q).unwrap();
+            outcome(r) && pair(t,i,replay_table(d,r),r,answer(r))
+        }),
+        forall |v:Request,s:Seq<int>,z:u64| v.x==x && v.work.y==y && v.positive==p
+            && v.quotient==q && #[trigger] pair(t,i,s,v,z) ==> ({
+                let r=replay(d,x,y,p,q).unwrap();
+                replay(d,x,y,p,q).is_some() && active(v,r) && z==answer(r) && s==replay_table(d,r)
+            }),
+{
+    let d=choose |d:Seq<Definition>| #[trigger] fixed_library(t,d);
+    let n=t.rows@.len() as usize;
+    characterize(t,m,n,i,x,y,p,q);
+    replay_matches(t,d,x,y,p,q);
+    if y>0 && (!p || x>0) {
+        construct(x,y,p,q);
+        table_matches(t,d,build(x,y,p,q));
+    }
+    assert(replay_bodies(t,d,i,x,y,p,q) <==> bodies(t,i,x,y,p,q));
+    assert forall |v:Request,s:Seq<int>,z:u64| v.x==x && v.work.y==y && v.positive==p
+        && v.quotient==q && #[trigger] pair(t,i,s,v,z) implies ({
+            let r=replay(d,x,y,p,q).unwrap();
+            replay(d,x,y,p,q).is_some() && active(v,r) && z==answer(r) && s==replay_table(d,r)
+        }) by {
+        recover(t,m,n,i,v,s,z);
+    }
+    d
 }
 
 }
