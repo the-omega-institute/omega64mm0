@@ -166,9 +166,14 @@ proof fn change(op:u64,x:u64,k:int)
     decreases k,
 {
     if k>0 {change(op,x,k-1);}
+    assert(0<=tally(op,x,k)<=k);
     if op==6 {
         assert(high(x as int,2*k+1)==high(x as int,2*k)/2);
         assert((union_id(x,k)==16)==(high(x as int,2*k)%4==0));
+        assert(tally(op,x,k+1)==tally(op,x,k)+(if union_id(x,k)==16 {1int} else {0int}));
+    } else {
+        assert(0<=amount(op,x,k)<=1);
+        assert(tally(op,x,k+1)==tally(op,x,k)+amount(op,x,k));
     }
 }
 
