@@ -18,6 +18,11 @@ pub open spec fn sum_name(k:int)->Seq<u8> {
     seq![115u8,117u8,109u8]+seq![(48+k/4) as u8,(48+(k/2)%2) as u8,(48+k%2) as u8]
 }
 
+pub open spec fn borrow_name(k:int)->Seq<u8> {
+    seq![98u8,111u8,114u8,114u8,111u8,119u8]
+        +seq![(48+k/4) as u8,(48+(k/2)%2) as u8,(48+k%2) as u8]
+}
+
 pub open spec fn operation_name(k:int,sub:bool)->Seq<u8> {
     let family=if sub {seq![115u8,117u8,98u8]} else {seq![97u8,100u8,100u8]};
     family+seq![(48+k/4) as u8,(48+(k/2)%2) as u8,(48+k%2) as u8]
@@ -88,6 +93,7 @@ pub open spec fn spelling(t:Expected)->bool {
     &&& t.names@.len()>=129
     &&& forall |i:int| 0<=i<8 ==> ({
         &&& (#[trigger] t.names@[89+i]).0@==sum_name(i)
+        &&& t.names@[97+i].0@==borrow_name(i)
     })
     &&& forall |i:int| 0<=i<8 ==> ({
         &&& (#[trigger] t.names@[113+i]).0@==operation_name(i,false)
@@ -134,6 +140,7 @@ pub proof fn selected_logic(t:Expected,id:int)
 
 spec fn row(t:Expected,k:int)->bool {
     &&& t.names@[89+k].0@==sum_name(k)
+    &&& t.names@[97+k].0@==borrow_name(k)
     &&& t.names@[113+k].0@==operation_name(k,false)
     &&& t.names@[121+k].0@==operation_name(k,true)
     &&& t.bodies@[86+k].0@==table_text(t,sum_wire(k))
@@ -341,6 +348,7 @@ fn tables(t: Expected) -> Check<()> {
         let y = b'0' + ((k / 2) % 2) as u8;
         let i = b'0' + (k % 2) as u8;
         if !crate::same(t.names[89 + k].0, &[b's', b'u', b'm', x, y, i])
+            || !crate::same(t.names[97 + k].0, &[b'b', b'o', b'r', b'r', b'o', b'w', x, y, i])
             || !crate::same(t.names[113 + k].0, &[b'a', b'd', b'd', x, y, i])
             || !crate::same(t.names[121 + k].0, &[b's', b'u', b'b', x, y, i])
         {
@@ -349,6 +357,7 @@ fn tables(t: Expected) -> Check<()> {
         #[cfg(verus_keep_ghost)]
         proof! {
             assert(ext_equal(t.names@[89+k].0@,sum_name(k as int)));
+            assert(ext_equal(t.names@[97+k].0@,borrow_name(k as int)));
             assert(ext_equal(t.names@[113+k].0@,operation_name(k as int,false)));
             assert(ext_equal(t.names@[121+k].0@,operation_name(k as int,true)));
         }
@@ -378,8 +387,10 @@ fn tables(t: Expected) -> Check<()> {
     }
     #[cfg(verus_keep_ghost)]
     proof! {
-        assert forall |i:int| 0<=i<8 implies
-            (#[trigger] t.names@[89+i]).0@==sum_name(i) by {assert(row(t,i));}
+        assert forall |i:int| 0<=i<8 implies ({
+            &&& (#[trigger] t.names@[89+i]).0@==sum_name(i)
+            &&& t.names@[97+i].0@==borrow_name(i)
+        }) by {assert(row(t,i));}
         assert forall |i:int| 0<=i<8 implies ({
             &&& (#[trigger] t.names@[113+i]).0@==operation_name(i,false)
             &&& t.names@[121+i].0@==operation_name(i,true)

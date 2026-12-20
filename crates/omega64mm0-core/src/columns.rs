@@ -1217,6 +1217,72 @@ spec fn column_bytes(t:Expected,a:Seq<App>,i:int)->Seq<u8>
     }
 }
 
+// Restrict this estimate to names emitted by the unextended builders.
+// In particular, a 64-argument transpose definition is not a column.
+spec fn inline_id(id:usize)->bool {
+    id==0 || 5<=id<17 || 89<=id<105 || 113<=id<129
+}
+
+proof fn name_size(t:Expected,id:usize)
+    requires crate::reference::established(crate::GENESIS@),crate::text::canonical_text(t),
+        inline_id(id),id!=0,
+    ensures t.names@[id as int].0@.len()<=if id>=113 {6int} else {9int},
+{
+    if id<17 {
+        crate::reference::selected_logic(t,id as int);
+    } else if id<97 {
+        crate::reference::selected_sum(t,id-89);
+    } else if id<105 {
+        let u=choose |u:Expected| crate::text::canonical_text(u) && #[trigger] table_sources(u)
+            && crate::reference::spelling(u);
+        crate::text::same_genesis(t,u);
+        assert(u.names@[89+(id-97)].0@==crate::reference::sum_name(id-97));
+        assert(u.names@[id as int].0@==crate::reference::borrow_name(id-97));
+    } else {
+        crate::reference::selected_name(t,(id-113)%8,id>=121);
+        assert(pair_id((id-113)%8,id>=121)==id);
+    }
+}
+
+proof fn literal_size(t:Expected,xs:Seq<usize>,k:int,b:Seq<u8>)
+    requires crate::text::canonical_text(t),0<=k<=xs.len(),
+        forall |j:int| 0<=j<xs.len() ==> #[trigger] xs[j]<2,
+    ensures literals(t,xs,k,b).len()<=b.len()+2+4*(xs.len()-k),
+    decreases xs.len()-k,
+{
+    if k<xs.len() {
+        crate::text::primitive_names(t);
+        assert(xs[k]==0 || xs[k]==1);
+        literal_size(t,xs,k+1,b);
+    }
+}
+
+// A four-argument column costs at most 3 + 6 + 4*4 + 2 bytes.
+// Charge every argument as "bad " even though one is always "ok ".
+proof fn column_size(t:Expected,d:Seq<Definition>,ids:Seq<usize>,a:Seq<App>,i:int)
+    requires crate::reference::established(crate::GENESIS@),crate::text::canonical_text(t),
+        instance(d,ids,a),0<=i<=64,
+        forall |j:int| 0<=j<64 ==> inline_id(#[trigger] ids[j]),
+    ensures column_bytes(t,a,i).len()<=1+27*(64-i),
+    decreases 64-i,
+{
+    if i<64 {
+        column_size(t,d,ids,a,i+1);
+        let c=a[i+2];
+        assert(c.id==ids[i]);
+        if c.id==0 {
+            crate::text::primitive_names(t);
+        } else {
+            name_size(t,c.id);
+            assert(c.args@.len()==crate::machine::arity(c.id));
+            assert forall |k:int| 0<=k<c.args@.len() implies #[trigger] c.args@[k]<2 by {
+                assert(c.args@[k]==if head(d,c.id as int)==Some(k as usize) {0usize} else {1usize});
+            }
+            literal_size(t,c.args@,0,column_bytes(t,a,i+1));
+        }
+    }
+}
+
 proof fn write_literals(t:Expected,a:Seq<App>,xs:Seq<usize>,k:int,b:Seq<u8>,rest:Seq<usize>)
     requires crate::text::clean_names(t.names@),a.len()<=usize::MAX,
         leaf(a,0,0),leaf(a,1,1),0<=k<=xs.len(),rest.len()>0,
@@ -1444,6 +1510,8 @@ fn board_data(t:Expected,a:&alloc::vec::Vec<App>,Ghost(d):Ghost<Seq<Definition>>
     Ghost(ids):Ghost<Seq<usize>>)->(out:alloc::vec::Vec<u8>)
     requires instance(d,ids,a@),t.names@.len()>=129,
     ensures out@==call_text(t,2,column_bytes(t,a@,0)),
+        crate::text::canonical_text(t) && sized_reference(t)
+            && (forall |j:int| 0<=j<64 ==> inline_id(#[trigger] ids[j])) ==> out.len()<=1737,
 {
     let mut out=alloc::vec::Vec::new();
     out.push(b'(');
@@ -1474,6 +1542,13 @@ fn board_data(t:Expected,a:&alloc::vec::Vec<App>,Ghost(d):Ghost<Seq<Definition>>
     }
     out.push(b')');
     assert(ext_equal(out@,call_text(t,2,column_bytes(t,a@,0))));
+    proof {
+        if crate::text::canonical_text(t) && sized_reference(t)
+            && (forall |j:int| 0<=j<64 ==> inline_id(#[trigger] ids[j])) {
+            crate::text::primitive_names(t);
+            column_size(t,d,ids,a@,0);
+        }
+    }
     out
 }
 
@@ -1501,12 +1576,57 @@ fn append_statement(out:&mut alloc::vec::Vec<u8>,label:&[u8],hyp:&[u8],body:&[u8
         crate::text::interior(body@))));
 }
 
+// A row identity takes at most 78 bytes. The longer suffix is "_witness".
+// Long user-defined labels remain valid MM0 but are outside this estimate.
+pub open spec fn sized_reference(t:Expected)->bool {
+    &&& crate::reference::established(crate::GENESIS@)
+    &&& t.labels@.len()==2
+    &&& t.labels@[0].0@.len()<=86 && t.labels@[1].0@.len()<=86
+}
+
+pub open spec fn sized_pair(s:Seq<u8>)->bool {
+    &&& crate::GENESIS@.len()<=s.len()<=crate::GENESIS@.len()+4078
+    &&& s.take(crate::GENESIS@.len() as int)==crate::GENESIS@
+}
+
+// Only the bytes following the common prefix are appended for each row.
+// Size alone does not establish label uniqueness or binary proof validity.
+pub open spec fn join_rows(rows:Seq<Seq<u8>>)->Seq<u8>
+    decreases rows.len(),
+{
+    if rows.len()==0 {crate::GENESIS@}
+    else {join_rows(rows.drop_last())+rows.last().skip(crate::GENESIS@.len() as int)}
+}
+
+pub proof fn target_size(rows:Seq<Seq<u8>>)
+    requires rows.len()<=4096,forall |i:int| 0<=i<rows.len() ==> sized_pair(#[trigger] rows[i]),
+    ensures crate::GENESIS@.len()<=join_rows(rows).len()<=crate::GENESIS@.len()+4078*rows.len(),
+        join_rows(rows).len()<=16777216,
+        join_rows(rows).take(crate::GENESIS@.len() as int)==crate::GENESIS@,
+    decreases rows.len(),
+{
+    let n=crate::GENESIS@.len() as int;
+    assert(n==25993);
+    assert(crate::TARGET_LIMIT==16777216);
+    if rows.len()>0 {
+        let p=rows.drop_last();
+        assert forall |i:int| 0<=i<p.len() implies sized_pair(#[trigger] p[i]) by {
+            assert(p[i]==rows[i]);
+        }
+        target_size(p);
+        assert(sized_pair(rows[rows.len()-1]));
+        assert(n<=join_rows(p).len());
+        assert(ext_equal(join_rows(rows).take(n),join_rows(p).take(n)));
+    } else {assert(ext_equal(join_rows(rows).take(n),crate::GENESIS@));}
+}
+
 fn paired_source(t:Expected,x:&[u8],y:&[u8],Ghost(d):Ghost<Seq<Definition>>,
     Ghost(a):Ghost<Seq<App>>,Ghost(b):Ghost<Seq<App>>)->(src:alloc::vec::Vec<u8>)
     requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),
         t.bodies@.len()==126,t.labels@.len()==2,
         crate::file::derivation(t,d,x@,a,66,67),crate::file::derivation(t,d,y@,b,66,67),
     ensures src@==crate::text::two_statements(t.labels@[0].0@,t.labels@[1].0@,x@,y@),
+        sized_reference(t) && x.len()<=1737 && y.len()<=1737 ==> sized_pair(src@),
         exists |u:Expected| #[trigger] crate::text::replaced(t,u,x@,y@) &&
             crate::text::canonical_text(u) && fixed_library(u,d) && crate::file::expanded(u)
             && crate::pairing(u.labels@)==crate::pairing(t.labels@),
@@ -1518,11 +1638,15 @@ fn paired_source(t:Expected,x:&[u8],y:&[u8],Ghost(d):Ghost<Seq<Definition>>,
         assert(x@.len()>=5 && y@.len()>=5);
         crate::text::board_bytes(t,a,66,t.hyp.0@);
         assert(t.hyp.0@[0]==40);
+        assert(x@[0]==40 && y@[0]==40);
+        crate::text::fixed_theorems(t);
+        assert(crate::text::literal_board(64).len()==197);
     }
     let mut src=alloc::vec::Vec::new();
     append(&mut src,crate::GENESIS.as_slice());
     append_statement(&mut src,t.labels[0].0,t.hyp.0,x);
     append_statement(&mut src,t.labels[1].0,t.hyp.0,y);
+    assert(ext_equal(src@.take(crate::GENESIS@.len() as int),crate::GENESIS@));
     let rows=[crate::reader::Cursor(x),crate::reader::Cursor(y)];
     let u=Expected{source:crate::reader::Cursor(src.as_slice()),names:t.names,bodies:t.bodies,
         labels:t.labels,hyp:t.hyp,rows:rows.as_slice()};
@@ -1626,7 +1750,7 @@ pub fn logic_source(t:Expected,p:&alloc::vec::Vec<usize>,op:u64,x:u64,y:u64,
     requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),
         t.bodies@.len()==126,t.labels@.len()==2,projections(d,p@),
         logic_slots(op,refs,x,y,z),
-    ensures ({
+    ensures sized_reference(t) ==> sized_pair(src@), ({
         let (h,a,b)=logic_inputs(op,x,y);
         let out=logic_value(h,a,b);
         &&& logic_pack(d,h,a,b,0)==out
@@ -1640,6 +1764,9 @@ pub fn logic_source(t:Expected,p:&alloc::vec::Vec<usize>,op:u64,x:u64,y:u64,
     let ghost h=base as int;
     assert(base==5 || base==9 || base==13);
     let cells=logic_instance(base,a,b,p,Ghost(t),Ghost(d));
+    assert forall |j:int| 0<=j<64 implies inline_id(#[trigger] bit_ids(h,a,b)[j]) by {
+        bit_choice(h,a,b,j as usize);
+    }
     let body=board_data(t,&cells,Ghost(d),Ghost(bit_ids(h,a,b)));
     let ghost out=logic_value(h,a,b);
     proof {
@@ -1667,7 +1794,7 @@ pub fn arithmetic_source(t:Expected,p:&alloc::vec::Vec<usize>,op:u64,x:u64,y:u64
     requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),
         t.bodies@.len()==126,t.labels@.len()==2,projections(d,p@),
         op==22 || op==24 || op==32,direct_slots(op,refs,y,z),
-    ensures ({
+    ensures sized_reference(t) ==> sized_pair(src@), ({
         let w=canonical(if op==32 {0u64} else {x},if op==32 {x} else {y},op!=22);
         &&& result(w)
         &&& exists |u:Expected| #[trigger] constructed(t,u,d,src@)
@@ -1679,6 +1806,15 @@ pub fn arithmetic_source(t:Expected,p:&alloc::vec::Vec<usize>,op:u64,x:u64,y:u64
     let sub=op!=22;
     let ghost w=canonical(l,r,sub);
     let (a,b)=arithmetic_instance(l,r,sub,p,Ghost(t),Ghost(d));
+    proof {
+        all_inputs(l,r,sub);
+        assert forall |j:int| 0<=j<64 implies inline_id(#[trigger] add_ids(w,true)[j]) by {
+            assert(encoded(w,j));
+        }
+        assert forall |j:int| 0<=j<64 implies inline_id(#[trigger] add_ids(w,false)[j]) by {
+            assert(encoded(w,j));
+        }
+    }
     let first=board_data(t,&a,Ghost(d),Ghost(add_ids(w,true)));
     let second=board_data(t,&b,Ghost(d),Ghost(add_ids(w,false)));
     proof {

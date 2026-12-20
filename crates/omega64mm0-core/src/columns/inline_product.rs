@@ -1253,11 +1253,42 @@ fn append_slot(t:Expected,a:&alloc::vec::Vec<App>,j:usize,out:&mut alloc::vec::V
     }
 }
 
+// Only the first sixteen positions can contain a meet of two add
+// applications. The remaining positions are literal ok columns.
+proof fn nested_size(t:Expected,s:Seq<int>,j:int)
+    requires crate::reference::established(crate::GENESIS@),crate::text::canonical_text(t),
+        s.len()==16,0<=j<=64,
+    ensures entries(t,s,j).len()<=1+3*(64-j)+66*(if j<16 {16-j} else {0int}),
+    decreases 64-j,
+{
+    if j<64 {
+        nested_size(t,s,j+1);
+        crate::text::primitive_names(t);
+        if j<16 && s[j]>=0 {
+            crate::reference::selected_logic(t,5+j/4);
+            let tail=seq![41u8,32u8]+entries(t,s,j+1);
+            add_size(t,j,1,s[j],tail);
+            add_size(t,j,0,s[j],add(t,j,1,s[j],tail));
+        }
+    }
+}
+
+proof fn add_size(t:Expected,j:int,b:int,p:int,tail:Seq<u8>)
+    requires crate::reference::established(crate::GENESIS@),crate::text::canonical_text(t),
+        0<=j<16,0<=b<2,
+    ensures add(t,j,b,p,tail).len()<=27+tail.len(),
+{
+    crate::text::primitive_names(t);
+    crate::reference::selected_name(t,4*(j/2%2)+2*b+j%2,false);
+    reveal_with_fuel(args_text,5);
+}
+
 fn product_data(t:Expected,a:&alloc::vec::Vec<App>,Ghost(s):Ghost<Seq<int>>)
     ->(out:alloc::vec::Vec<u8>)
-    requires t.names@.len()>=129,nested(a@,s),
+    requires t.names@.len()>=129,nested(a@,s),shape(s),
         forall |j:int| 0<=j<16 && #[trigger] s[j]>=0 ==> s[j]==response(j),
     ensures out@==call_text(t,2,entries(t,s,0)),
+        crate::text::canonical_text(t) && sized_reference(t) ==> out.len()<=1257,
 {
     let mut out=alloc::vec::Vec::new();
     out.push(b'(');
@@ -1288,6 +1319,12 @@ fn product_data(t:Expected,a:&alloc::vec::Vec<App>,Ghost(s):Ghost<Seq<int>>)
     }
     out.push(b')');
     assert(ext_equal(out@,call_text(t,2,entries(t,s,0))));
+    proof {
+        if crate::text::canonical_text(t) && sized_reference(t) {
+            crate::text::primitive_names(t);
+            nested_size(t,s,0);
+        }
+    }
     out
 }
 
@@ -1354,7 +1391,7 @@ pub fn product_source(t:Expected,p:&alloc::vec::Vec<usize>,ids:&[usize;64],used:
     requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),
         t.bodies@.len()==126,t.labels@.len()==2,projections(d,p@),
         direct_slots(23,refs,y,z),routed(replay(d,x,y),*ids,*used),
-    ensures ({
+    ensures sized_reference(t) ==> sized_pair(src@), ({
         let w=replay(d,x,y);
         &&& w.value==(x as int)*(y as int)%18446744073709551616int
         &&& exists |u:Expected| #[trigger] constructed(t,u,d,src@) &&

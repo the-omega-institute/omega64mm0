@@ -875,7 +875,8 @@ pub fn table_source(t:Expected,p:&alloc::vec::Vec<usize>,ids:&[usize;64],used:&[
     ->(src:alloc::vec::Vec<u8>)
     requires crate::text::canonical_text(t),crate::text::source(t),fixed_library(t,d),
         t.bodies@.len()==126,t.labels@.len()==2,projections(d,p@),routed(d,v,s,*ids,*used),
-    ensures exists |u:Expected| #[trigger] constructed(t,u,d,src@) && construct::row_matches(u,0,v,s),
+    ensures sized_reference(t) ==> sized_pair(src@),
+        exists |u:Expected| #[trigger] constructed(t,u,d,src@) && construct::row_matches(u,0,v,s),
 {
     let cells=vstd::slice::slice_to_vec(ids.as_slice());
     assert forall |i:int| 0<=i<64 implies 89<= #[trigger] cells@[i]<105 by {
@@ -888,6 +889,7 @@ pub fn table_source(t:Expected,p:&alloc::vec::Vec<usize>,ids:&[usize;64],used:&[
         spell_witness(t,d,v,a@,0);
     }
     let b=sound_board(t,p,used,Ghost(d),Ghost(s));
+    assert forall |i:int| 0<=i<64 implies inline_id(#[trigger] sound_ids(s)[i]) by {}
     let first=board_data(t,&a,Ghost(d),Ghost(cells@));
     let second=board_data(t,&b,Ghost(d),Ghost(sound_ids(s)));
     let src=paired_source(t,first.as_slice(),second.as_slice(),Ghost(d),Ghost(a@),Ghost(b@));

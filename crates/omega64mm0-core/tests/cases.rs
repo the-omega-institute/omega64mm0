@@ -1232,6 +1232,20 @@ fn genesis_reference_checks_each_body_and_its_source() {
             Err("ARITHMETIC_TABLE_MISMATCH"),
             "name {name}"
         );
+        // A quotient witness names the borrow directly. Renaming both
+        // the definition and its caller preserves the projection value.
+        let mut renamed = names.clone();
+        let mut calls = bodies.clone();
+        let name = format!("borrow{k:03b}");
+        let sub = terms.bodies[118 + k].replace(&name, "othername");
+        assert_ne!(sub, terms.bodies[118 + k]);
+        renamed[97 + k] = Cursor(b"othername");
+        calls[118 + k] = Cursor(sub.as_bytes());
+        assert_eq!(
+            check(Expected { names: &renamed, bodies: &calls, ..t }, &proof),
+            Err("ARITHMETIC_TABLE_MISMATCH"),
+            "name {name}"
+        );
     }
     for id in (5..89).chain(113..129) {
         let mut renamed = names.clone();
