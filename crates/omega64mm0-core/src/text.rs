@@ -1594,6 +1594,23 @@ proof fn all_statements(t:Expected,k:int,b:Seq<u8>)
     }
 }
 
+// Logical elements only. In the 64-bit accounting a borrowed slice has
+// two words and an index has one. The four input views are already live.
+pub open spec fn declaration_space(t:Expected)->bool {
+    let n=t.names@.len()+t.labels@.len();
+    let views=n+t.bodies@.len()+t.rows@.len();
+    &&& t.names@.len()==t.bodies@.len()+3 && t.rows@.len()==t.labels@.len()
+    &&& views+3==2*n
+    &&& payload(t,0)+21*n+195*t.rows@.len()<=t.source.0@.len()+63
+    &&& t.source.0@.len()<=16777216 ==> n<=798908 && 32*n<=25565056
+        && 16*views+32*n<=51130064
+}
+
+spec fn sort_space(n:nat,names:nat,ids:nat,next:nat)->bool {
+    &&& names<=n && ids<=n && next<=n
+    &&& 16*names+8*(ids+next)<=32*n
+}
+
 // Count the names and restored expressions of all declarations after the
 // primitives. Each theorem spells the common premise again on the wire.
 pub open spec fn payload(t:Expected,i:int)->nat
@@ -2492,6 +2509,7 @@ impl Expected<'_> {
 
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_ok() ==> source(*self) && unique_names(self.names@) && fixed(*self)
+            && declaration_space(*self)
             && unique_names(self.labels@)
             && self.names.len()==3+self.bodies.len() && self.rows.len()==self.labels.len()
             && r.unwrap().len()==self.names.len()+self.labels.len()
@@ -2551,11 +2569,14 @@ impl Expected<'_> {
             assert(ext_equal(interior(self.hyp.0@),literal_board(64)));
             line_bytes(*self,0,self.source.0@.skip(preamble().len() as int));
             assert(payload(*self,0)+21*self.bodies.len()+216*self.rows.len()<=self.source.0.len());
+            // No sort storage has been allocated on any earlier rejection.
+            assert(declaration_space(*self));
         }
         let ids = declarations(*self)?;
         let mut k = 0;
         #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant k<=self.labels.len(),
+            invariant k<=self.labels.len(),declaration_space(*self),
+                sort_space(self.names@.len()+self.labels@.len(),0,ids@.len(),0),
                 forall |i:int| 0<=i<k ==> identifier(#[trigger] self.labels@[i].0@),
             decreases self.labels.len()-k,
         ))]
@@ -2565,7 +2586,8 @@ impl Expected<'_> {
         }
         let mut j = 3usize;
         #[cfg_attr(verus_keep_ghost, verus_spec(
-            invariant 3<=j<=self.names@.len(),
+            invariant 3<=j<=self.names@.len(),declaration_space(*self),
+                sort_space(self.names@.len()+self.labels@.len(),0,ids@.len(),0),
                 forall |k:int| 3<=k<j ==> identifier(#[trigger] self.names@[k].0@),
             decreases self.names@.len()-j,
         ))]
@@ -2587,7 +2609,9 @@ fn order(names: &[Cursor]) -> Check<Vec<usize>> {
     let mut next = Vec::new();
     let n = names.len();
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant ids.len()<=n, decreases n-ids.len(),
+        invariant n==names.len(),next.len()==0,
+            sort_space(n as nat,names@.len(),ids@.len(),next@.len()),
+        decreases n-ids.len(),
     ))]
     while ids.len() < n {
         let id = ids.len();
@@ -2595,7 +2619,8 @@ fn order(names: &[Cursor]) -> Check<Vec<usize>> {
     }
     let mut width = 1usize;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant width>0, n==names.len(),ids.len()==n,next.len()<=n,
+        invariant width>0, n==names.len(),ids.len()==n,width>1 ==> next.len()==n,
+            sort_space(n as nat,names@.len(),ids@.len(),next@.len()),
         decreases n-width,
     ))]
     while width < n {
@@ -2603,6 +2628,7 @@ fn order(names: &[Cursor]) -> Check<Vec<usize>> {
         next.clear();
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant start<=n, width>0, n==names.len(),ids.len()==n,next.len()==start,
+                sort_space(n as nat,names@.len(),ids@.len(),next@.len()),
             decreases n-start,
         ))]
         while start < n {
@@ -2611,7 +2637,8 @@ fn order(names: &[Cursor]) -> Check<Vec<usize>> {
             let mut i = start;
             let mut j = mid;
             #[cfg_attr(verus_keep_ghost, verus_spec(
-                invariant i<=mid<=j<=end<=n,ids.len()==n,next.len()+mid==i+j,
+                invariant i<=mid<=j<=end<=n,n==names.len(),ids.len()==n,next.len()+mid==i+j,
+                    sort_space(n as nat,names@.len(),ids@.len(),next@.len()),
                 decreases (mid-i)+(end-j),
             ))]
             while i < mid || j < end {
@@ -2639,14 +2666,18 @@ fn order(names: &[Cursor]) -> Check<Vec<usize>> {
         next = temp;
         width += core::cmp::min(width, n - width);
     }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(sort_space(n as nat,names@.len(),ids@.len(),next@.len()));
+        // Both index vectors are still live even when check_order rejects a duplicate.
+        assert(n>=2 ==> 16*names.len()+8*(ids.len()+next.len())==32*n);
+    }
     check_order(names, &ids)?;
     Ok(ids)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    requires t.names.len()==t.bodies.len()+3,t.rows.len()==t.labels.len(),
-        lines(t,0,t.source.0@.skip(preamble().len() as int)),
-        payload(t,0)+21*t.bodies.len()+216*t.rows.len()<=t.source.0.len(),
+    requires declaration_space(t),lines(t,0,t.source.0@.skip(preamble().len() as int)),
     ensures r.is_ok() ==> unique_names(t.names@ + t.labels@)
         && unique_names(t.names@) && unique_names(t.labels@)
         && r.unwrap().len()==t.names.len()+t.labels.len(),
@@ -2659,6 +2690,7 @@ fn declarations(t: Expected) -> Check<Vec<usize>> {
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant i<=t.names.len(),names@ == t.names@.take(i as int),
+            sort_space(t.names@.len()+t.labels@.len(),names@.len(),0,0),
         decreases t.names.len()-i,
     ))]
     while i < t.names.len() {
@@ -2672,6 +2704,7 @@ fn declarations(t: Expected) -> Check<Vec<usize>> {
     let mut j = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
         invariant j<=t.labels.len(),names@ == t.names@+t.labels@.take(j as int),
+            sort_space(t.names@.len()+t.labels@.len(),names@.len(),0,0),
         decreases t.labels.len()-j,
     ))]
     while j < t.labels.len() {
@@ -2679,6 +2712,11 @@ fn declarations(t: Expected) -> Check<Vec<usize>> {
         #[cfg(verus_keep_ghost)]
         proof! {assert(ext_equal(names@,t.names@+t.labels@.take(j+1)));}
         j += 1;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(names.len()==t.names@.len()+t.labels@.len());
+        assert(t.source.0.len()<=16777216 ==> 32*names.len()<=25565056);
     }
     let ids = order(&names)?;
     #[cfg(verus_keep_ghost)]

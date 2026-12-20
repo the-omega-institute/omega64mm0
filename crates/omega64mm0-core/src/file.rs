@@ -283,6 +283,33 @@ struct Scan<'a, 't> {
 
 #[cfg(verus_keep_ghost)]
 verus! {
+// The checked sort order is cleared and reused for the projection.
+// Only the larger of sorting and execution is live alongside the caller.
+pub(crate) open spec fn scratch(n:int)->int {
+    let cap=crate::unify::CAP as int;
+    8*cap+24*n+32*(cap+63)+512*(cap+1)
+}
+
+pub(crate) proof fn scratch_limit(n:int)
+    requires 0<=n<=798908,
+    ensures 8*crate::unify::CAP+32*n<=scratch(n)<=163879808,
+{
+    crate::unify::slot_limit();
+}
+
+spec fn scan_bytes(s:Scan,st:State,work:nat)->int {
+    8*work+16*s.defs@.len()+8*s.proj@.len()+machine::live_bytes(st,0)
+}
+
+proof fn scan_space(s:Scan,st:State,n:usize,work:nat)
+    requires s.defs@.len()<=n,s.proj@.len()<=n,n<=798908,work<=crate::unify::CAP,
+        machine::slots(st)<=crate::unify::CAP+63,machine::argument_space(st),
+    ensures scan_bytes(s,st,work)<=scratch(n as int)<=163879808,
+{
+    machine::live_bound(st,0);
+    scratch_limit(n as int);
+}
+
 spec fn slots(p:Seq<usize>,thm:bool)->Seq<usize> {
     if thm {p} else {p.push(VAR)}
 }
@@ -1348,6 +1375,7 @@ impl<'a, 't> Scan<'a, 't> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    requires target.source.0.len()<=crate::TARGET_LIMIT,old(work).len()<=crate::unify::CAP,
     ensures r.is_ok() ==> accepted(bytes@,target) && expanded(target) && isolated(bytes@)
         && 48<=bytes.len() && target.bodies@.len()+3==target.names@.len()
         && target.bodies@.len()+target.rows@.len()<=proof_commands(bytes@)
@@ -1375,7 +1403,8 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
     #[cfg(verus_keep_ghost)]
     proof! {
         assert(order.len()==nt+nh);
-        assert(target.source.0.len()<=16777216 ==> nt+nh<=798908);
+        assert(crate::text::declaration_space(target));
+        scratch_limit(nt+nh);
     }
     // Reuse the checked permutation's allocation for the fresh projection table.
     order.clear();
@@ -1403,7 +1432,8 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
     };
     let mut i = 0;
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant i<=total,scan.defs.len()<=nt,scan.proj.len()<=nt,
+        invariant i<=total,scan.defs.len()<=nt,scan.proj.len()<=nt,nt<=total<=798908,
+            old(work).len()<=crate::unify::CAP,
             fuel<=64*bytes.len(),
             compact_input(bytes@,nt) ==> compact_scan(scan,i,nt)
                 && 64*(remaining_bytes(scan)+52+8*total)<=fuel,
@@ -1416,7 +1446,11 @@ pub(crate) fn verify<'a>(bytes: &'a [u8], target: Expected, work: &mut [usize]) 
         decreases total-i,
     ))]
     while i < total {
-        if let Err(err) = scan.next(&mut st, i, nt, total, &mut fuel, work) {
+        let outcome = scan.next(&mut st, i, nt, total, &mut fuel, work);
+        #[cfg(verus_keep_ghost)]
+        // Work borrows the caller's single allocation throughout the scan.
+        proof! {scan_space(scan,st,total,old(work)@.len());}
+        if let Err(err) = outcome {
             // Even a malformed declaration leaves the header, directories
             // and sort commands' share of the budget untouched.
             #[cfg(verus_keep_ghost)]

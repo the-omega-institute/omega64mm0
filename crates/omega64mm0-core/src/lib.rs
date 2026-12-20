@@ -113,6 +113,8 @@ fn formula(line: &mut Cursor) -> Check<Vec<u8>> {
         i += 1;
     }
     let atom = i == expr.len() - 1;
+    #[cfg(verus_keep_ghost)]
+    proof! {assert(expr.len()+2+line.0.len()<=old(line).0.len());}
     let mut data = Vec::with_capacity(if atom { expr.len() - 2 } else { expr.len() + 2 });
     if !atom {
         data.push(b'(');
@@ -159,6 +161,31 @@ proof fn stored_push(xs:Seq<Vec<u8>>,x:Vec<u8>)
     ensures stored(xs.push(x))==stored(xs)+x.len(),
 {
     assert(ext_equal(xs.push(x).drop_last(),xs));
+}
+
+// On a 64-bit layout count one 24-byte buffer header per body or
+// conclusion and 16 bytes for each name, label and borrowed formula.
+spec fn parsed_bytes(d:nat,h:nat,p:int)->int {
+    p+56*(d+h)+48
+}
+
+proof fn parse_space(d:nat,h:nat,p:int)
+    requires p+6*d+10*h<=TARGET_LIMIT,11*d+20*h<=TARGET_LIMIT,
+    // Even an interrupted line can add a name and a buffer before views exist.
+    ensures parsed_bytes(d,h,p)+40+8*CAP<=95134506,
+        d+h+3<=798908 ==> parsed_bytes(d,h,p)<=56722514,
+{
+    unify::slot_limit();
+    assert(d+h<=1525201);
+}
+
+proof fn strict_space(d:nat,h:nat,p:int,n:nat)
+    requires n==d+h+3,p+6*d+10*h<=TARGET_LIMIT,11*d+20*h<=TARGET_LIMIT,
+    ensures parsed_bytes(d,h,p)+8*CAP<=95134506,
+        n<=798908 ==> parsed_bytes(d,h,p)+file::scratch(n as int)<=220602322,
+{
+    parse_space(d,h,p);
+    if n<=798908 {file::scratch_limit(n as int);}
 }
 
 pub open spec fn suffix(name:Seq<u8>,ending:Seq<u8>)->Option<Seq<u8>> {
@@ -247,7 +274,7 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
     #[cfg(verus_keep_ghost)]
     proof! {reveal_with_fuel(pairing,2);}
     #[cfg_attr(verus_keep_ghost, verus_spec(
-        invariant pairing(labels@)==Some(stem(pending)),
+        invariant pairing(labels@)==Some(stem(pending)),target.len()<=TARGET_LIMIT,
             names.len()==definitions.len()+3, labels.len()==conclusions.len(),
             stored(definitions@)+stored(conclusions@)+premise.len()
                 +6*definitions.len()+10*conclusions.len()+src.0.len()<=target.len(),
@@ -255,6 +282,11 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
         decreases src.0.len(),
     ))]
     while !src.0.is_empty() {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            parse_space(definitions@.len(),conclusions@.len(),
+                stored(definitions@)+stored(conclusions@)+premise.len()+src.0.len());
+        }
         let mut line = Cursor(until(&mut src, b'\n')?);
         let kind = until(&mut line, b' ')?;
         if kind == b"def".as_slice() && labels.is_empty() {
@@ -263,6 +295,8 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
             proof! {
                 assert(stored(definitions@)+stored(conclusions@)+premise.len()
                     +line.0.len()+src.0.len()+6*(definitions.len()+1)<=target.len());
+                assert(stored(definitions@)+stored(conclusions@)+premise.len()+line.0.len()
+                    +16*(names.len()+labels.len())+24*(definitions.len()+conclusions.len())<=95134506);
             }
             let body = formula(&mut line)?;
             #[cfg(verus_keep_ghost)]
@@ -284,6 +318,11 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
                 // check_content compares every occurrence with the first premise.
                 formula_bytes(&mut line)?;
             }
+            #[cfg(verus_keep_ghost)]
+            proof! {
+                assert(stored(definitions@)+stored(conclusions@)+premise.len()+line.0.len()
+                    +16*(names.len()+labels.len())+24*(definitions.len()+conclusions.len())<=95134506);
+            }
             let result = formula(&mut line)?;
             #[cfg(verus_keep_ghost)]
             proof! {stored_push(conclusions@,result);}
@@ -294,6 +333,11 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
     }
     if pending.is_some() {
         return Err("MISSING_WITNESS_PROOF");
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        parse_space(definitions@.len(),conclusions@.len(),
+            stored(definitions@)+stored(conclusions@)+premise.len());
     }
     let bodies = views(&definitions);
     let rows = views(&conclusions);
@@ -308,6 +352,17 @@ pub fn verify_strict(genesis: &[u8], target: &[u8], mmb: &[u8]) -> Check<usize> 
         labels: &labels,
         hyp: Cursor(&premise),
     };
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        let d=definitions@.len();
+        let h=conclusions@.len();
+        let p=stored(definitions@)+stored(conclusions@)+premise.len();
+        let n=names@.len()+labels@.len();
+        assert(p+24*(d+h)+16*(n+bodies.len()+rows.len())==parsed_bytes(d,h,p));
+        // Only a successful source check can reach the scan. Sorting
+        // and the scan both establish the tighter declaration bound.
+        strict_space(d,h,p,n);
+    }
     let mut work = alloc::vec![0usize; CAP];
     file::verify(mmb, t, &mut work)?;
     #[cfg(verus_keep_ghost)]

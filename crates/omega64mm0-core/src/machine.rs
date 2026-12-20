@@ -136,6 +136,18 @@ pub open spec fn argument_space(s: State) -> bool {
     arguments_len(s.arena@)<=64*(CAP+1)
 }
 
+// Logical bytes for a 64-bit layout. Count each outer slot as an App
+// (32 bytes also covers Entry) and each owned argument as one word.
+// A pending argument buffer has not yet moved into the arena.
+pub open spec fn live_bytes(s:State,pending:nat)->int {
+    32int*slots(s)+8*(arguments_len(s.arena@)+pending)
+}
+
+pub proof fn live_bound(s:State,pending:nat)
+    requires slots(s)<=CAP+63,arguments_len(s.arena@)+pending<=64*(CAP+1),
+    ensures live_bytes(s,pending)<=32*(CAP+63)+512*(CAP+1),
+{}
+
 proof fn sum_arguments(a:Seq<App>)
     requires forall |i:int| 0<=i<a.len() ==> (#[trigger] a[i]).args@.len()<=64,
     ensures arguments_len(a)<=64*a.len(),
@@ -952,6 +964,7 @@ impl State {
                     sum_arguments(self.arena@);
                     // Includes the scratch vector even if argument checking fails.
                     assert(arguments_len(self.arena@)+args.len()<=64*(CAP+1));
+                    live_bound(*self,args@.len());
                 }
             }
             self.application(n, defs.len(), args, op == 0x11)?;
@@ -1107,6 +1120,8 @@ impl State {
                 self.arena@[x as int]==*a, self.arena@[y as int]==*b,
                 a.id!=usize::MAX, a.id==b.id,
                 self.stack@.len()==old(self).stack@.len()+n-k,
+                self.heap@==old(self).heap@,n<=64,
+                slots(*old(self))<CAP ==> slots(*self)<=CAP+63,
                 expr_count(self.stack@)==expr_count(old(self).stack@),
                 self.stack@.take(old(self).stack@.len() as int)==old(self).stack@,
                 forall |j:int| k<=j<n ==> #[trigger] self.stack@[old(self).stack@.len()+n-1-j]
