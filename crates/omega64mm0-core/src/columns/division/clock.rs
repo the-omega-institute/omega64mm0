@@ -2,6 +2,8 @@
 //! Labels and the choice of proof stream belong to the caller.
 use super::*;
 use super::construct::{restore_input,restore_steps,seen,unseen,entry,entry_correct,same_word,same_run};
+use super::construct::{replay_guard,replay_run,replay_word,replay_entry,row_matches,
+    guard_word,run_matches,replay_columns,entry_matches};
 
 verus! {
 
@@ -284,6 +286,170 @@ pub proof fn construct(x:u64,y:u64)
     }
 }
 
+// A round consumes the previous divisor, restored remainder and increment.
+// The limit bounds the replay. Neither the length nor an answer is an input.
+pub open spec fn append_round(d:Seq<Definition>,c:Clock)->Clock {
+    let n=c.rounds.len();
+    let a=if n==0 {c.x} else {c.rounds[n-1].y};
+    let b=if n==0 {c.y} else {c.rounds[n-1].r[0]};
+    let count=if n==0 {0u64} else {c.counts[n-1].value};
+    if replay_guard(d,b,64)!=1 {c} else {
+        Clock{x:c.x,y:c.y,
+            rounds:c.rounds.push(replay_run(d,a,b)),
+            guards:c.guards.push(Seq::new(65,|i:int|replay_guard(d,b,i))),
+            counts:c.counts.push(replay_word(d,count,1,false))}
+    }
+}
+
+pub open spec fn prefix(d:Seq<Definition>,x:u64,y:u64,k:int)->Clock
+    decreases k,
+{
+    if k<=0 {Clock{x,y,rounds:seq![],guards:seq![],counts:seq![]}}
+    else {append_round(d,prefix(d,x,y,k-1))}
+}
+
+pub open spec fn stopped(c:Clock)->bool {
+    let n=c.rounds.len();
+    n>0 && c.rounds[n-1].r[0]==0
+}
+
+pub open spec fn replay(d:Seq<Definition>,x:u64,y:u64)->Option<Clock> {
+    let c=prefix(d,x,y,92);
+    if stopped(c) {Some(c)} else {None}
+}
+
+spec fn first(c:Clock,n:int)->Clock {
+    Clock{x:c.x,y:c.y,rounds:c.rounds.take(n),counts:c.counts.take(n),guards:c.guards.take(n)}
+}
+
+proof fn advance(t:Expected,d:Seq<Definition>,x:u64,y:u64,k:int)
+    requires fixed_library(t,d),y>0,0<=k<ticks(x,y),
+    ensures append_round(d,first(build_clock(x,y),k))==first(build_clock(x,y),k+1),
+{
+    let c=build_clock(x,y);
+    let p=first(c,k);
+    let w=c.rounds[k];
+    construct(x,y);
+    assert(clock_step(c,table(c),k));
+    assert(transition(c,k));
+    if k>0 {
+        assert(transition(c,k-1));
+        assert(p.rounds[k-1]==c.rounds[k-1]);
+        assert(p.counts[k-1].value==k);
+    }
+    let (a,b)=state(x,y,k);
+    assert(w==restore_input(a,b));
+    restore_steps(a,b);
+    guard_word(t,d,b);
+    run_matches(t,d,w);
+    replay_columns(t,d,k as u64,1,false);
+    assert(c.guards[k]==super::construct::scan(b));
+    assert(ext_equal(p.rounds.push(w),c.rounds.take(k+1)));
+    assert(ext_equal(p.guards.push(c.guards[k]),c.guards.take(k+1)));
+    assert(ext_equal(p.counts.push(c.counts[k]),c.counts.take(k+1)));
+}
+
+proof fn prefix_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64,k:int)
+    requires fixed_library(t,d),0<=k,
+    ensures prefix(d,x,y,k)==if k<ticks(x,y) {first(build_clock(x,y),k)} else {build_clock(x,y)},
+    decreases k,
+{
+    let c=build_clock(x,y);
+    let n=ticks(x,y) as int;
+    if k==0 {
+        assert(ext_equal(c.rounds.take(0),Seq::<Run>::empty()));
+        assert(ext_equal(c.guards.take(0),Seq::<Seq<int>>::empty()));
+        assert(ext_equal(c.counts.take(0),Seq::<Word>::empty()));
+        assert(prefix(d,x,y,0)==first(c,0));
+    } else {
+        prefix_matches(t,d,x,y,k-1);
+        if k<=n {
+            assert(y>0);
+            advance(t,d,x,y,k-1);
+            assert(prefix(d,x,y,k)==first(c,k));
+        } else {
+            if y>0 {
+                construct(x,y);
+                assert(transition(c,n-1));
+                assert(c.rounds[n-1].r[0]==0);
+            } else {assert(n==0);}
+            guard_word(t,d,0);
+            assert(append_round(d,c)==c);
+        }
+    }
+    if k==n {
+        assert(ext_equal(c.rounds.take(n),c.rounds));
+        assert(ext_equal(c.guards.take(n),c.guards));
+        assert(ext_equal(c.counts.take(n),c.counts));
+        assert(first(c,n)==c);
+    }
+}
+
+// In particular, a truncated transcript with a nonzero last
+// remainder is not a completed clock even when all its columns check.
+pub proof fn stopping_time(t:Expected,d:Seq<Definition>,x:u64,y:u64,k:int)
+    requires fixed_library(t,d),0<=k,
+    ensures stopped(prefix(d,x,y,k)) <==> (y>0 && ticks(x,y)<=k),
+{
+    prefix_matches(t,d,x,y,k);
+    if y>0 {
+        construct(x,y);
+        let c=build_clock(x,y);
+        if 0<k && k<ticks(x,y) {
+            assert(transition(c,k-1));
+            assert(first(c,k).rounds[k-1]==c.rounds[k-1]);
+        }
+    } else {assert(ticks(x,y)==0);}
+}
+
+// The reversed Fibonacci pair in tests/tick.mm0 attains the bound.
+pub proof fn limit_attained(t:Expected,d:Seq<Definition>)
+    requires fixed_library(t,d),
+    ensures ({
+        let x=7540113804746346429u64;
+        let y=12200160415121876738u64;
+        !stopped(prefix(d,x,y,91)) && stopped(prefix(d,x,y,92)) && ticks(x,y)==92
+    }),
+{
+    let x=7540113804746346429u64;
+    let y=12200160415121876738u64;
+    assert(ticks(7540113804746346429u64,12200160415121876738u64)==92) by(compute_only);
+    stopping_time(t,d,x,y,91);
+    stopping_time(t,d,x,y,92);
+}
+
+pub proof fn replay_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64)
+    requires fixed_library(t,d),
+    ensures replay(d,x,y)==if y>0 {Some(build_clock(x,y))} else {None},
+{
+    prefix_matches(t,d,x,y,92);
+    stopping_time(t,d,x,y,92);
+    clock_limit(x,y);
+}
+
+pub open spec fn replay_table(d:Seq<Definition>,c:Clock)->Seq<int> {
+    Seq::new(20,|id:int| if exists |k:int| 0<=k<c.rounds.len() && #[trigger] clock_visit(c,k,id)
+        {replay_entry(d,id)} else {-1int})
+}
+
+proof fn table_matches(t:Expected,d:Seq<Definition>,c:Clock)
+    requires fixed_library(t,d),
+    ensures replay_table(d,c)==table(c),
+{
+    let s=replay_table(d,c);
+    assert forall |id:int| 0<=id<20 implies #[trigger] s[id]==table(c)[id] by {
+        entry_matches(t,d,id);
+    }
+    assert(ext_equal(s,table(c)));
+}
+
+pub open spec fn replay_bodies(t:Expected,d:Seq<Definition>,i:int,x:u64,y:u64)->bool {
+    match replay(d,x,y) {
+        None=>false,
+        Some(c)=>row_matches(t,i,counter(c),replay_table(d,c)),
+    }
+}
+
 // Compare the two actual theorem bodies. Names still bind the row and
 // the original operands at the receiver.
 pub open spec fn bodies(t:Expected,i:int,x:u64,y:u64)->bool {
@@ -311,6 +477,48 @@ pub proof fn characterize(t:Expected,m:Seq<u8>,n:usize,i:int,x:u64,y:u64)
         from_clock(t.source.0@,m,n,t,i,s,a,z);
         unique_chain(a,c,s,table(c));
     }
+}
+
+// Compare only the stated operands at this row. Their origin and the
+// two labels are separate obligations of the caller.
+pub proof fn replay_checked(t:Expected,m:Seq<u8>,i:int,x:u64,y:u64)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),
+    ensures fixed_library(t,d),
+        replay(d,x,y).is_some()==(y>0),
+        replay_bodies(t,d,i,x,y) <==> bodies(t,i,x,y),
+        replay_bodies(t,d,i,x,y) <==> (exists |a:Clock,s:Seq<int>,z:u64|
+            a.x==x && a.y==y && #[trigger] clock_pair(t,i,s,a,z)),
+        replay_bodies(t,d,i,x,y) ==> ({
+            let c=replay(d,x,y).unwrap();
+            let z=c.counts[c.counts.len()-1].value;
+            &&& clock_pair(t,i,replay_table(d,c),c,z)
+            &&& 1<=z<=92 && z==ticks(x,y) && z==c.rounds.len()
+            &&& forall |k:int| 0<=k<c.rounds.len() ==> #[trigger] transition(c,k)
+        }),
+        forall |a:Clock,s:Seq<int>,z:u64| a.x==x && a.y==y && #[trigger] clock_pair(t,i,s,a,z)
+            ==> replay(d,x,y)==Some(a) && s==replay_table(d,a) && z==a.counts[a.counts.len()-1].value,
+{
+    let d=choose |d:Seq<Definition>| #[trigger] fixed_library(t,d);
+    let n=t.rows@.len() as usize;
+    let c=build_clock(x,y);
+    characterize(t,m,n,i,x,y);
+    replay_matches(t,d,x,y);
+    table_matches(t,d,c);
+    if y>0 {
+        construct(x,y);
+        assert(transition(c,c.rounds.len()-1));
+        assert(answer(counter(c))==ticks(x,y));
+    }
+    assert(replay_bodies(t,d,i,x,y) <==> bodies(t,i,x,y));
+    assert forall |a:Clock,s:Seq<int>,z:u64| a.x==x && a.y==y && #[trigger] clock_pair(t,i,s,a,z)
+        implies replay(d,x,y)==Some(a) && s==replay_table(d,a) && z==a.counts[a.counts.len()-1].value by {
+        from_clock(t.source.0@,m,n,t,i,s,a,z);
+        unique_chain(a,c,s,table(c));
+    }
+    d
 }
 
 }

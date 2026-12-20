@@ -503,7 +503,7 @@ proof fn pack_columns(t:Expected,d:Seq<Definition>,w:Word,j:int)
     }
 }
 
-proof fn replay_columns(t:Expected,d:Seq<Definition>,x:u64,y:u64,sub:bool)
+pub(super) proof fn replay_columns(t:Expected,d:Seq<Definition>,x:u64,y:u64,sub:bool)
     requires fixed_library(t,d),
     ensures replay_word(d,x,y,sub)==canonical(x,y,sub),
 {
@@ -578,7 +578,7 @@ pub open spec fn replay_run(d:Seq<Definition>,x:u64,y:u64)->Run {
         sub:Seq::new(64,|i:int|replay_trial(d,x,y,i))}
 }
 
-proof fn run_matches(t:Expected,d:Seq<Definition>,w:Run)
+pub(super) proof fn run_matches(t:Expected,d:Seq<Definition>,w:Run)
     requires fixed_library(t,d),run(w),trials(w),
     ensures replay_run(d,w.n,w.y)==w,
 {
@@ -621,7 +621,7 @@ proof fn guard_matches(t:Expected,d:Seq<Definition>,x:u64,i:int)
     }
 }
 
-proof fn guard_word(t:Expected,d:Seq<Definition>,x:u64)
+pub(super) proof fn guard_word(t:Expected,d:Seq<Definition>,x:u64)
     requires fixed_library(t,d),
     ensures Seq::new(65,|i:int|replay_guard(d,x,i))==scan(x),
         (replay_guard(d,x,64)==1)==(x>0),
@@ -666,10 +666,21 @@ pub proof fn replay_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64,p:bool,q:bo
     }
 }
 
+pub open spec fn replay_entry(d:Seq<Definition>,j:int)->int {
+    read_slot(d,if j<16 {113+j} else {9+j-16})
+}
+
+pub(super) proof fn entry_matches(t:Expected,d:Seq<Definition>,j:int)
+    requires fixed_library(t,d),0<=j<20,
+    ensures replay_entry(d,j)==entry(j),
+{
+    let id=if j<16 {113+j} else {9+j-16};
+    assert(head(d,id)==Some(expected_slot(id) as usize));
+    assert(expected_slot(id)==entry(j));
+}
+
 pub open spec fn replay_table(d:Seq<Definition>,v:Request)->Seq<int> {
-    Seq::new(20,|j:int| if visited(v,j) {
-        read_slot(d,if j<16 {113+j} else {9+j-16})
-    } else {-1int})
+    Seq::new(20,|j:int| if visited(v,j) {replay_entry(d,j)} else {-1int})
 }
 
 proof fn table_matches(t:Expected,d:Seq<Definition>,v:Request)
@@ -678,11 +689,7 @@ proof fn table_matches(t:Expected,d:Seq<Definition>,v:Request)
 {
     let s=replay_table(d,v);
     assert forall |j:int| 0<=j<20 implies #[trigger] s[j]==table(v)[j] by {
-        if visited(v,j) {
-            let id=if j<16 {113+j} else {9+j-16};
-            assert(head(d,id)==Some(expected_slot(id) as usize));
-            assert(expected_slot(id)==entry(j));
-        }
+        if visited(v,j) {entry_matches(t,d,j);}
     }
     assert(ext_equal(s,table(v)));
 }
