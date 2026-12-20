@@ -295,6 +295,27 @@ spec fn body(s:Scan)->Seq<u8> {
     b.subrange(1+reader::width(b[0]),reader::operand(b))
 }
 
+// Walk the declarations in the original stream. Each definition starts
+// with its parameters. Each theorem starts with an empty reference table.
+pub open spec fn local_stream(b:Seq<u8>,i:nat,nt:nat,total:nat)->bool
+    decreases total-i,
+{
+    if i>=total {i==total && b.len()==5} else {
+        let end=reader::operand(b);
+        let commands=b.subrange(1+reader::width(b[0]),end);
+        let entries=if i<nt {machine::arity(i as usize) as nat} else {0nat};
+        &&& reader::declaration(b,if i<nt {5usize} else {6usize})
+        &&& if i<3 {commands.len()==0} else {machine::local_refs(commands,entries)}
+        &&& local_stream(b.skip(end),i+1,nt,total)
+    }
+}
+
+pub open spec fn isolated(b:Seq<u8>)->bool {
+    let nt=reader::little(b.skip(8),4) as nat;
+    let nh=reader::little(b.skip(12),4) as nat;
+    local_stream(b.skip(reader::little(b.skip(24),4)+4),0,nt,nt+nh)
+}
+
 // The proof section starts after the two sort declarations. Only count
 // tags inside each body, excluding declaration headers and the trailer.
 pub open spec fn stream_commands(b:Seq<u8>)->int
@@ -523,6 +544,7 @@ proof fn charge_row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,u
     requires row(s,t,i,nt,total,n,u,used,spent),
         proof_bytes(t).len()>=5,
     ensures proof_bytes(s).len()>5,
+        i>=3 ==> machine::local_refs(body(s),if i<nt {machine::arity(i) as nat} else {0nat}),
         stream_commands(proof_bytes(s)) >= stream_commands(proof_bytes(t)) + if i<3 {0int} else {1int},
         stream_commands(proof_bytes(s)) + (if i<3 {0int} else if i<nt {2int} else {65int})
             <= spent + stream_commands(proof_bytes(t)),
@@ -538,6 +560,7 @@ proof fn charge_row(s:Scan,t:Scan,i:usize,nt:usize,total:usize,n:usize,u:Block,u
                 && crate::text::corresponds(s.target,i,thm,st,e,n);
         let matching=crate::unify::commands(u.body.0@,used as int);
         let reduction=machine::reduction_cost(st,slots(s.proj@,thm),thm,e);
+        assert(s.defs@.len()==if thm {nt as int} else {i as int});
         machine::paid_tags(body(s),thm,s.defs@,st,e,spent-matching-reduction);
     }
 }
@@ -656,6 +679,7 @@ pub proof fn settle_recorded(b:Seq<u8>,target:Expected,c:Seq<usize>)
 proof fn charge_stream(s:Scan,i:usize,nt:usize,total:usize,charge:usize)
     requires checks(s,i,nt,total,charge), 3<=nt<=total, i<=total,
     ensures proof_bytes(s).len()>=5,
+        local_stream(proof_bytes(s),i as nat,nt as nat,total as nat),
         exists |c:Seq<usize>| #[trigger] charges(s,i,nt,total,c)
             && c.len()==total-i && total_cost(c)==charge,
         ({
@@ -672,6 +696,7 @@ proof fn charge_stream(s:Scan,i:usize,nt:usize,total:usize,charge:usize)
             #[trigger] row(s,t,i,nt,total,n,u,used,charge-rest) && checks(t,(i+1) as usize,nt,total,rest);
         charge_stream(t,(i+1) as usize,nt,total,rest);
         charge_row(s,t,i,nt,total,n,u,used,charge-rest);
+        assert(reader::declaration(proof_bytes(s),if i<nt {5usize} else {6usize}));
         let tail=choose |c:Seq<usize>| #[trigger] charges(t,(i+1) as usize,nt,total,c)
             && c.len()==total-(i+1) && total_cost(c)==rest;
         assert(rest<=charge);
@@ -685,7 +710,7 @@ proof fn charge_stream(s:Scan,i:usize,nt:usize,total:usize,charge:usize)
 
 pub proof fn account(b:Seq<u8>,target:Expected,left:usize)
     requires settled(b,target,left),
-    ensures left<=64*b.len(),
+    ensures left<=64*b.len(), isolated(b),
         exists |c:Seq<usize>| #[trigger] recorded(b,target,c)
             && c.len()==target.names@.len()+target.rows@.len()
             && total_cost(c)+left==64*b.len() && debit(c,64*b.len())==Some(left as nat),
@@ -813,7 +838,7 @@ proof fn expand_definitions(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition
 // file. The first three primitive declarations have no proof commands.
 pub proof fn sound(b:Seq<u8>,target:Expected)
     requires accepted(b,target),
-    ensures expanded(target),projected_library(target),
+    ensures expanded(target),projected_library(target),isolated(b),
         exists |left:usize| #[trigger] settled(b,target,left),
         target.bodies@.len()+target.rows@.len()<=proof_commands(b),
         proof_commands(b)+2*target.bodies@.len()+65*target.rows@.len()<=64*b.len(),
@@ -864,6 +889,15 @@ impl<'a, 't> Scan<'a, 't> {
                 machine::slots(*final(st))<=crate::unify::CAP+(if r.is_ok() {0int} else {63int}),
             machine::bounded_args(*old(st)) ==> machine::bounded_args(*final(st)),
             final(self).defs.len()<=nt,final(self).proj.len()<=nt,
+            // A malformed header may fail before reaching the first command.
+            // Once the body was read, no previous theorem can supply its Ref.
+            i>=nt && reader::declaration(proof_bytes(*old(self)),6)
+              && machine::stale_ref(body(*old(self)),0) ==> r.is_err() && (
+                if proof_bytes(*final(self))==proof_bytes(*old(self)) {
+                    *final(fuel)==*old(fuel) && *final(st)==*old(st)
+                } else {
+                    machine::fresh(*final(st)) && machine::ref_failure(r,*old(fuel),*final(fuel))
+                }),
             r.is_ok() ==> i<total &&
               (forall |left:usize| #[trigger] remainder(*final(self),(i+1) as usize,nt,total,*final(fuel),left)
                 ==> remainder(*old(self),i,nt,total,*old(fuel),left)),
@@ -983,7 +1017,7 @@ impl<'a, 't> Scan<'a, 't> {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
-    ensures r.is_ok() ==> accepted(bytes@,target) && expanded(target)
+    ensures r.is_ok() ==> accepted(bytes@,target) && expanded(target) && isolated(bytes@)
         && 48<=bytes.len() && target.bodies@.len()+3==target.names@.len()
         && target.bodies@.len()+target.rows@.len()<=proof_commands(bytes@)
         && proof_commands(bytes@)+2*target.bodies@.len()+65*target.rows@.len()<=64*bytes.len()

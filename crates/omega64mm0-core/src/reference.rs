@@ -451,6 +451,7 @@ fn check_labels(labels: &[Cursor]) -> Check<()> {
 
 #[cfg_attr(verus_keep_ghost,verus_spec(r =>
     ensures r.is_ok() ==> established(crate::GENESIS@) && table_sources(t) && crate::text::canonical_text(t)
+        && crate::file::isolated(proof@)
         && verified_prefix(t,proof@) && crate::checked(t.source.0@,proof@,t.rows.len())
         && crate::pairing(t.labels@)==Some(None)
         && t.source.0.len()<=16777216 && 48<=proof.len()<=33554432,

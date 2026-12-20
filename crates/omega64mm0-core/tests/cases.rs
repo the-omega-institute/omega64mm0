@@ -1003,6 +1003,73 @@ fn two_row_reference_requires_matching_labels() {
 }
 
 #[test]
+fn references_expire_between_successful_theorems() {
+    use omega64mm0_core::{reference::check, text::Expected};
+    let (text, bytes, _) = two_meet_rows();
+    let terms = genesis_terms();
+    let names: Vec<_> = terms.names.iter().map(|s| Cursor(s.as_bytes())).collect();
+    let bodies: Vec<_> = terms.bodies.iter().map(|s| Cursor(s.as_bytes())).collect();
+    let premise = format!("( board{} )", " ok".repeat(64));
+    let conclusion = format!("( board{} )", " ( meet00 ok bad )".repeat(64));
+    let t = Expected {
+        source: Cursor(text.as_bytes()),
+        names: &names,
+        bodies: &bodies,
+        rows: &[Cursor(conclusion.as_bytes()); 2],
+        labels: &[Cursor(b"example"), Cursor(b"another")],
+        hyp: Cursor(premise.as_bytes()),
+    };
+    let verify = |b: &[u8], expected| {
+        assert_eq!(verify_strict(GENESIS, text.as_bytes(), b), expected);
+        assert_eq!(check(t, b), expected.map(|_| ()));
+    };
+    verify(&bytes, Ok(2));
+
+    // The first proof saves ok at 0 and reuses a completed equality at 7.
+    let start = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+    let mut stream = Cursor(&bytes[start + 4..]);
+    for _ in 0..names.len() {
+        stream.statement(5).unwrap();
+    }
+    let first = stream.statement(6).unwrap();
+    let second = stream.statement(6).unwrap();
+    assert_eq!(first.0, second.0);
+    assert_eq!(stream.0, [0; 5]);
+    let at = bytes.len() - stream.0.len() - second.0.len();
+    assert_eq!(&bytes[at..at + 2], [0x11, 0x12]);
+
+    // After saving only index 0, index 7 must still be unavailable.
+    let mut later = bytes.clone();
+    later[at + 1..at + 3].copy_from_slice(&[0x52, 7]);
+    verify(&later, Err("MMB stale reference"));
+
+    for reference in [&[0x12][..], &[0x52, 7]] {
+        let mut bad = bytes.clone();
+        bad[at..at + reference.len()].copy_from_slice(reference);
+        verify(&bad, Err("MMB stale reference"));
+        for budget in [0, 1, 2] {
+            let mut st = State::default();
+            let mut fuel = budget;
+            let mut body = Cursor(&bad[at..at + second.0.len()]);
+            let result = st.step(&mut body, &[], true, &mut fuel, &mut []);
+            let error = if budget == 0 {
+                LIMIT
+            } else {
+                "MMB stale reference"
+            };
+            assert_eq!(result, Err(error));
+            assert_eq!(fuel, budget.saturating_sub(1));
+            assert_eq!(
+                body.0.len(),
+                second.0.len() - usize::from(budget > 0) * reference.len()
+            );
+            assert!(st.heap.is_empty() && st.stack.is_empty() && st.arena.is_empty());
+            assert_eq!(st.hyp, None);
+        }
+    }
+}
+
+#[test]
 fn repeated_premise_is_checked_against_the_original_source() {
     let (text, bytes, second) = two_meet_rows();
     assert_eq!(verify_strict(GENESIS, text.as_bytes(), &bytes), Ok(2));

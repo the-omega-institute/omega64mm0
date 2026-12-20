@@ -209,6 +209,7 @@ fn push_label<'a>(labels: &mut Vec<Cursor<'a>>, name: &'a [u8]) {
 /// is the number of conditional theorems, not the number of program rows.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures r.is_ok() ==> genesis@==GENESIS@ && checked(target@,mmb@,r.unwrap())
+        && file::isolated(mmb@)
         && r.unwrap()>0 && target.len()<=16777216 && 48<=mmb.len()<=33554432
         && 126+r.unwrap()<=file::proof_commands(mmb@)
         && file::proof_commands(mmb@)+2*126+65*r.unwrap()<=64*mmb.len()

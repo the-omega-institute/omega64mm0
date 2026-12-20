@@ -31,6 +31,24 @@ pub open spec fn fresh(s: State) -> bool {
     s.arena@.len()==0 && s.stack@.len()==0 && s.heap@.len()==0 && s.hyp.is_none()
 }
 
+// A canonical Ref reads a declaration-local index. The first command
+// of a theorem has no such index, even when its allocation is reused.
+pub open spec fn stale_ref(b:Seq<u8>,entries:nat)->bool {
+    &&& crate::reader::canonical(b)
+    &&& b[0]%64==0x12
+    &&& crate::reader::operand(b)>=entries
+}
+
+// On a stale reference the dispatch guard wins if there is no fuel.
+// A reference command costs one step regardless of its encoded width.
+pub open spec fn ref_failure<T>(r:Result<T,&'static str>,before:usize,after:usize)->bool {
+    if before==0 {
+        r==Err::<T,&'static str>(LIMIT) && after==0
+    } else {
+        r==Err::<T,&'static str>("MMB stale reference") && after+1==before
+    }
+}
+
 pub open spec fn slots(s: State) -> nat {
     s.arena@.len() + s.stack@.len() + s.heap@.len()
 }
@@ -137,6 +155,7 @@ pub open spec fn applied(s: State, t: State, term: usize, prior: usize, save: bo
 impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures r.is_err() ==> *final(self)==*old(self),
+            fresh(*old(self)) && thm ==> r.is_ok() && fresh(*final(self)),
             r.is_ok() ==> slots(*final(self))<=128 && bounded_args(*final(self))
                 && retained(*final(self))==0,
             r.is_ok() ==> fresh(*old(self)) &&
@@ -261,6 +280,9 @@ impl State {
                 && retained(*final(self))<=tags(input.0@),
             r.is_ok() ==> slots(*final(self))<=CAP,
             r.is_err() ==> final(projections)@==old(projections)@,
+            fresh(*old(self)) && thm && params.len()==0 && defs.len()==old(projections).len()
+                && stale_ref(input.0@,0) ==>
+                fresh(*final(self)) && ref_failure(r,*old(fuel),*final(fuel)),
             r.is_ok() ==> *final(fuel) + 2
                 + reduction_cost(*final(self),old(projections)@,thm,r.unwrap().0) <= *old(fuel),
             r.is_ok() ==> *final(fuel) + (if thm {66int} else {3int}) <= *old(fuel),
@@ -375,6 +397,7 @@ pub open spec fn paid(b:Seq<u8>,thm:bool,defs:Seq<Cursor>,z:State,e:usize,spent:
 proof fn proof_tags(s:State,b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,spent:int)
     requires executes(s,b,thm,d,z,e,spent),
     ensures 1<=crate::unify::commands(b,b.len() as int)<=spent,
+        local_refs(b,s.heap@.len()),
     decreases b.len(),
 {
     let n=1+crate::reader::width(b[0]);
@@ -385,6 +408,7 @@ proof fn proof_tags(s:State,b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,spe
         let t=choose |t:State| #[trigger] transition(s,t,b,tail,thm,d,None)
             && executes(t,tail,thm,d,z,e,spent-price(s,b,d));
         proof_tags(t,tail,thm,d,z,e,spent-price(s,b,d));
+        reference_step(s,t,b,tail,thm,d);
         if b[0]%64==0x1b && s.stack@.len()>=2 {
             if let Need(x,_)=s.stack@.drop_last().last() {
                 let u=d[s.arena@[x as int].id as int].0@;
@@ -398,10 +422,41 @@ proof fn proof_tags(s:State,b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,spe
 pub(crate) proof fn paid_tags(b:Seq<u8>,thm:bool,d:Seq<Cursor>,z:State,e:usize,spent:int)
     requires paid(b,thm,d,z,e,spent),
     ensures 1<=crate::unify::commands(b,b.len() as int)<=spent,
+        local_refs(b,if thm {0nat} else {arity(d.len() as usize) as nat}),
 {
     let s=choose |s:State| initial(s,if thm {0int} else {arity(d.len() as usize)})
         && #[trigger] executes(s,b,thm,d,z,e,spent);
     proof_tags(s,b,thm,d,z,e,spent);
+}
+
+// Count the references available immediately before each command.
+// SaveTerm, Hyp, ConvSave and Save are the only writers.
+pub open spec fn local_refs(b:Seq<u8>,entries:nat)->bool
+    decreases b.len(),
+{
+    if !crate::reader::canonical(b) {false} else {
+        let op=b[0]%64;
+        let tail=b.skip(1+crate::reader::width(b[0]));
+        let saves=op==0x11 || op==0x16 || op==0x1e || op==0x1f;
+        &&& !stale_ref(b,entries)
+        &&& if op==0 {tail.len()==0}
+            else {local_refs(tail,if saves {entries+1} else {entries})}
+    }
+}
+
+proof fn reference_step(s:State,t:State,b:Seq<u8>,tail:Seq<u8>,thm:bool,d:Seq<Cursor>)
+    requires transition(s,t,b,tail,thm,d,None),local_refs(tail,t.heap@.len()),
+    ensures local_refs(b,s.heap@.len()),
+{
+    let op=(b[0]%64) as usize;
+    let n=crate::reader::operand(b) as usize;
+    if op==0x10 || op==0x11 {
+        assert(applied(s,t,n,d.len() as usize,op==0x11));
+    } else {
+        assert(changed(s,t,op,n,thm,d));
+        if op==0x12 {assert(crate::reader::operand(b)==n);}
+    }
+    assert(t.heap@.len()==s.heap@.len()+if op==0x11 || op==0x16 || op==0x1e || op==0x1f {1int} else {0int});
 }
 
 // Includes arguments never chosen by a projection.
@@ -495,6 +550,8 @@ proof fn prepend(s:State,next:State,b:Seq<u8>,rest:Seq<u8>,thm:bool,defs:Seq<Cur
 impl State {
     #[cfg_attr(verus_keep_ghost, verus_spec(r =>
         ensures *final(fuel)<=*old(fuel),
+            fresh(*old(self)) && thm && stale_ref(input.0@,0) ==>
+                fresh(*final(self)) && ref_failure(r,*old(fuel),*final(fuel)),
             r.is_ok() ==> fresh(*old(self)) && *final(fuel)<*old(fuel)
                 && checked(input.0@,thm,defs@,*final(self),r.unwrap())
                 && paid(input.0@,thm,defs@,*final(self),r.unwrap(),*old(fuel)-*final(fuel))
@@ -521,6 +578,8 @@ impl State {
         let mut p = input;
         #[cfg_attr(verus_keep_ghost, verus_spec(
             invariant *fuel<=*old(fuel), fresh(*old(self)),
+                thm && stale_ref(input.0@,0) ==> p.0@==input.0@ && fresh(*self)
+                    && *fuel==*old(fuel),
                 slots(*self)<=CAP+63, bounded_args(*self),
                 retained(*self)+*fuel<=*old(fuel),
                 retained(*self)+p.0@.len()<=input.0@.len(),
@@ -594,6 +653,13 @@ impl State {
             r.is_ok() ==> tags(old(p).0@)==1+tags(final(p).0@),
             retained(*final(self))+final(p).0@.len()<=retained(*old(self))+old(p).0@.len(),
             r.is_err() ==> retained(*final(self))<=retained(*old(self)),
+            *old(fuel)==0 || slots(*old(self))>CAP ==>
+                r==Err::<Option<usize>,&'static str>(LIMIT) && *final(self)==*old(self)
+                && *final(fuel)==*old(fuel) && *final(p)==*old(p),
+            *old(fuel)>0 && slots(*old(self))<=CAP && stale_ref(old(p).0@,old(self).heap@.len()) ==>
+                r==Err::<Option<usize>,&'static str>("MMB stale reference") && *final(self)==*old(self)
+                && *final(fuel)+1==*old(fuel)
+                && final(p).0@==old(p).0@.skip(1+crate::reader::width(old(p).0@[0])),
             bounded_args(*old(self)) ==> bounded_args(*final(self)),
             r.is_ok() && r.unwrap().is_some() ==> slots(*final(self))<=CAP,
             r.is_ok() ==> *final(fuel)+price(*old(self),old(p).0@,defs@)==*old(fuel),
@@ -811,6 +877,9 @@ impl State {
         ensures *final(fuel)<=*old(fuel),
             slots(*final(self))<=slots(*old(self))+63,
             expr_count(final(self).stack@)<=expr_count(old(self).stack@)+(if r.is_ok() {1int} else {0int}),
+            op==0x12 && n>=old(self).heap@.len() ==>
+                r==Err::<(),&'static str>("MMB stale reference")
+                && *final(self)==*old(self) && *final(fuel)==*old(fuel),
             final(self).arena@==old(self).arena@,
             r.is_ok() ==> *final(fuel)+extra(*old(self),op,defs@)==*old(fuel),
             r.is_ok() ==> changed(*old(self),*final(self),op,n,thm,defs@),
