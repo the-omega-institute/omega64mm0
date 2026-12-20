@@ -602,6 +602,57 @@ pub closed spec fn recorded(b:Seq<u8>,target:Expected,c:Seq<usize>)->bool {
         && #[trigger] charges(s,0,nt,(nt+nh) as usize,c)
 }
 
+// Replay the same rows, using their recorded costs as the fuel split.
+// A charge vector alone is not evidence: the directory, proof stream,
+// definition environment and target must all match the original scan.
+proof fn replay_charges(s:Scan,i:usize,nt:usize,total:usize,c:Seq<usize>)
+    requires charges(s,i,nt,total,c),i<=total,total_cost(c)<=usize::MAX,
+    ensures checks(s,i,nt,total,total_cost(c) as usize),c.len()==total-i,
+    decreases total-i,
+{
+    hide(row);
+    if i<total {
+        let (t,n,u,used)=choose |t:Scan,n:usize,u:Block,used:usize|
+            #[trigger] row(s,t,i,nt,total,n,u,used,c[0] as int)
+            && charges(t,(i+1) as usize,nt,total,c.skip(1));
+        let tail=total_cost(c.skip(1)) as usize;
+        let charge=total_cost(c) as usize;
+        assert(charge==c[0]+tail);
+        replay_charges(t,(i+1) as usize,nt,total,c.skip(1));
+        assert(remainder(t,(i+1) as usize,nt,total,tail,0));
+        link(s,t,i,nt,total,n,u,used,charge,tail);
+        assert(remainder(s,i,nt,total,charge,0));
+    }
+}
+
+// The reverse direction of account concerns the file judgment. It
+// assumes no prior success, but requires a complete ordered derivation.
+pub proof fn settle_recorded(b:Seq<u8>,target:Expected,c:Seq<usize>)
+    requires recorded(b,target,c),total_cost(c)<=64*b.len(),
+    ensures accepted(b,target),settled(b,target,(64*b.len()-total_cost(c)) as usize),
+        debit(c,64*b.len())==Some((64*b.len()-total_cost(c)) as nat),
+        debit(c,total_cost(c))==Some(0nat),
+        total_cost(c)>0 ==> debit(c,(total_cost(c)-1) as nat).is_none(),
+        c.len()==target.names@.len()+target.rows@.len(),
+{
+    let nt=target.names@.len() as usize;
+    let nh=target.rows@.len() as usize;
+    let total=(nt+nh) as usize;
+    let s=choose |s:Scan| s.target==target && layout(b,nt,nh,s.file)
+        && s.defs@.len()==0 && s.proj@.len()==0
+        && #[trigger] charges(s,0,nt,total,c);
+    let left=(64*b.len()-total_cost(c)) as usize;
+    assert(64*b.len()<=usize::MAX);
+    assert(target.names.len()==nt && target.rows.len()==nh);
+    replay_charges(s,0,nt,total,c);
+    start_scan(b,target,s,nt,nh,total);
+    assert(remainder(s,0,nt,total,(64*b.len()) as usize,left));
+    assert(settled(b,target,left));
+    threshold(c,64*b.len());
+    threshold(c,total_cost(c));
+    if total_cost(c)>0 {threshold(c,(total_cost(c)-1) as nat);}
+}
+
 proof fn charge_stream(s:Scan,i:usize,nt:usize,total:usize,charge:usize)
     requires checks(s,i,nt,total,charge), 3<=nt<=total, i<=total,
     ensures proof_bytes(s).len()>=5,
@@ -653,6 +704,26 @@ pub proof fn account(b:Seq<u8>,target:Expected,left:usize)
         && c.len()==nt+nh && total_cost(c)==charge;
     assert(recorded(b,target,c));
     threshold(c,64*b.len());
+}
+
+// The file judgment holds exactly when a full replay has enough fuel.
+// The witness must satisfy recorded, including the end of every section.
+pub proof fn budget_exact(b:Seq<u8>,target:Expected)
+    ensures accepted(b,target) <==> exists |c:Seq<usize>| #[trigger] recorded(b,target,c)
+        && debit(c,64*b.len()).is_some(),
+{
+    if accepted(b,target) {
+        let left=choose |left:usize| #[trigger] settled(b,target,left);
+        account(b,target,left);
+        let c=choose |c:Seq<usize>| #[trigger] recorded(b,target,c)
+            && c.len()==target.names@.len()+target.rows@.len()
+            && total_cost(c)+left==64*b.len() && debit(c,64*b.len())==Some(left as nat);
+        assert(debit(c,64*b.len()).is_some());
+    } else if exists |c:Seq<usize>| #[trigger] recorded(b,target,c) && debit(c,64*b.len()).is_some() {
+        let c=choose |c:Seq<usize>| #[trigger] recorded(b,target,c) && debit(c,64*b.len()).is_some();
+        threshold(c,64*b.len());
+        settle_recorded(b,target,c);
+    }
 }
 
 proof fn expand_theorems(s:Scan,i:usize,nt:usize,total:usize,d:Seq<Definition>,fuel:usize)
