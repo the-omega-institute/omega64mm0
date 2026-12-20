@@ -727,31 +727,40 @@ pub proof fn fixed_definitions(t:Expected,m:Seq<u8>,d:Seq<Definition>)
         && crate::reference::spelling(u);
     same_tables(t,u);
     tables_from_text(t,d);
-    crate::text::names_clean(t);
-    crate::conversion::formal_marker();
     assert forall |id:int| 3<=id<129 implies
         #[trigger] head(d,id)==Some(expected_slot(id) as usize)
         && 0<=expected_slot(id)<d[id-3].vars by {
-        assert(crate::file::definition_at(t,d,id-3));
-        let b=d[id-3];
-        let v=expected_slot(id);
-        if id<5 {
-            assert(selector(b,id-3));
-            assert(expand(d.take(id-3),b.arena,2,id-3)==Some(v as usize));
-        } else if id<17 {
-            crate::reference::selected_logic(t,id);
-            read_table(t,d,id,v);
-            bit_head(d,id,v);
-        } else if id<89 {
-            routing_head(t,d,id);
-        } else if id<113 {
-            let k=(id-89)%8;
-            assert(column_defs(d,k,id<105));
-            assert(bit_table(b,v));
-            bit_head(d,id,v);
-        } else {
-            table_entry(d,(id-113)%8,id>=121);
-        }
+        fixed_slot(t,d,id);
+    }
+}
+
+proof fn fixed_slot(t:Expected,d:Seq<Definition>,id:int)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::text::source(t),crate::text::canonical_text(t),complete_library(t,d),
+        tables(d),3<=id<129,
+    ensures head(d,id)==Some(expected_slot(id) as usize),0<=expected_slot(id)<d[id-3].vars,
+{
+    crate::text::names_clean(t);
+    crate::conversion::formal_marker();
+    assert(crate::file::definition_at(t,d,id-3));
+    let b=d[id-3];
+    let v=expected_slot(id);
+    if id<5 {
+        assert(selector(b,id-3));
+        assert(expand(d.take(id-3),b.arena,2,id-3)==Some(v as usize));
+    } else if id<17 {
+        crate::reference::selected_logic(t,id);
+        read_table(t,d,id,v);
+        bit_head(d,id,v);
+    } else if id<89 {
+        routing_head(t,d,id);
+    } else if id<113 {
+        let k=(id-89)%8;
+        assert(column_defs(d,k,id<105));
+        assert(bit_table(b,v));
+        bit_head(d,id,v);
+    } else {
+        table_entry(d,(id-113)%8,id>=121);
     }
 }
 

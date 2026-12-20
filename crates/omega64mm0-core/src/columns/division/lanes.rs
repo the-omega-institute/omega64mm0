@@ -708,6 +708,28 @@ spec fn base(d:Seq<Definition>,x:u64,y:u64,z:u64)->Seq<Word> {
     Seq::new(26,|j:int|guard_word(d,x,y,z,j))
 }
 
+proof fn guard_lane(t:Expected,d:Seq<Definition>,p:Path,i:int)
+    requires fixed_library(t,d),p==build(p.x,p.y,p.z,p.hit),0<=i<6,
+    ensures ({
+        let w=base(d,p.x,p.y,p.z);
+        let k=2+4*i;
+        let v=w[5+4*i];
+        &&& w[k]==p.words[k] && w[k+1]==p.words[k+1]
+        &&& w[k+2]==p.words[k+2] && v==p.words[k+3]
+        &&& format_ok(p,i)==(w[k].flags[64]==1 && w[k+1].flags[64]==1 && w[k+2].flags[64]==1)
+        &&& v.flags[64]==if enough(p,i) {0int} else {1int}
+        &&& enough(p,i) ==> v.value==lane(p.x,i)-lane(p.z,i)
+    }),
+{
+    let a=lane(p.x,i) as u64;
+    let b=lane(p.y,i) as u64;
+    let c=lane(p.z,i) as u64;
+    column_value(t,d,a,512,true);
+    column_value(t,d,b,512,true);
+    column_value(t,d,c,512,true);
+    column_value(t,d,a,c,true);
+}
+
 proof fn first_words(t:Expected,d:Seq<Definition>,p:Path)
     requires fixed_library(t,d),p==build(p.x,p.y,p.z,p.hit),
     ensures ({
@@ -736,13 +758,7 @@ proof fn first_words(t:Expected,d:Seq<Definition>,p:Path)
         &&& v.flags[64]==if enough(p,i) {0int} else {1int}
         &&& enough(p,i) ==> v.value==lane(p.x,i)-lane(p.z,i)
     }) by {
-        let a=lane(p.x,i) as u64;
-        let b=lane(p.y,i) as u64;
-        let c=lane(p.z,i) as u64;
-        column_value(t,d,a,512,true);
-        column_value(t,d,b,512,true);
-        column_value(t,d,c,512,true);
-        column_value(t,d,a,c,true);
+        guard_lane(t,d,p,i);
     }
     assert forall |j:int| 0<=j<26 implies #[trigger] w[j]==p.words[j] by {
         if j>=2 {
