@@ -107,6 +107,81 @@ proof fn restore_all(w:Run,i:int)
     }
 }
 
+// Read an incoming borrow without access to any proposed flags.
+pub open spec fn trial_column(n:u64,y:u64,j:u64)->u64 {
+    let bit=1u64 << j;
+    let low=bit.wrapping_sub(1);
+    8u64 | (if n & bit!=0 {4u64} else {0u64})
+        | (if y & bit!=0 {2u64} else {0u64})
+        | (if (n & low)<(y & low) {1u64} else {0u64})
+}
+
+proof fn trial_digit(x:u64,j:u64)
+    requires j<64,
+    ensures high(x as int,j as int)==x>>j,
+        (digit(x as int,j as int)==1)==(x & (1u64<<j)!=0),
+    decreases j,
+{
+    if j>0 {
+        let k=(j-1) as u64;
+        trial_digit(x,k);
+        assert((x>>k)/2u64==x>>j) by(bit_vector) requires j<64,j>0,k==j-1;
+    } else {
+        assert(x>>j==x) by(bit_vector) requires j==0;
+    }
+    assert(((x>>j)%2u64==1)==(x & (1u64<<j)!=0)) by(bit_vector);
+}
+
+proof fn trial_borrow(t:Word,j:u64)
+    requires j<64,links(t),t.sub,valid_word(t),
+    ensures ({
+        let low=(1u64<<j).wrapping_sub(1);
+        (t.flags[j as int]==1)==((t.left & low)<(t.right & low))
+    }),
+    decreases j,
+{
+    let x=t.left;
+    let y=t.right;
+    let low=(1u64<<j).wrapping_sub(1);
+    if j>0 {
+        let k=(j-1) as u64;
+        let bit=1u64<<k;
+        let prev=bit.wrapping_sub(1);
+        trial_borrow(t,k);
+        trial_digit(x,k);
+        trial_digit(y,k);
+        assert(equation(t,k as int));
+        assert(0<=t.flags[k as int]<2 && 0<=t.flags[j as int]<2);
+        assert(((x&low)<(y&low))==(
+            ((x&bit)==0 && (y&bit)!=0) ||
+            ((x&bit)==(y&bit) && (x&prev)<(y&prev))
+        )) by(bit_vector) requires j>0,j<64,k==j-1,bit==1u64<<k,
+            low==(1u64<<j).wrapping_sub(1),prev==bit.wrapping_sub(1);
+        assert((x&bit)==(y&bit) <==> ((x&bit)!=0)==((y&bit)!=0))
+            by(bit_vector) requires bit==1u64<<k;
+    } else {
+        assert(low==0 && x&low==0 && y&low==0)
+            by(bit_vector) requires j==0,low==(1u64<<j).wrapping_sub(1);
+    }
+}
+
+proof fn trial_slot(t:Word,j:u64)
+    requires j<64,links(t),t.sub,valid_word(t),
+    ensures index(t,j as int)==trial_column(t.left,t.right,j),
+{
+    trial_digit(t.left,j);
+    trial_digit(t.right,j);
+    trial_borrow(t,j);
+    let a=digit(t.left as int,j as int) as u64;
+    let b=digit(t.right as int,j as int) as u64;
+    assert(0<=t.flags[j as int]<2);
+    let c=t.flags[j as int] as u64;
+    let slot=trial_column(t.left,t.right,j);
+    assert(slot==8+4*a+2*b+c) by(bit_vector)
+        requires a<=1,b<=1,c<=1,slot==(8u64 | (if a==1 {4u64} else {0u64})
+          | (if b==1 {2u64} else {0u64}) | (if c==1 {1u64} else {0u64}));
+}
+
 // A proper prefix fits in 63 bits. When doubling y would overflow,
 // using MAX as the modulus on these shorter prefixes is exact.
 pub open spec fn trial(w:Run,i:int)->bool {
@@ -114,7 +189,9 @@ pub open spec fn trial(w:Run,i:int)->bool {
     let d=w.y as int;
     let t=w.sub[i];
     &&& step(w,i) && valid_word(t) && result(t)
+    &&& forall |j:u64| j<64 ==> #[trigger] index(t,j as int)==trial_column(t.left,w.y,j)
     &&& t.left==p%(2*d) && w.r[i]==p%d
+    &&& t.left==((w.n>>(i as u64)) as int)%(2*d)
     &&& t.left<=p && t.left<2*d
     &&& i>0 && d>=9223372036854775808 ==> t.left==p%18446744073709551615int
 }
@@ -130,7 +207,12 @@ proof fn prefix_trials(w:Run)
 {
     assert forall |i:int| 0<=i<64 implies #[trigger] trial(w,i) by {
         assert(step(w,i));
+        trial_digit(w.n,i as u64);
         exact_word(w.sub[i]);
+        assert forall |j:u64| j<64 implies
+            #[trigger] index(w.sub[i],j as int)==trial_column(w.sub[i].left,w.y,j) by {
+            trial_slot(w.sub[i],j);
+        }
         restore_all(w,i+1);
         restore(w,i);
         let p=high(w.n as int,i);
@@ -403,6 +485,31 @@ pub struct Request {
 
 pub open spec fn visits(t:Word,j:int)->bool {
     exists |i:int| 0<=i<64 && #[trigger] index(t,i)==j
+}
+
+// A trial slot is present precisely when some shifted prefix and column
+// select it. Guards and the initial/final adjustments are separate visits.
+pub proof fn trial_visits(w:Run,slot:u64)
+    requires trials(w),8<=slot<16,
+    ensures (exists |i:int| 0<=i<64 && visits(#[trigger] w.sub[i],slot as int))
+        <==> (exists |k:u64,j:u64| k<64 && j<64 &&
+            #[trigger] trial_column((((w.n>>k) as int)%(2*w.y)) as u64,w.y,j)==slot),
+{
+    if exists |i:int| 0<=i<64 && visits(#[trigger] w.sub[i],slot as int) {
+        let i=choose |i:int| 0<=i<64 && visits(#[trigger] w.sub[i],slot as int);
+        let t=w.sub[i];
+        let j=choose |j:int| 0<=j<64 && #[trigger] index(t,j)==slot;
+        assert(trial(w,i));
+        assert(trial_column((((w.n>>(i as u64)) as int)%(2*w.y)) as u64,w.y,j as u64)==slot);
+    }
+    if exists |k:u64,j:u64| k<64 && j<64 &&
+        #[trigger] trial_column((((w.n>>k) as int)%(2*w.y)) as u64,w.y,j)==slot {
+        let (k,j)=choose |k:u64,j:u64| k<64 && j<64 &&
+            #[trigger] trial_column((((w.n>>k) as int)%(2*w.y)) as u64,w.y,j)==slot;
+        assert(trial(w,k as int));
+        assert(index(w.sub[k as int],j as int)==slot);
+        assert(visits(w.sub[k as int],slot as int));
+    }
 }
 
 pub open spec fn visits_guard(x:u64,g:Seq<int>,j:int)->bool {
