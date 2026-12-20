@@ -297,4 +297,224 @@ pub proof fn lost_bits(t:Expected,d:Seq<Definition>,op:u64,x:u64,u:u64,y:u64)
     }
 }
 
+// Axis j marks the 32 addresses whose j-th bit is set.
+pub open spec fn axis(j:u64)->u64 {
+    if j==0 {12297829382473034410u64} else if j==1 {14757395258967641292u64}
+    else if j==2 {17361641481138401520u64} else if j==3 {18374966859414961920u64}
+    else if j==4 {18446462603027742720u64} else {18446744069414584320u64}
+}
+
+pub open spec fn clause(x:u64,y:u64,j:u64)->u64 {
+    if (x>>j)&1==0 {u64::MAX} else if (y>>j)&1==0 {!axis(j)} else {axis(j)}
+}
+
+pub open spec fn plane_half(x:u64,y:u64,upper:bool)->u64 {
+    if upper {clause(x,y,3)&clause(x,y,4)&clause(x,y,5)}
+    else {clause(x,y,0)&clause(x,y,1)&clause(x,y,2)}
+}
+
+pub open spec fn separated(upper:bool)->u64 {
+    if upper {!((axis(3)&axis(4))|(axis(4)&axis(5)))}
+    else {!((axis(0)&axis(1))|(axis(1)&axis(2))|(axis(2)&axis(3)))}
+}
+
+pub proof fn axis_bit(i:u64,j:u64)
+    requires i<64,j<6,
+    ensures (axis(j)>>i)&1==(i>>j)&1,
+{
+    let a=axis(j);
+    assert((a>>i)&1==(i>>j)&1) by(bit_vector)
+        requires i<64,j<6,a==if j==0 {12297829382473034410u64}
+            else if j==1 {14757395258967641292u64} else if j==2 {17361641481138401520u64}
+            else if j==3 {18374966859414961920u64} else if j==4 {18446462603027742720u64}
+            else {18446744069414584320u64};
+}
+
+proof fn required_bit(x:u64,y:u64,i:u64,j:u64)
+    requires x<64,y<64,y&(!x)==0,i<64,j<6,
+    ensures ((clause(x,y,j)>>i)&1)==1 <==> (((i&x)^y)>>j)&1==0,
+{
+    axis_bit(i,j);
+    let w=clause(x,y,j);
+    let a=axis(j);
+    assert(((w>>i)&1)==1 <==> (((i&x)^y)>>j)&1==0) by(bit_vector)
+        requires x<64,y<64,y&(!x)==0,i<64,j<6,(a>>i)&1==(i>>j)&1,
+            w==if (x>>j)&1==0 {u64::MAX} else if (y>>j)&1==0 {!a} else {a};
+}
+
+pub proof fn plane_at(x:u64,y:u64,i:u64)
+    requires x<64,y<64,y&(!x)==0,i<64,
+    ensures (((plane_half(x,y,false)&plane_half(x,y,true))>>i)&1)==1 <==> i&x==y,
+{
+    required_bit(x,y,i,0); required_bit(x,y,i,1); required_bit(x,y,i,2);
+    required_bit(x,y,i,3); required_bit(x,y,i,4); required_bit(x,y,i,5);
+    let a=clause(x,y,0); let b=clause(x,y,1); let c=clause(x,y,2);
+    let d=clause(x,y,3); let e=clause(x,y,4); let f=clause(x,y,5);
+    let z=(i&x)^y;
+    assert((((a&b&c)&(d&e&f))>>i)&1==1 <==> i&x==y) by(bit_vector)
+        requires i<64,x<64,y<64,z==(i&x)^y,
+            ((a>>i)&1==1 <==> (z>>0u64)&1==0),((b>>i)&1==1 <==> (z>>1u64)&1==0),
+            ((c>>i)&1==1 <==> (z>>2u64)&1==0),((d>>i)&1==1 <==> (z>>3u64)&1==0),
+            ((e>>i)&1==1 <==> (z>>4u64)&1==0),((f>>i)&1==1 <==> (z>>5u64)&1==0);
+}
+
+pub proof fn no11_at(i:u64)
+    requires i<64,
+    ensures (((separated(false)&separated(true))>>i)&1)==1 <==> i&(i>>1)==0,
+{
+    axis_bit(i,0); axis_bit(i,1); axis_bit(i,2);
+    axis_bit(i,3); axis_bit(i,4); axis_bit(i,5);
+    let a=axis(0); let b=axis(1); let c=axis(2);
+    let d=axis(3); let e=axis(4); let f=axis(5);
+    let m=separated(false)&separated(true);
+    assert((m>>i)&1==1 <==> i&(i>>1)==0) by(bit_vector)
+        requires i<64,m==(!((a&b)|(b&c)|(c&d)))&(!((d&e)|(e&f))),
+            (a>>i)&1==(i>>0u64)&1,(b>>i)&1==(i>>1u64)&1,(c>>i)&1==(i>>2u64)&1,
+            (d>>i)&1==(i>>3u64)&1,(e>>i)&1==(i>>4u64)&1,(f>>i)&1==(i>>5u64)&1;
+}
+
+pub open spec fn endpoint(x:u64,y:u64)->u64 {
+    (x|(x<<3))^(y<<3)
+}
+
+pub open spec fn swap(x:u64)->u64 {x^(x>>3)}
+
+pub proof fn endpoints(x:u64,y:u64)
+    requires x<8,y<8,
+    ensures endpoint(x,y)<64,endpoint(x,y)==8*(x^y)+x,
+        endpoint(x,y)%8==x,(endpoint(x,y)%8)^(endpoint(x,y)/8)==y,
+        swap(endpoint(x,y))==endpoint(y,x),
+{
+    let r=endpoint(x,y);
+    assert(r<64 && r==8*(x^y)+x && r%8==x && (r%8)^(r/8)==y &&
+        r^(r>>3)==(y|(y<<3))^(x<<3)) by(bit_vector)
+        requires x<8,y<8,r==(x|(x<<3))^(y<<3);
+}
+
+pub proof fn unpack(x:u64)
+    requires x<64,
+    ensures endpoint(x%8,(x%8)^(x/8))==x,swap(x)<64,
+        swap(x)==x^(x/8),swap(swap(x))==x,
+{
+    let a=x%8;
+    let b=a^(x/8);
+    assert(b<8 && (a|(a<<3))^(b<<3)==x && x^(x>>3)<64 &&
+        x^(x>>3)==x^(x/8) && (x^(x>>3))^((x^(x>>3))>>3)==x)
+        by(bit_vector) requires x<64,a==x%8,b==a^(x/8);
+}
+
+pub open spec fn zoom_body(x:u64)->u64 {
+    (x&17293822569102704640)|((x&18014398509481983)<<6)
+}
+
+pub open spec fn zoom(x:u64,y:u64)->u64 {
+    zoom_body(x)^(9223372036854775808u64|y)
+}
+
+pub proof fn zoom_layout(x:u64,y:u64,i:u64)
+    requires y<64,i<9,
+    ensures zoom(x,y)&63==y,
+        zoom(x,y)>>60==(x>>60)^8,
+        (zoom(x,y)>>((6*i+6) as u64))&63==(x>>((6*i) as u64))&63,
+        zoom(x,y)==((x^0x8000000000000000u64)&0xf000000000000000u64)
+            |(((x<<6)|y)&0x0fffffffffffffffu64),
+{
+    let z=zoom(x,y);
+    let j=(6*i) as u64;
+    let k=(6*i+6) as u64;
+    assert(z&63==y && z>>60==(x>>60)^8 &&
+        (z>>k)&63==(x>>j)&63 &&
+        z==((x^0x8000000000000000u64)&0xf000000000000000u64)|(((x<<6)|y)&0x0fffffffffffffffu64))
+        by(bit_vector) requires i<9,y<64,j==6*i,k==6*i+6,
+            z==((x&17293822569102704640)|((x&18014398509481983)<<6))^(9223372036854775808u64|y);
+}
+
+pub proof fn zoom_loss(x:u64,y:u64,u:u64,v:u64)
+    requires y<64,v<64,
+    ensures zoom(x,y)==zoom(u,v) <==> y==v && (x^u)&(!(63u64<<54))==0,
+{
+    let a=zoom(x,y);
+    let b=zoom(u,v);
+    assert(a==b <==> y==v && (x^u)&(!(63u64<<54))==0) by(bit_vector)
+        requires y<64,v<64,
+            a==((x&17293822569102704640)|((x&18014398509481983)<<6))^(9223372036854775808u64|y),
+            b==((u&17293822569102704640)|((u&18014398509481983)<<6))^(9223372036854775808u64|v);
+}
+
+// Five address operations use two three-bit ends or one six-bit slot.
+// Preserve raw reference bits separately from the resolved arguments.
+pub open spec fn address_domain(op:u64,refs:u64,x:u64,y:u64,z:u64)->bool {
+    &&& z==0
+    &&& if op==5 {refs<4 && y<64}
+        else if op==15 {refs<4 && x<64 && y<64 && y&(!x)==0}
+        else if op==16 {refs<4 && x<8 && y<8}
+        else if op==18 {refs<2 && x<64 && y==0}
+        else {op==19 && refs==0 && x==0 && y==0}
+}
+
+pub open spec fn address_inputs(op:u64,x:u64,y:u64)->(int,u64,u64) {
+    if op==5 {(13int,zoom_body(x),9223372036854775808u64|y)}
+    else if op==15 {(5int,plane_half(x,y,false),plane_half(x,y,true))}
+    else if op==16 {(13int,x|(x<<3),y<<3)}
+    else if op==18 {(13int,x,x>>3)}
+    else {(5int,separated(false),separated(true))}
+}
+
+pub open spec fn address_pair(t:Expected,row:int,op:u64,refs:u64,x:u64,y:u64,z:u64,v:u64)->bool {
+    let (base,a,b)=address_inputs(op,x,y);
+    &&& address_domain(op,refs,x,y,z)
+    &&& logic_pair(t,row,base,a,b,v)
+}
+
+pub proof fn reject_address(t:Expected,row:int,op:u64,refs:u64,x:u64,y:u64,z:u64)
+    requires refs>=4 || z!=0 || (op==5 && y>=64) ||
+        (op==15 && (x>=64 || y>=64 || x&y!=y)) ||
+        (op==16 && (x>=8 || y>=8)) || (op==18 && (refs&2!=0 || x>=64 || y!=0)) ||
+        (op==19 && (refs!=0 || x!=0 || y!=0)),
+    ensures forall |v:u64| !#[trigger] address_pair(t,row,op,refs,x,y,z,v),
+{
+    assert(x&y==y <==> y&(!x)==0) by(bit_vector);
+    assert(refs<2 ==> refs&2==0) by(bit_vector);
+}
+
+pub proof fn address(t:Expected,m:Seq<u8>,row:int,op:u64,refs:u64,x:u64,y:u64,z:u64)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),address_domain(op,refs,x,y,z),
+    ensures fixed_library(t,d),({
+        let (base,a,b)=address_inputs(op,x,y);
+        let v=logic_pack(d,base,a,b,0) as u64;
+        &&& op==5 ==> v==zoom(x,y)
+        &&& op==16 ==> v==8*(x^y)+x && v<64
+        &&& op==18 ==> v==x^(x/8) && v<64 && swap(v)==x
+        &&& op==15 ==> forall |i:u64| i<64 ==> ((#[trigger] (v>>i))&1==1 <==> i&x==y)
+        &&& op==19 ==> forall |i:u64| i<64 ==> ((#[trigger] (v>>i))&1==1 <==> i&(i>>1)==0)
+        &&& address_pair(t,row,op,refs,x,y,z,v) <==>
+            (exists |u:u64| #[trigger] address_pair(t,row,op,refs,x,y,z,u))
+        &&& forall |u:u64| #[trigger] address_pair(t,row,op,refs,x,y,z,u) ==>
+            u==v && u==division::checked_output(t.source.0@,m,t.rows@.len() as usize,row)
+    }),
+{
+    let (base,a,b)=address_inputs(op,x,y);
+    let d=replay_logic(t,m,row,base,a,b);
+    let v=logic_pack(d,base,a,b,0) as u64;
+    if op==16 {endpoints(x,y);}
+    if op==18 {unpack(x);}
+    if op==15 {
+        assert forall |i:u64| i<64 implies ((#[trigger] (v>>i))&1==1 <==> i&x==y) by {
+            plane_at(x,y,i);
+        }
+    }
+    if op==19 {
+        assert forall |i:u64| i<64 implies ((#[trigger] (v>>i))&1==1 <==> i&(i>>1)==0) by {
+            no11_at(i);
+        }
+    }
+    if address_pair(t,row,op,refs,x,y,z,v) {
+        assert(exists |u:u64| #[trigger] address_pair(t,row,op,refs,x,y,z,u));
+    }
+    d
+}
+
 }
