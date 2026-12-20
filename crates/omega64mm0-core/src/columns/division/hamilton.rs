@@ -369,6 +369,7 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),pair(u,row,s,p,t),
     ensures n==u.rows@.len(),p.k<4,t==p.words[131].value,
+        t==checked_output(target,mmb,n,row),
         p==build(p.x,p.y,p.k,p.conjugate),s==construct::word_table(p.words),
         bodies(u,row,p.x,p.y,p.k,p.conjugate),
         t as i64 as int==component(p),t==component(p)%18446744073709551616int,
@@ -389,4 +390,157 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
     close_witness(v,d,u,2*row,last(p),t);
     recover(p,s);
 }
+
+// Expand the requested component independently of the XOR lane routing.
+// Conjugation negates the three left vector components after widening.
+pub open spec fn hamilton(x:u64,y:u64,k:u64,c:bool)->int {
+    let a=lane(x,0);
+    let b=signed(c,lane(x,1));
+    let e=signed(c,lane(x,2));
+    let f=signed(c,lane(x,3));
+    let r=lane(y,0);
+    let s=lane(y,1);
+    let u=lane(y,2);
+    let v=lane(y,3);
+    if k==0 {a*r-b*s-e*u-f*v}
+    else if k==1 {a*s+b*r+e*v-f*u}
+    else if k==2 {a*u-b*v+e*r+f*s}
+    else {a*v+b*u-e*s+f*r}
+}
+
+proof fn factor_sign(a:int,b:int,c:bool)
+    ensures signed(c,a)*b==signed(c,a*b),
+{
+    assert((-a)*b== -(a*b)) by(nonlinear_arith);
+}
+
+proof fn component_signs(p:Path)
+    requires p.k<4,
+    ensures component(p)==hamilton(p.x,p.y,p.k,p.conjugate),
+{
+    let k=p.k;
+    factor_sign(lane(p.x,1),lane(p.y,1u64^k),p.conjugate);
+    factor_sign(lane(p.x,2),lane(p.y,2u64^k),p.conjugate);
+    factor_sign(lane(p.x,3),lane(p.y,3u64^k),p.conjugate);
+    if k==0 {
+        assert(0u64^k==0 && 1u64^k==1 && 2u64^k==2 && 3u64^k==3)
+            by(bit_vector) requires k==0;
+    } else if k==1 {
+        assert(0u64^k==1 && 1u64^k==0 && 2u64^k==3 && 3u64^k==2)
+            by(bit_vector) requires k==1;
+    } else if k==2 {
+        assert(0u64^k==2 && 1u64^k==3 && 2u64^k==0 && 3u64^k==1)
+            by(bit_vector) requires k==2;
+    } else {
+        assert(0u64^k==3 && 1u64^k==2 && 2u64^k==1 && 3u64^k==0)
+            by(bit_vector) requires k==3;
+    }
+}
+
+// Recompute from the declared MM0 column selectors. Only inputs to
+// next are used here, never the value or flags of its canonical word.
+pub open spec fn replay_word_at(d:Seq<Definition>,x:u64,y:u64,k:u64,c:bool,h:int)->Word
+    decreases h,
+{
+    let prev=if h>0 {replay_word_at(d,x,y,k,c,h-1).value} else {0u64};
+    let acc=if h>=33 && h%33==32 {replay_word_at(d,x,y,k,c,h-33).value} else {0u64};
+    let w=next(x,y,k,c,h,prev,acc);
+    construct::replay_word(d,w.left,w.right,w.sub)
+}
+
+proof fn word_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64,k:u64,c:bool,h:int)
+    requires fixed_library(t,d),0<=h<132,k<4,
+    ensures replay_word_at(d,x,y,k,c,h)==word(x,y,k,c,h),
+    decreases h,
+{
+    if h>0 {word_matches(t,d,x,y,k,c,h-1);}
+    if h>=33 && h%33==32 {word_matches(t,d,x,y,k,c,h-33);}
+    let w=word(x,y,k,c,h);
+    construct::replay_columns(t,d,w.left,w.right,w.sub);
+    built(build(x,y,k,c),h);
+}
+
+pub open spec fn replay(d:Seq<Definition>,x:u64,y:u64,k:u64,c:bool)->Path {
+    Path{x,y,k,conjugate:c,words:Seq::new(132,|h:int|replay_word_at(d,x,y,k,c,h))}
+}
+
+pub open spec fn replay_table(d:Seq<Definition>,p:Path)->Seq<int> {
+    Seq::new(20,|j:int|if exists |i:int| 0<=i<p.words.len() && visits(#[trigger] p.words[i],j)
+        {construct::replay_entry(d,j)} else {-1int})
+}
+
+proof fn replay_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64,k:u64,c:bool)
+    requires fixed_library(t,d),k<4,
+    ensures replay(d,x,y,k,c)==build(x,y,k,c),
+        replay_table(d,replay(d,x,y,k,c))==construct::word_table(build(x,y,k,c).words),
+{
+    let p=replay(d,x,y,k,c);
+    let b=build(x,y,k,c);
+    assert forall |i:int| 0<=i<132 implies #[trigger] p.words[i]==b.words[i] by {
+        word_matches(t,d,x,y,k,c,i);
+    }
+    assert(ext_equal(p.words,b.words));
+    let s=replay_table(d,p);
+    let a=construct::word_table(b.words);
+    assert forall |j:int| 0<=j<20 implies #[trigger] s[j]==a[j] by {
+        construct::entry_matches(t,d,j);
+    }
+    assert(ext_equal(s,a));
+}
+
+// The third slot of dot is an unused literal, even when an earlier row
+// would resolve to zero. For spin and mulq it selects a real component.
+pub open spec fn allowed(op:u64,refs:u64,k:u64)->bool {
+    if op==9 {refs<4 && k==0} else {(op==10 || op==33) && refs<8 && k<4}
+}
+
+pub open spec fn original(op:u64,x:u64,y:u64,k:u64)->int {
+    if op==9 {dot(x,y)} else {hamilton(x,y,k,op==10)}
+}
+
+pub proof fn replay_checked(t:Expected,m:Seq<u8>,row:int,op:u64,refs:u64,x:u64,y:u64,k:u64)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),allowed(op,refs,k),
+    ensures fixed_library(t,d),({
+        let p=replay(d,x,y,k,op!=33);
+        let s=replay_table(d,p);
+        let v=p.words[131].value;
+        &&& p==build(x,y,k,op!=33) && wiring(p,s) && shape(s)
+        &&& v as i64 as int==original(op,x,y,k)
+        &&& v==original(op,x,y,k)%18446744073709551616int
+        &&& bodies(t,row,x,y,k,op!=33) <==> pair(t,row,s,p,v)
+        &&& forall |q:Path,a:Seq<int>,u:u64| q.x==x && q.y==y && q.k==k && q.conjugate==(op!=33)
+            && #[trigger] pair(t,row,a,q,u) ==> ({
+                &&& q==p && a==s && u==v
+                &&& u==checked_output(t.source.0@,m,t.rows@.len() as usize,row)
+                &&& -4294967296<=original(op,x,y,k)<=4294967296
+            })
+    }),
+{
+    let d=choose |d:Seq<Definition>| #[trigger] fixed_library(t,d);
+    let c=op!=33;
+    let p=replay(d,x,y,k,c);
+    let s=replay_table(d,p);
+    let v=p.words[131].value;
+    replay_matches(t,d,x,y,k,c);
+    construct_path(x,y,k,c);
+    component_signs(p);
+    assert(component(p)==original(op,x,y,k));
+    characterize(t,m,t.rows@.len() as usize,row,x,y,k,c);
+    if pair(t,row,s,p,v) {
+        from_pair(t.source.0@,m,t.rows@.len() as usize,t,row,s,p,v);
+    }
+    assert forall |q:Path,a:Seq<int>,u:u64| q.x==x && q.y==y && q.k==k && q.conjugate==c
+        && #[trigger] pair(t,row,a,q,u) implies ({
+            &&& q==p && a==s && u==v
+            &&& u==checked_output(t.source.0@,m,t.rows@.len() as usize,row)
+            &&& -4294967296<=original(op,x,y,k)<=4294967296
+        }) by {
+        from_pair(t.source.0@,m,t.rows@.len() as usize,t,row,a,q,u);
+    }
+    d
+}
+
 }

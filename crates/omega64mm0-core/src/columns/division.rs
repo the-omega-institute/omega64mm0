@@ -655,7 +655,7 @@ proof fn same_bits(t:Expected,u:Expected,v:Request,z:u64,k:int)
     }
 }
 
-proof fn read_bit(t:Expected,d:Seq<Definition>,a:Seq<App>,j:usize,rest:Seq<usize>,
+pub(super) proof fn read_bit(t:Expected,d:Seq<Definition>,a:Seq<App>,j:usize,rest:Seq<usize>,
     borrow:bool,k:int,p:int,tail:Seq<u8>)
     requires tables(d),clean_names(t.names@),t.names@.len()>=129,
         formed(a,t.names@.len() as int,0),a.len()<=usize::MAX,

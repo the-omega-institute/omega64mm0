@@ -387,31 +387,6 @@ proof fn same_bits(t:Expected,u:Expected,w:Wiring,z:u64,k:int)
     }
 }
 
-proof fn read_sum(t:Expected,d:Seq<Definition>,a:Seq<App>,j:usize,rest:Seq<usize>,
-    k:int,p:int,tail:Seq<u8>)
-    requires tables(d),clean_names(t.names@),t.names@.len()>=129,
-        formed(a,t.names@.len() as int,0),a.len()<=usize::MAX,
-        0<=k<8,0<=p<2,j<a.len(),rest.len()>0,expand(d,a,0,j as int)==Some(0usize),
-        spells(a,t.names@,0,call_text(t,89+k,logic_args(t,p,tail)),seq![j]+rest),
-    ensures spells(a,t.names@,0,tail,rest),p==sum_wire(k),
-{
-    crate::conversion::formal_marker();
-    read_application(a,t.names@,0,j,rest,89+k,logic_args(t,p,tail));
-    let xs=a[j as int].args@;
-    assert(xs.len()==2);
-    logic_leaves(t,p,a,j,rest,tail);
-    let q=sum_wire(k);
-    assert(column_defs(d,k,false));
-    bit_head(d,89+k,q);
-    let child=xs[q] as int;
-    assert(child<j);
-    assert(expand(d,a,0,j as int)==expand(d,a,0,child));
-    if p!=q {
-        assert(leaf(a,child,1));
-        assert(expand(d,a,0,child)==Some(1usize));
-    }
-}
-
 proof fn diagonal(w:Wiring,s:Seq<int>,k:int)
     requires connected(w,s),shape(s),0<=k<64,
         forall |p:int| 0<=p<16 ==> #[trigger] correct(s,p),
@@ -436,7 +411,7 @@ proof fn witness_scan(t:Expected,d:Seq<Definition>,a:Seq<App>,xs:Seq<usize>,
         forall |p:int| 0<=p<16 ==> #[trigger] correct(s,p),
         forall |p:int| 0<=p<xs.len() ==> #[trigger] xs[p]<a.len() && expand(d,a,0,xs[p] as int)==Some(0usize),
         spells(a,t.names@,0,bits(t,w,z,k),xs+seq![VAR]),
-    ensures high(z as int,k)==high(w.value as int,k),
+    ensures high(z as int,k)==high(w.value as int,k),high(z as int,k)==division::read_output(d,a,xs),
     decreases 64-k,
 {
     if k==64 {
@@ -446,13 +421,14 @@ proof fn witness_scan(t:Expected,d:Seq<Definition>,a:Seq<App>,xs:Seq<usize>,
         let rest=xs.skip(1)+seq![VAR];
         let tail=bits(t,w,z,k+1);
         assert(ext_equal(seq![xs[0]]+rest,xs+seq![VAR]));
-        read_sum(t,d,a,xs[0],rest,summand(w,k),digit(z as int,k),tail);
+        division::read_bit(t,d,a,xs[0],rest,false,summand(w,k),digit(z as int,k),tail);
         diagonal(w,s,k);
         assert forall |p:int| 0<=p<xs.skip(1).len() implies
             #[trigger] xs.skip(1)[p]<a.len() && expand(d,a,0,xs.skip(1)[p] as int)==Some(0usize) by {
             assert(xs.skip(1)[p]==xs[p+1]);
         }
         witness_scan(t,d,a,xs.skip(1),s,w,z,k+1);
+        assert(high(z as int,k)==digit(z as int,k)+2*high(z as int,k+1));
     }
 }
 
@@ -822,14 +798,12 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
         crate::reference::established(crate::GENESIS@),
         crate::text::canonical_text(u),pair(u,row,s,w,z),
     ensures n==u.rows@.len(),z==w.value,z==((w.x as int)*(w.y as int))%18446744073709551616int,
+        z==division::checked_output(target,mmb,n,row),
         active(w,build(w.x,w.y)),s==table(build(w.x,w.y)),bodies(u,row,w.x,w.y),
         s[1]== -1 && s[3]== -1 && s[9]== -1 && s[11]== -1,
 {
     let k=2*row;
-    let t=choose |t:Expected| t.source.0@==target && t.rows@.len()==n
-        && #[trigger] crate::file::accepted(mmb,t) && crate::file::expanded(t)
-        && crate::pairing(t.labels@)==Some(None)
-        && crate::text::fixed(t) && crate::text::unique_names(t.names@) && crate::text::unique_names(t.labels@);
+    let t=division::checked_layout(target,mmb,n);
     crate::file::accepted_source(mmb,t);
     crate::text::checked_layout(t);
     crate::text::same_text(t,u);
@@ -839,7 +813,7 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
         && crate::reference::spelling(v);
     same_tables(t,reference);
     crate::file::inspect_expansion(t);
-    let d=choose |d:Seq<Definition>| #[trigger] complete_library(t,d);
+    let d=division::definitions(t);
     tables_from_text(t,d);
     from_sound(t,d,mmb,u,k+1,s);
     product(s,w);
@@ -854,8 +828,146 @@ pub proof fn from_pair(target:Seq<u8>,mmb:Seq<u8>,n:usize,u:Expected,row:int,s:S
     read_application(a,t.names@,0,e,seq![],2,bits(t,w,z,0));
     assert(ext_equal(xs+seq![VAR]+seq![],xs+seq![VAR]));
     witness_scan(t,d,a,xs,s,w,z,0);
+    division::output_at(target,mmb,n,row);
     recover(w,s);
     witness_text(u,w,build(w.x,w.y),z,0);
+}
+
+// Reconstruct one combined selector from the two actual definition heads.
+// j packs the multiplicand bit, multiplier bit, subtotal bit and carry.
+pub open spec fn selected_add(d:Seq<Definition>,j:int)->int {
+    let bit=division::construct::read_slot(d,5+j/4);
+    division::construct::read_slot(d,113+4*(j/2%2)+2*bit+j%2)
+}
+
+pub open spec fn replay_table(d:Seq<Definition>,w:Wiring)->Seq<int> {
+    Seq::new(16,|j:int|if visited(w,j) {selected_add(d,j)} else {-1int})
+}
+
+proof fn replay_entries(t:Expected,d:Seq<Definition>,w:Wiring)
+    requires fixed_library(t,d),
+    ensures replay_table(d,w)==table(w),
+{
+    let s=replay_table(d,w);
+    assert forall |j:int| 0<=j<16 implies #[trigger] s[j]==table(w)[j] by {
+        if visited(w,j) {
+            let b=if j/4==3 {1int} else {0int};
+            let h=4*(j/2%2)+2*b+j%2;
+            assert(head(d,5+j/4)==Some(expected_slot(5+j/4) as usize));
+            assert(expected_slot(5+j/4)==b);
+            assert(head(d,113+h)==Some(expected_slot(113+h) as usize));
+            assert(expected_slot(113+h)==response(j));
+        }
+    }
+    assert(ext_equal(s,table(w)));
+}
+
+pub open spec fn replay_stage(d:Seq<Definition>,x:u64,y:u64,k:int)->Word
+    decreases k,
+{
+    let a=if k<=0 {0u64} else {(replay_stage(d,x,y,k-1).value/2) as u64};
+    let b=if digit(y as int,k)==0 {0u64} else {x};
+    division::construct::replay_word(d,a,b,false)
+}
+
+proof fn stage_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64,k:int)
+    requires fixed_library(t,d),0<=k<64,
+    ensures replay_stage(d,x,y,k)==stage_word(x,y,k),
+    decreases k,
+{
+    if k>0 {stage_matches(t,d,x,y,k-1);}
+    division::construct::replay_columns(t,d,prior(x,y,k),if digit(y as int,k)==0 {0u64} else {x},false);
+}
+
+pub open spec fn replay_value(d:Seq<Definition>,x:u64,y:u64,k:int)->int
+    decreases 64-k,
+{
+    if k>=64 {0int} else {
+        digit(replay_stage(d,x,y,k).value as int,0)+2*replay_value(d,x,y,k+1)
+    }
+}
+
+proof fn replay_suffix(t:Expected,d:Seq<Definition>,x:u64,y:u64,k:int)
+    requires fixed_library(t,d),0<=k<=64,
+    ensures replay_value(d,x,y,k)==assembled(x,y,k),
+    decreases 64-k,
+{
+    if k<64 {
+        stage_matches(t,d,x,y,k);
+        replay_suffix(t,d,x,y,k+1);
+    }
+}
+
+pub open spec fn replay(d:Seq<Definition>,x:u64,y:u64)->Wiring {
+    Wiring{x,y,value:replay_value(d,x,y,0) as u64,
+        subtotal:Seq::new(65,|k:int|if k==0 {0u64} else {(replay_stage(d,x,y,k-1).value/2) as u64}),
+        carry:Seq::new(64,|k:int|replay_stage(d,x,y,k).flags.take(65-k))}
+}
+
+proof fn replay_matches(t:Expected,d:Seq<Definition>,x:u64,y:u64)
+    requires fixed_library(t,d),
+    ensures replay(d,x,y)==build(x,y),
+{
+    let a=replay(d,x,y);
+    let b=build(x,y);
+    replay_suffix(t,d,x,y,0);
+    assert forall |k:int| 0<=k<=64 implies #[trigger] a.subtotal[k]==b.subtotal[k] by {
+        if k>0 {stage_matches(t,d,x,y,k-1);}
+    }
+    assert forall |k:int| 0<=k<64 implies #[trigger] a.carry[k]==b.carry[k] by {
+        stage_matches(t,d,x,y,k);
+    }
+    assert(ext_equal(a.subtotal,b.subtotal));
+    assert(ext_equal(a.carry,b.carry));
+}
+
+// Count the positions consumed by the triangular schedule. Each stage
+// also stores its incoming zero before the 64-k outgoing flags.
+pub open spec fn positions(k:int)->int
+    decreases 64-k,
+{
+    if k>=64 {0int} else {64-k+positions(k+1)}
+}
+
+pub proof fn replay_checked(t:Expected,m:Seq<u8>,row:int,refs:u64,x:u64,y:u64,z:u64)
+    -> (d:Seq<Definition>)
+    requires crate::reference::established(crate::GENESIS@),
+        crate::checked(t.source.0@,m,t.rows@.len() as usize),crate::text::canonical_text(t),
+        crate::reference::verified_prefix(t,m),direct_slots(23,refs,y,z),
+    ensures fixed_library(t,d),positions(0)==2080,positions(0)+64==2144,({
+        let b=replay(d,x,y);
+        let a=replay_table(d,b);
+        &&& b==build(x,y) && connected(b,a) && shape(a)
+        &&& b.value==x*y%18446744073709551616int
+        &&& bodies(t,row,x,y) <==> pair(t,row,a,b,b.value)
+        &&& forall |w:Wiring,s:Seq<int>,v:u64|
+            w.x==x && w.y==y && #[trigger] pair(t,row,s,w,v) ==> ({
+                &&& active(w,b) && s==a && v==b.value
+                &&& v==division::checked_output(t.source.0@,m,t.rows@.len() as usize,row)
+                &&& s[1]== -1 && s[3]== -1 && s[9]== -1 && s[11]== -1
+            })
+    }),
+{
+    let d=choose |d:Seq<Definition>| #[trigger] fixed_library(t,d);
+    assert(positions(0)==2080) by(compute_only);
+    replay_matches(t,d,x,y);
+    construct_path(x,y);
+    let b=replay(d,x,y);
+    replay_entries(t,d,b);
+    let a=replay_table(d,b);
+    characterize(t,m,t.rows@.len() as usize,row,x,y);
+    if pair(t,row,a,b,b.value) {
+        from_pair(t.source.0@,m,t.rows@.len() as usize,t,row,a,b,b.value);
+    }
+    assert forall |w:Wiring,s:Seq<int>,v:u64|
+        w.x==x && w.y==y && #[trigger] pair(t,row,s,w,v) implies ({
+            &&& active(w,b) && s==a && v==b.value
+            &&& v==division::checked_output(t.source.0@,m,t.rows@.len() as usize,row)
+            &&& s[1]== -1 && s[3]== -1 && s[9]== -1 && s[11]== -1
+        }) by {
+        from_pair(t.source.0@,m,t.rows@.len() as usize,t,row,s,w,v);
+    }
+    d
 }
 
 }
