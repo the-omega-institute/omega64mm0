@@ -17,7 +17,7 @@
 Rust 是否保持程序语义，仍须逐项验证。
 
 [原定义乘法复验](spec/GENESIS_CONTRACT.md#inline-multiplication-with-the-fixed-genesis)只用创世规格的 126 个定义，核验三行共六条转换。
-前两行都得到 42，第三行必须引用第一行。生产接收端仍在第 27,644 字节拒绝第一行的 sound 正文。
+前两行都得到 42，第三行必须引用第一行。[现行接收端](https://github.com/the-omega-institute/omega64mmX)接受这三行。
 
 作为对照，[扩展乘法表](spec/GENESIS_CONTRACT.md#multiplication-column-candidate)检查 16 种输入与各自 4 种候选输出，并核验 6×7 的两条转换。
 [整字定理](spec/GENESIS_CONTRACT.md#from-columns-to-a-product)覆盖全部 64 位因数对，前提是两张表的应用和接线满足契约。
