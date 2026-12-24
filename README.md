@@ -21,7 +21,7 @@ cover 56 + 8, MAX + 1, 64 - 8 and 0 - 1, including carry and borrow.
 The [inline multiplication replay](spec/GENESIS_CONTRACT.md#inline-multiplication-with-the-fixed-genesis)
 uses the original 126 definitions. It checks six conversions for three
 rows. The last row references the first of two equal values. The
-production receiver still rejects the first sound board.
+[current receiver](https://github.com/the-omega-institute/omega64mmX) accepts these three rows.
 The separate [extended table](spec/GENESIS_CONTRACT.md#multiplication-column-candidate)
 checks all 64 local input and output combinations and two boards for
 6 times 7. The [whole-word theorem](spec/GENESIS_CONTRACT.md#from-columns-to-a-product)
